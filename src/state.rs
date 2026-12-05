@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct FileEntry {
@@ -13,3 +13,11 @@ pub struct Bookmark {
     pub name: String,
     pub path: PathBuf,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode { Details, List, Icons }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grouping { None, Type, Name, Size }
+
+pub type Selection = HashSet<PathBuf>;

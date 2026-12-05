@@ -1,4 +1,4 @@
-use crate::{filesystem::enumerate_directory, state::{Bookmark, FileEntry}};
+use crate::{filesystem::enumerate_directory, state::{Bookmark, FileEntry, Grouping, Selection, ViewMode}};
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc::{self, Receiver, Sender}};
 
@@ -9,6 +9,11 @@ pub struct YileApp {
     pub path_text: String,
     pub editing_path: bool,
     pub entries: Vec<FileEntry>,
+    pub selected_paths: Selection,
+    pub selection_anchor: Option<PathBuf>,
+    pub view_mode: ViewMode,
+    pub grouping: Grouping,
+    pub drag_path: Option<PathBuf>,
     pub bookmarks: Vec<Bookmark>,
     pub drives: Vec<PathBuf>,
     pub loading: bool,
@@ -30,7 +35,9 @@ impl YileApp {
         let drives = discover_drives();
         let mut app = Self {
             path_text: current_path.to_string_lossy().into_owned(), current_path, editing_path: false,
-            entries: Vec::new(), bookmarks, drives, loading: false, error: None,
+            entries: Vec::new(), selected_paths: Selection::new(), selection_anchor: None,
+            view_mode: ViewMode::Details, grouping: Grouping::None, drag_path: None,
+            bookmarks, drives, loading: false, error: None,
             tx, rx, bookmark_file,
         };
         app.request_directory();
@@ -40,6 +47,8 @@ impl YileApp {
     pub fn navigate(&mut self, path: PathBuf) {
         if !path.is_dir() { self.error = Some(format!("Not a directory: {}", path.display())); return; }
         self.current_path = path;
+        self.selected_paths.clear();
+        self.selection_anchor = None;
         self.path_text = self.current_path.to_string_lossy().into_owned();
         self.editing_path = false;
         self.error = None;
@@ -65,11 +74,13 @@ impl YileApp {
         });
     }
 
-    pub fn add_bookmark(&mut self) {
-        if self.bookmarks.iter().any(|b| b.path == self.current_path) { return; }
-        let name = self.current_path.file_name().map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.current_path.to_string_lossy().into_owned());
-        self.bookmarks.push(Bookmark { name, path: self.current_path.clone() });
+    pub fn add_bookmark(&mut self) { self.add_bookmark_path(self.current_path.clone()); }
+
+    pub fn add_bookmark_path(&mut self, path: PathBuf) {
+        if self.bookmarks.iter().any(|b| b.path == path) { return; }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        self.bookmarks.push(Bookmark { name, path });
         self.save_bookmarks();
     }
 
