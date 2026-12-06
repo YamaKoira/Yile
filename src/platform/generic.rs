@@ -1,0 +1,81 @@
+use super::{ClipFiles, DragOutcome, DriveInfo};
+use crate::files::ops::{run_portable, OpRequest};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+static CLIPBOARD: Mutex<Option<ClipFiles>> = Mutex::new(None);
+
+pub fn list_drives() -> Vec<DriveInfo> {
+    vec![DriveInfo { path: PathBuf::from("/"), label: "File system".into(), total: 0, free: 0, removable: false }]
+}
+
+pub fn is_network_path(_path: &Path) -> bool {
+    false
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub fn open_with(_path: &Path) -> Result<(), String> {
+    Err("Open with is only available on Windows.".into())
+}
+
+pub fn show_properties(_hwnd: isize, _paths: &[PathBuf]) -> Result<(), String> {
+    Err("The Properties dialog is only available on Windows.".into())
+}
+
+pub fn terminal_here(_dir: &Path) -> Result<(), String> {
+    Err("Open terminal here is only available on Windows.".into())
+}
+
+pub fn run_file_op(req: &OpRequest, _hwnd: isize) -> Result<(), String> {
+    run_portable(req)
+}
+
+pub fn clipboard_set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+    *CLIPBOARD.lock().unwrap() = Some(ClipFiles { paths: paths.to_vec(), cut });
+    Ok(())
+}
+
+pub fn clipboard_get() -> Option<ClipFiles> {
+    CLIPBOARD.lock().unwrap().clone()
+}
+
+pub fn clipboard_clear() {
+    *CLIPBOARD.lock().unwrap() = None;
+}
+
+pub fn native_menu(_hwnd: isize, _paths: &[PathBuf], _extended: bool) -> Result<(), String> {
+    Err("The Windows shell menu is only available on Windows.".into())
+}
+
+pub fn native_drag(_hwnd: isize, _paths: &[PathBuf]) -> Result<DragOutcome, String> {
+    Err("Dragging out of the window is only available on Windows.".into())
+}
+
+pub fn type_name(ext: &str, is_dir: bool) -> String {
+    if is_dir {
+        "File folder".into()
+    } else if ext.is_empty() {
+        "File".into()
+    } else {
+        format!("{} file", ext.to_uppercase())
+    }
+}
+
+pub fn paste_key_edge() -> bool {
+    false
+}
+
+pub fn install_fonts(_ctx: &eframe::egui::Context) {}
+
+pub fn window_hwnd(_frame: &eframe::Frame) -> isize {
+    0
+}
+
+pub fn clipboard_has_files() -> bool {
+    CLIPBOARD.lock().unwrap().is_some()
+}

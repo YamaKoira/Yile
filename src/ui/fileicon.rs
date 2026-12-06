@@ -1,0 +1,102 @@
+use eframe::egui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Rounding, Shape, Stroke};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Folder,
+    Image,
+    Video,
+    Audio,
+    Archive,
+    Document,
+    Sheet,
+    Slides,
+    Pdf,
+    Code,
+    Text,
+    Exe,
+    Disk,
+    Font,
+    Other,
+}
+
+pub fn kind_of(ext: &str, is_dir: bool) -> Kind {
+    if is_dir {
+        return Kind::Folder;
+    }
+    match ext {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tif" | "tiff" | "avif" | "heic" | "raw" | "psd" => Kind::Image,
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" => Kind::Video,
+        "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "mid" => Kind::Audio,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "cab" => Kind::Archive,
+        "doc" | "docx" | "odt" | "rtf" => Kind::Document,
+        "xls" | "xlsx" | "ods" | "csv" => Kind::Sheet,
+        "ppt" | "pptx" | "odp" => Kind::Slides,
+        "pdf" => Kind::Pdf,
+        "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "hpp" | "cs" | "java" | "go" | "html" | "css" | "json" | "toml" | "yaml"
+        | "yml" | "xml" | "sh" | "php" | "lua" | "kt" | "sql" => Kind::Code,
+        "txt" | "md" | "log" | "ini" | "cfg" | "conf" | "nfo" => Kind::Text,
+        "exe" | "msi" | "bat" | "cmd" | "ps1" | "com" | "lnk" | "dll" | "sys" => Kind::Exe,
+        "iso" | "img" | "vhd" | "vhdx" | "bin" => Kind::Disk,
+        "ttf" | "otf" | "woff" | "woff2" => Kind::Font,
+        _ => Kind::Other,
+    }
+}
+
+fn color(kind: Kind) -> Color32 {
+    let c = Color32::from_rgb;
+    match kind {
+        Kind::Folder => c(240, 184, 64),
+        Kind::Image => c(70, 168, 120),
+        Kind::Video => c(156, 90, 210),
+        Kind::Audio => c(224, 96, 140),
+        Kind::Archive => c(196, 140, 70),
+        Kind::Document => c(60, 120, 220),
+        Kind::Sheet => c(46, 150, 90),
+        Kind::Slides => c(224, 110, 50),
+        Kind::Pdf => c(214, 64, 64),
+        Kind::Code => c(70, 150, 200),
+        Kind::Text => c(120, 130, 145),
+        Kind::Exe => c(90, 100, 120),
+        Kind::Disk => c(130, 110, 170),
+        Kind::Font => c(160, 120, 90),
+        Kind::Other => c(130, 138, 150),
+    }
+}
+
+pub fn paint(p: &Painter, rect: Rect, kind: Kind, ext: &str, dim: bool) {
+    let a = if dim { 0.45 } else { 1.0 };
+    let m = |c: Color32| c.gamma_multiply(a);
+    let w = rect.width();
+    let h = rect.height();
+    if kind == Kind::Folder {
+        let base = color(kind);
+        let r = rect.shrink2(vec2(w * 0.04, h * 0.1));
+        let round = Rounding::same(w * 0.09);
+        let tab = Rect::from_min_size(r.min, vec2(r.width() * 0.42, r.height() * 0.3));
+        p.rect_filled(tab, round, m(base.gamma_multiply(0.72)));
+        let back = Rect::from_min_max(pos2(r.left(), r.top() + r.height() * 0.14), r.max);
+        p.rect_filled(back, round, m(base.gamma_multiply(0.72)));
+        let front = Rect::from_min_max(pos2(r.left(), r.top() + r.height() * 0.3), r.max);
+        p.rect_filled(front, round, m(base));
+        return;
+    }
+    let page = Rect::from_center_size(rect.center(), vec2(w * 0.72, h * 0.92));
+    let fold = page.width() * 0.3;
+    let fill = m(Color32::from_gray(238));
+    p.add(Shape::convex_polygon(
+        vec![page.left_top(), pos2(page.right() - fold, page.top()), pos2(page.right(), page.top() + fold), page.right_bottom(), page.left_bottom()],
+        fill,
+        Stroke::new(1.0_f32, m(Color32::from_gray(150))),
+    ));
+    p.add(Shape::convex_polygon(
+        vec![pos2(page.right() - fold, page.top()), pos2(page.right() - fold, page.top() + fold), pos2(page.right(), page.top() + fold)],
+        m(Color32::from_gray(200)),
+        Stroke::NONE,
+    ));
+    let band = Rect::from_min_max(pos2(page.left(), page.bottom() - page.height() * 0.34), page.right_bottom());
+    p.rect_filled(band, Rounding { sw: 2.0, se: 2.0, nw: 0.0, ne: 0.0 }, m(color(kind)));
+    if w >= 36.0 && !ext.is_empty() {
+        let label: String = ext.chars().take(4).collect::<String>().to_uppercase();
+        p.text(band.center(), Align2::CENTER_CENTER, label, FontId::proportional((w * 0.17).clamp(8.0, 15.0)), m(Color32::WHITE));
+    }
+}

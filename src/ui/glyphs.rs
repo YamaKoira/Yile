@@ -1,0 +1,119 @@
+use eframe::egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    Details,
+    List,
+    Icons,
+    Split,
+    Gear,
+    Plus,
+    Close,
+    ChevronRight,
+    ChevronDown,
+    Home,
+    Drive,
+    SortUp,
+    SortDown,
+}
+
+pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    let st = Stroke::new((s * 0.085).max(1.4), color);
+    let v = |dx: f32, dy: f32| pos2(c.x + dx * s, c.y + dy * s);
+    let line = |pts: Vec<Pos2>| p.add(Shape::line(pts, st));
+    match g {
+        Glyph::Back => {
+            line(vec![v(0.32, 0.0), v(-0.32, 0.0)]);
+            line(vec![v(-0.06, -0.26), v(-0.32, 0.0), v(-0.06, 0.26)]);
+        }
+        Glyph::Forward => {
+            line(vec![v(-0.32, 0.0), v(0.32, 0.0)]);
+            line(vec![v(0.06, -0.26), v(0.32, 0.0), v(0.06, 0.26)]);
+        }
+        Glyph::Up => {
+            line(vec![v(0.0, 0.32), v(0.0, -0.32)]);
+            line(vec![v(-0.26, -0.06), v(0.0, -0.32), v(0.26, -0.06)]);
+        }
+        Glyph::Refresh => {
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let a = (50.0 + i as f32 * 13.0).to_radians();
+                    v(0.3 * a.cos(), 0.3 * a.sin())
+                })
+                .collect();
+            let a = 310f32.to_radians();
+            let e = v(0.3 * a.cos(), 0.3 * a.sin());
+            let tangent = vec2(-a.sin(), a.cos());
+            let normal = vec2(a.cos(), a.sin());
+            line(pts);
+            p.add(Shape::convex_polygon(
+                vec![e + tangent * (0.16 * s), e + normal * (0.12 * s), e - normal * (0.12 * s)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Glyph::Details => {
+            for i in 0..3 {
+                let y = -0.25 + 0.25 * i as f32;
+                p.circle_filled(v(-0.3, y), s * 0.045, color);
+                line(vec![v(-0.15, y), v(0.32, y)]);
+            }
+        }
+        Glyph::List => {
+            for i in 0..3 {
+                let y = -0.25 + 0.25 * i as f32;
+                line(vec![v(-0.32, y), v(0.32, y)]);
+            }
+        }
+        Glyph::Icons => {
+            for (dx, dy) in [(-0.2, -0.2), (0.2, -0.2), (-0.2, 0.2), (0.2, 0.2)] {
+                p.rect_stroke(Rect::from_center_size(v(dx, dy), vec2(0.28 * s, 0.28 * s)), 2.0, st);
+            }
+        }
+        Glyph::Split => {
+            p.rect_stroke(Rect::from_center_size(c, vec2(0.8 * s, 0.6 * s)), 2.0, st);
+            line(vec![v(0.0, -0.3), v(0.0, 0.3)]);
+        }
+        Glyph::Gear => {
+            p.circle_stroke(c, s * 0.17, st);
+            for i in 0..8 {
+                let a = (i as f32 * 45.0).to_radians();
+                line(vec![v(0.27 * a.cos(), 0.27 * a.sin()), v(0.38 * a.cos(), 0.38 * a.sin())]);
+            }
+        }
+        Glyph::Plus => {
+            line(vec![v(-0.3, 0.0), v(0.3, 0.0)]);
+            line(vec![v(0.0, -0.3), v(0.0, 0.3)]);
+        }
+        Glyph::Close => {
+            line(vec![v(-0.24, -0.24), v(0.24, 0.24)]);
+            line(vec![v(-0.24, 0.24), v(0.24, -0.24)]);
+        }
+        Glyph::ChevronRight => {
+            line(vec![v(-0.1, -0.22), v(0.12, 0.0), v(-0.1, 0.22)]);
+        }
+        Glyph::ChevronDown => {
+            line(vec![v(-0.22, -0.1), v(0.0, 0.12), v(0.22, -0.1)]);
+        }
+        Glyph::Home => {
+            line(vec![v(-0.36, 0.0), v(0.0, -0.34), v(0.36, 0.0)]);
+            line(vec![v(-0.26, -0.04), v(-0.26, 0.32), v(0.26, 0.32), v(0.26, -0.04)]);
+        }
+        Glyph::Drive => {
+            p.rect_stroke(Rect::from_center_size(c, vec2(0.8 * s, 0.4 * s)), 3.0, st);
+            p.circle_filled(v(0.25, 0.0), s * 0.045, color);
+        }
+        Glyph::SortUp => {
+            line(vec![v(-0.18, 0.08), v(0.0, -0.1), v(0.18, 0.08)]);
+        }
+        Glyph::SortDown => {
+            line(vec![v(-0.18, -0.08), v(0.0, 0.1), v(0.18, -0.08)]);
+        }
+    }
+}

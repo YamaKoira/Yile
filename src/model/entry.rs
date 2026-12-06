@@ -1,0 +1,84 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+#[derive(Clone, Debug)]
+pub struct FileEntry {
+    pub name: String,
+    /// Lower-cased name, used for ordering and filtering.
+    pub key: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub is_link: bool,
+    pub hidden: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    /// Lower-case extension without the dot. Empty for folders.
+    pub ext: String,
+}
+
+impl FileEntry {
+    pub fn from_dir_entry(de: &fs::DirEntry) -> Option<Self> {
+        let path = de.path();
+        let name = de.file_name().to_string_lossy().into_owned();
+        let mut md = de.metadata().ok()?;
+        let mut is_link = false;
+        if md.file_type().is_symlink() {
+            is_link = true;
+            if let Ok(target) = fs::metadata(&path) {
+                md = target;
+            }
+        }
+        let hidden = is_hidden(&name, &md);
+        let is_dir = md.is_dir();
+        Some(Self {
+            key: name.to_lowercase(),
+            ext: if is_dir { String::new() } else { ext_of(&name) },
+            name,
+            path,
+            is_dir,
+            is_link,
+            hidden,
+            size: if is_dir { 0 } else { md.len() },
+            modified: md.modified().ok(),
+        })
+    }
+
+    /// Builds an entry without touching the disk (tests).
+    #[allow(dead_code)]
+    pub fn synthetic(name: &str, is_dir: bool, size: u64, modified: Option<SystemTime>) -> Self {
+        Self {
+            name: name.to_owned(),
+            key: name.to_lowercase(),
+            path: PathBuf::from(name),
+            is_dir,
+            is_link: false,
+            hidden: name.starts_with('.'),
+            size,
+            modified,
+            ext: if is_dir { String::new() } else { ext_of(name) },
+        }
+    }
+}
+
+pub fn ext_of(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn is_hidden(_name: &str, md: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    md.file_attributes() & (HIDDEN | SYSTEM) != 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden(name: &str, _md: &fs::Metadata) -> bool {
+    name.starts_with('.')
+}

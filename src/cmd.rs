@@ -1,0 +1,92 @@
+use crate::{
+    files::ops::OpRequest,
+    model::{GroupBy, SortKey, ViewMode},
+};
+use std::path::PathBuf;
+
+/// Everything the UI can ask the app to do. Widgets push these while drawing; the app runs them afterwards,
+/// which keeps drawing code free of borrow gymnastics and gives every action exactly one implementation.
+pub enum Cmd {
+    // Opening
+    Open(PathBuf),
+    OpenInNewTab(PathBuf),
+    OpenInOtherPane(PathBuf),
+    OpenWith(PathBuf),
+    OpenSelection { new_tab: bool },
+    // Navigation
+    Navigate(PathBuf),
+    NavigateText(String),
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    Home,
+    // Tabs and panes
+    NewTab,
+    CloseTab(usize),
+    CloseOtherTabs(usize),
+    DuplicateTab(usize),
+    ReopenTab,
+    NextTab,
+    PrevTab,
+    SelectTab(usize),
+    ToggleSplit,
+    SwitchPane,
+    // Clipboard and file operations
+    Cut,
+    Copy,
+    Paste,
+    PasteInto(PathBuf),
+    CopyToOther,
+    MoveToOther,
+    Trash,
+    Delete,
+    DropOn { paths: Vec<PathBuf>, dest: PathBuf, copy: bool },
+    RunOp(OpRequest),
+    // Creating and renaming
+    Rename,
+    CommitRename(String),
+    CancelRename,
+    NewFolder,
+    NewFile,
+    // Selection
+    SelectAll,
+    InvertSelection,
+    SelectNone,
+    // Shell
+    CopyPath(Vec<PathBuf>),
+    CopyName(Vec<PathBuf>),
+    Properties(Vec<PathBuf>),
+    NativeMenu(Vec<PathBuf>),
+    TerminalHere(PathBuf),
+    // Bookmarks
+    AddBookmark(PathBuf),
+    RemoveBookmark(usize),
+    // View
+    SetView(ViewMode),
+    SetSort(SortKey),
+    ToggleSortDir,
+    SetGroup(GroupBy),
+    ToggleHidden,
+    ToggleFoldersFirst,
+    CollapseGroups(bool),
+    // UI
+    FocusPath,
+    FocusFilter,
+    ClearFilter,
+    OpenSettings,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DropTarget {
+    Folder(PathBuf),
+    Bookmarks,
+}
+
+/// An in-app drag of files (between rows, panes, tabs, the sidebar...).
+pub struct DragState {
+    pub paths: Vec<PathBuf>,
+    pub from_dir: PathBuf,
+    /// Set every frame by whichever widget the pointer is over.
+    pub hover: Option<DropTarget>,
+}

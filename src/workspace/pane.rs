@@ -1,0 +1,589 @@
+use crate::{
+    files::scan::{ScanEvent, Scanner},
+    model::{FileEntry, Listing, ViewMode, ViewSettings},
+    nav::History,
+    platform, places,
+    ui::pane_view::LayoutCache,
+};
+use eframe::egui::Pos2;
+use std::{
+    collections::HashSet,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub struct Rename {
+    pub original: String,
+    pub text: String,
+    pub fresh: bool,
+}
+
+pub struct Band {
+    pub start: Pos2,
+    pub base: HashSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    Prev,
+    Next,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+/// One folder view: where it is, how it's displayed, what's selected, and the state of its background scan.
+pub struct Pane {
+    pub id: u64,
+    pub dir: PathBuf,
+    pub history: History,
+    pub view: ViewSettings,
+    pub filter: String,
+    pub listing: Listing,
+    pub collapsed: HashSet<String>,
+    pub selected: HashSet<String>,
+    pub anchor: Option<String>,
+    pub cursor: Option<String>,
+    pub sel_count: usize,
+    pub sel_dirs: usize,
+    pub sel_bytes: u64,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub rename: Option<Rename>,
+    pub reveal: bool,
+    pub pending_select: Option<String>,
+    pub pending_rename: bool,
+    pub layout: LayoutCache,
+    pub reset_scroll: bool,
+    pub band: Option<Band>,
+    pub page_rows: usize,
+    pub dirty: bool,
+    pub refresh_at: Option<Instant>,
+    typeahead: String,
+    typeahead_at: Instant,
+    gen: u64,
+    scan_buf: Vec<FileEntry>,
+    scan_silent: bool,
+    scanning: bool,
+    last_rebuild: Instant,
+    refresh_again: bool,
+}
+
+pub fn nearest_existing(p: &Path) -> PathBuf {
+    let mut cur = p.to_path_buf();
+    loop {
+        if cur.is_dir() {
+            return cur;
+        }
+        match cur.parent() {
+            Some(parent) if parent != cur => cur = parent.to_path_buf(),
+            _ => return places::home_dir(),
+        }
+    }
+}
+
+/// Turns what a person typed into a path: strips quotes, expands `~`, fixes a bare drive letter.
+pub fn clean_path_text(text: &str) -> PathBuf {
+    let t = text.trim().trim_matches('"').trim();
+    if t == "~" {
+        return places::home_dir();
+    }
+    if let Some(rest) = t.strip_prefix("~/").or_else(|| t.strip_prefix("~\\")) {
+        return places::home_dir().join(rest);
+    }
+    let bytes = t.as_bytes();
+    if bytes.len() == 2 && bytes[1] == b':' {
+        return PathBuf::from(format!("{t}\\"));
+    }
+    let trimmed = if t.len() > 3 { t.trim_end_matches(['\\', '/']) } else { t };
+    PathBuf::from(trimmed)
+}
+
+impl Pane {
+    pub fn new(id: u64, dir: PathBuf, view: ViewSettings) -> Self {
+        Self {
+            id,
+            dir,
+            history: History::default(),
+            view,
+            filter: String::new(),
+            listing: Listing::default(),
+            collapsed: HashSet::new(),
+            selected: HashSet::new(),
+            anchor: None,
+            cursor: None,
+            sel_count: 0,
+            sel_dirs: 0,
+            sel_bytes: 0,
+            loading: false,
+            error: None,
+            rename: None,
+            reveal: false,
+            pending_select: None,
+            pending_rename: false,
+            layout: LayoutCache::default(),
+            reset_scroll: false,
+            band: None,
+            page_rows: 10,
+            dirty: false,
+            refresh_at: None,
+            typeahead: String::new(),
+            typeahead_at: Instant::now(),
+            gen: 0,
+            scan_buf: Vec::new(),
+            scan_silent: false,
+            scanning: false,
+            last_rebuild: Instant::now(),
+            refresh_again: false,
+        }
+    }
+
+    // ---- navigation -------------------------------------------------------------------------------------------
+
+    /// First load of a freshly created pane.
+    pub fn load(&mut self, sc: &Scanner) {
+        self.start_scan(sc, false);
+    }
+
+    pub fn go(&mut self, dir: PathBuf, sc: &Scanner, record: bool) -> Result<(), String> {
+        if platform::is_network_path(&dir) {
+            return Err("Network locations aren't supported in Yile.".into());
+        }
+        if !dir.is_dir() {
+            return Err(format!("Can't find the folder {}", dir.display()));
+        }
+        if dir == self.dir {
+            self.reload(sc, true);
+            return Ok(());
+        }
+        if record {
+            self.history.visit(self.dir.clone());
+        }
+        self.dir = dir;
+        self.filter.clear();
+        self.clear_selection();
+        self.rename = None;
+        self.error = None;
+        self.reset_scroll = true;
+        self.listing.clear();
+        self.layout = LayoutCache::default();
+        self.start_scan(sc, false);
+        Ok(())
+    }
+
+    pub fn go_up(&mut self, sc: &Scanner) -> Result<(), String> {
+        let Some(parent) = self.dir.parent().map(Path::to_path_buf) else { return Ok(()) };
+        let came_from = self.dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.go(parent, sc, true)?;
+        self.pending_select = came_from;
+        Ok(())
+    }
+
+    pub fn go_back(&mut self, sc: &Scanner) -> Result<(), String> {
+        while let Some(target) = self.history.back(self.dir.clone()) {
+            if target.is_dir() {
+                return self.go(target, sc, false);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn go_forward(&mut self, sc: &Scanner) -> Result<(), String> {
+        while let Some(target) = self.history.forward(self.dir.clone()) {
+            if target.is_dir() {
+                return self.go(target, sc, false);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reload(&mut self, sc: &Scanner, silent: bool) {
+        if self.scanning {
+            self.refresh_again = true;
+        } else {
+            self.start_scan(sc, silent);
+        }
+    }
+
+    fn start_scan(&mut self, sc: &Scanner, silent: bool) {
+        self.gen += 1;
+        self.scanning = true;
+        self.scan_silent = silent;
+        self.scan_buf.clear();
+        if !silent {
+            self.loading = true;
+        }
+        sc.spawn(self.dir.clone(), self.id, self.gen);
+    }
+
+    pub fn mark_changed(&mut self, now: Instant) {
+        if self.refresh_at.is_none() {
+            self.refresh_at = Some(now + Duration::from_millis(250));
+        }
+    }
+
+    pub fn handle_scan(&mut self, ev: ScanEvent, sc: &Scanner) {
+        match ev {
+            ScanEvent::Chunk { gen, entries, .. } => {
+                if gen != self.gen {
+                    return;
+                }
+                if self.scan_silent {
+                    self.scan_buf.extend(entries);
+                } else {
+                    self.listing.raw.extend(entries);
+                    self.dirty = true;
+                }
+            }
+            ScanEvent::Done { gen, error, .. } => {
+                if gen != self.gen {
+                    return;
+                }
+                self.scanning = false;
+                self.loading = false;
+                match error {
+                    None => {
+                        if self.scan_silent {
+                            self.listing.raw = std::mem::take(&mut self.scan_buf);
+                        }
+                        self.error = None;
+                    }
+                    Some((ErrorKind::NotFound, _)) if self.scan_silent => {
+                        // The folder we were looking at is gone: fall back to the closest parent that still exists.
+                        self.dir = nearest_existing(&self.dir);
+                        self.listing.clear();
+                        self.start_scan(sc, false);
+                        return;
+                    }
+                    Some((kind, msg)) => {
+                        self.error = Some(match kind {
+                            ErrorKind::PermissionDenied => "Access is denied.".to_owned(),
+                            ErrorKind::NotFound => "This folder no longer exists.".to_owned(),
+                            _ => msg,
+                        });
+                        self.listing.raw.clear();
+                    }
+                }
+                self.rebuild();
+                self.prune_selection();
+                if let Some(name) = self.pending_select.take() {
+                    if self.listing.by_name.contains_key(&name) {
+                        self.selected.clear();
+                        self.selected.insert(name.clone());
+                        self.anchor = Some(name.clone());
+                        self.cursor = Some(name.clone());
+                        self.reveal = true;
+                        if self.pending_rename {
+                            self.rename = Some(Rename { original: name.clone(), text: name, fresh: true });
+                        }
+                        self.refresh_selection_summary();
+                    }
+                }
+                self.pending_rename = false;
+                if self.refresh_again {
+                    self.refresh_again = false;
+                    self.start_scan(sc, true);
+                }
+            }
+        }
+    }
+
+    pub fn tick(&mut self, sc: &Scanner, now: Instant) {
+        if let Some(t) = self.refresh_at {
+            if now >= t {
+                self.refresh_at = None;
+                self.reload(sc, true);
+            }
+        }
+        if self.dirty && (!self.scanning || now.duration_since(self.last_rebuild) > Duration::from_millis(150)) {
+            self.rebuild();
+        }
+    }
+
+    pub fn needs_timer(&self) -> bool {
+        self.refresh_at.is_some() || (self.dirty && self.scanning)
+    }
+
+    pub fn rebuild(&mut self) {
+        self.listing.rebuild(&self.view, &self.filter, &self.collapsed);
+        self.dirty = false;
+        self.last_rebuild = Instant::now();
+        self.refresh_selection_summary();
+    }
+
+    // ---- selection --------------------------------------------------------------------------------------------
+
+    fn refresh_selection_summary(&mut self) {
+        let (mut count, mut dirs, mut bytes) = (0, 0, 0u64);
+        if !self.selected.is_empty() {
+            for e in &self.listing.raw {
+                if self.selected.contains(&e.name) {
+                    count += 1;
+                    if e.is_dir {
+                        dirs += 1;
+                    } else {
+                        bytes += e.size;
+                    }
+                }
+            }
+        }
+        self.sel_count = count;
+        self.sel_dirs = dirs;
+        self.sel_bytes = bytes;
+    }
+
+    fn prune_selection(&mut self) {
+        let by = &self.listing.by_name;
+        self.selected.retain(|n| by.contains_key(n));
+        if self.cursor.as_ref().is_some_and(|n| !by.contains_key(n)) {
+            self.cursor = None;
+        }
+        if self.anchor.as_ref().is_some_and(|n| !by.contains_key(n)) {
+            self.anchor = None;
+        }
+        self.refresh_selection_summary();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+        self.cursor = None;
+        self.refresh_selection_summary();
+    }
+
+    pub fn select_only(&mut self, name: &str) {
+        self.selected.clear();
+        self.selected.insert(name.to_owned());
+        self.anchor = Some(name.to_owned());
+        self.cursor = Some(name.to_owned());
+        self.refresh_selection_summary();
+    }
+
+    pub fn toggle(&mut self, name: &str) {
+        if !self.selected.remove(name) {
+            self.selected.insert(name.to_owned());
+        }
+        self.anchor = Some(name.to_owned());
+        self.cursor = Some(name.to_owned());
+        self.refresh_selection_summary();
+    }
+
+    pub fn select_range(&mut self, to: &str, additive: bool) {
+        let Some(to_pos) = self.listing.shown_pos(to) else { return };
+        let from_pos = self.anchor.as_deref().and_then(|a| self.listing.shown_pos(a)).unwrap_or(to_pos);
+        if !additive {
+            self.selected.clear();
+        }
+        let (lo, hi) = (from_pos.min(to_pos), from_pos.max(to_pos));
+        for k in lo..=hi {
+            self.selected.insert(self.listing.raw[self.listing.shown[k]].name.clone());
+        }
+        if self.anchor.is_none() {
+            self.anchor = Some(to.to_owned());
+        }
+        self.cursor = Some(to.to_owned());
+        self.refresh_selection_summary();
+    }
+
+    pub fn click(&mut self, name: &str, shift: bool, ctrl: bool) {
+        match (shift, ctrl) {
+            (true, c) => self.select_range(name, c),
+            (false, true) => self.toggle(name),
+            (false, false) => self.select_only(name),
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = self.listing.shown.iter().map(|&i| self.listing.raw[i].name.clone()).collect();
+        self.refresh_selection_summary();
+    }
+
+    pub fn invert_selection(&mut self) {
+        let all: HashSet<String> = self.listing.shown.iter().map(|&i| self.listing.raw[i].name.clone()).collect();
+        self.selected = all.difference(&self.selected).cloned().collect();
+        self.refresh_selection_summary();
+    }
+
+    pub fn select_group(&mut self, gi: usize) {
+        if let Some(g) = self.listing.groups.get(gi) {
+            self.selected = g.items.iter().map(|&i| self.listing.raw[i].name.clone()).collect();
+            self.refresh_selection_summary();
+        }
+    }
+
+    pub fn set_band_selection(&mut self, names: Vec<String>) {
+        let mut set = self.band.as_ref().map(|b| b.base.clone()).unwrap_or_default();
+        set.extend(names);
+        if set != self.selected {
+            self.selected = set;
+            self.refresh_selection_summary();
+        }
+    }
+
+    pub fn step_cursor(&mut self, step: Step, shift: bool, ctrl: bool) {
+        let n = self.listing.shown.len();
+        if n == 0 {
+            return;
+        }
+        let cols = if self.view.mode == ViewMode::Icons { self.layout.cols.max(1) } else { 1 };
+        let cur = self.cursor.as_deref().and_then(|c| self.listing.shown_pos(c));
+        let target = match (step, cur) {
+            (Step::Home, _) => 0,
+            (Step::End, _) => n - 1,
+            (_, None) => 0,
+            (Step::Prev, Some(p)) => p.saturating_sub(1),
+            (Step::Next, Some(p)) => (p + 1).min(n - 1),
+            (Step::Up, Some(p)) => p.saturating_sub(cols),
+            (Step::Down, Some(p)) => (p + cols).min(n - 1),
+            (Step::PageUp, Some(p)) => p.saturating_sub(self.page_rows.max(1)),
+            (Step::PageDown, Some(p)) => (p + self.page_rows.max(1)).min(n - 1),
+        };
+        let name = self.listing.raw[self.listing.shown[target]].name.clone();
+        if shift {
+            self.select_range(&name, false);
+        } else if ctrl {
+            self.cursor = Some(name);
+        } else {
+            self.select_only(&name);
+        }
+        self.reveal = true;
+    }
+
+    /// Type-to-select: typing "pho" jumps to the first item starting with "pho".
+    pub fn type_ahead(&mut self, text: &str, now: Instant) {
+        if now.duration_since(self.typeahead_at) > Duration::from_millis(900) {
+            self.typeahead.clear();
+        }
+        self.typeahead_at = now;
+        self.typeahead.push_str(&text.to_lowercase());
+        let buf = self.typeahead.clone();
+        let n = self.listing.shown.len();
+        if n == 0 {
+            return;
+        }
+        let start = if buf.chars().count() == 1 {
+            self.cursor.as_deref().and_then(|c| self.listing.shown_pos(c)).map(|p| p + 1).unwrap_or(0)
+        } else {
+            0
+        };
+        for off in 0..n {
+            let k = (start + off) % n;
+            let e = &self.listing.raw[self.listing.shown[k]];
+            if e.key.starts_with(&buf) {
+                let name = e.name.clone();
+                self.select_only(&name);
+                self.reveal = true;
+                return;
+            }
+        }
+    }
+
+    pub fn selected_entries(&self) -> Vec<&FileEntry> {
+        self.listing.raw.iter().filter(|e| self.selected.contains(&e.name)).collect()
+    }
+
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self.selected_entries().into_iter().map(|e| e.path.clone()).collect();
+        v.sort();
+        v
+    }
+
+    pub fn begin_rename(&mut self) -> bool {
+        if self.selected.len() != 1 {
+            return false;
+        }
+        let name = self.selected.iter().next().cloned().unwrap_or_default();
+        self.cursor = Some(name.clone());
+        self.rename = Some(Rename { original: name.clone(), text: name, fresh: true });
+        self.reveal = true;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::scan::Scanner;
+    use std::sync::{mpsc::Receiver, Arc};
+
+    fn pane_with(names: &[&str]) -> Pane {
+        let mut p = Pane::new(1, PathBuf::from("/x"), ViewSettings::default());
+        p.listing.raw = names.iter().map(|n| FileEntry::synthetic(n, false, 10, None)).collect();
+        p.rebuild();
+        p
+    }
+
+    fn pump(p: &mut Pane, sc: &Scanner, rx: &Receiver<ScanEvent>) {
+        loop {
+            let ev = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let done = matches!(ev, ScanEvent::Done { .. });
+            p.handle_scan(ev, sc);
+            if done {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn range_and_toggle_selection() {
+        let mut p = pane_with(&["a", "b", "c", "d"]);
+        p.click("b", false, false);
+        p.click("d", true, false);
+        assert_eq!(p.sel_count, 3);
+        p.click("c", false, true);
+        assert_eq!(p.sel_count, 2);
+        assert_eq!(p.sel_bytes, 20);
+        p.invert_selection();
+        assert!(p.selected.contains("c") && p.selected.contains("a"));
+    }
+
+    #[test]
+    fn keyboard_steps_and_typeahead() {
+        let mut p = pane_with(&["alpha", "beta", "bravo", "charlie"]);
+        p.step_cursor(Step::Next, false, false);
+        assert_eq!(p.cursor.as_deref(), Some("alpha"));
+        p.step_cursor(Step::Next, true, false);
+        assert_eq!(p.sel_count, 2);
+        p.step_cursor(Step::End, false, false);
+        assert_eq!(p.cursor.as_deref(), Some("charlie"));
+        let now = Instant::now();
+        p.type_ahead("b", now);
+        assert_eq!(p.cursor.as_deref(), Some("beta"));
+        p.type_ahead("r", now);
+        assert_eq!(p.cursor.as_deref(), Some("bravo"));
+    }
+
+    #[test]
+    fn navigates_scans_and_selects_where_we_came_from() {
+        let root = std::env::temp_dir().join(format!("yile-pane-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::write(root.join("child/f.txt"), b"1").unwrap();
+        let (sc, rx) = Scanner::new(Arc::new(|| {}));
+        let mut p = Pane::new(1, root.clone(), ViewSettings::default());
+        p.load(&sc);
+        pump(&mut p, &sc, &rx);
+        assert_eq!(p.listing.shown.len(), 1);
+        p.go(root.join("child"), &sc, true).unwrap();
+        pump(&mut p, &sc, &rx);
+        assert_eq!(p.listing.raw[0].name, "f.txt");
+        p.go_up(&sc).unwrap();
+        pump(&mut p, &sc, &rx);
+        assert!(p.selected.contains("child"));
+        p.go_back(&sc).unwrap();
+        pump(&mut p, &sc, &rx);
+        assert_eq!(p.dir, root.join("child"));
+        assert!(p.go(root.join("nope"), &sc, true).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn path_text_cleaning() {
+        assert_eq!(clean_path_text("  \"C:\\Users\\x\\\"  "), PathBuf::from("C:\\Users\\x"));
+        assert_eq!(clean_path_text("D:"), PathBuf::from("D:\\"));
+        assert_eq!(clean_path_text("C:\\"), PathBuf::from("C:\\"));
+    }
+}

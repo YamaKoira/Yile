@@ -1,0 +1,38 @@
+use crate::{nav::drive_key, platform::DriveInfo, ui::util::format_size, workspace::pane::Pane};
+use eframe::egui::{Align, Layout, RichText, Ui};
+
+pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize) {
+    ui.horizontal_centered(|ui| {
+        ui.add_space(10.0);
+        let l = &pane.listing;
+        let mut text = if pane.filter.trim().is_empty() {
+            format!("{} items", l.visible_count)
+        } else {
+            format!("{} matching", l.visible_count)
+        };
+        if l.hidden_count > 0 {
+            text.push_str(&format!("  ·  {} hidden", l.hidden_count));
+        }
+        if pane.sel_count > 0 {
+            text.push_str(&format!("  ·  {} selected", pane.sel_count));
+            if pane.sel_bytes > 0 {
+                text.push_str(&format!(" ({})", format_size(pane.sel_bytes)));
+            }
+        }
+        ui.label(RichText::new(text).small());
+        if pane.loading {
+            ui.label(RichText::new("Loading…").small().weak());
+        }
+        if ops_running > 0 {
+            ui.label(RichText::new("Working…").small().weak());
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(10.0);
+            if let Some(d) = drives.iter().find(|d| drive_key(&d.path) == drive_key(&pane.dir)) {
+                if d.total > 0 {
+                    ui.label(RichText::new(format!("{} free of {}", format_size(d.free), format_size(d.total))).small().weak());
+                }
+            }
+        });
+    });
+}
