@@ -124,7 +124,11 @@ pub fn draw(app: &mut YileApp, ctx: &egui::Context) {
                             let icon = if entry.is_dir { "📁" } else { "📄" };
                             let tile_rect = ui.allocate_space(egui::vec2(104.0, 78.0)).1;
                             let hit = ui.interact(tile_rect, egui::Id::new(&entry.path), egui::Sense::click_and_drag());
-                            if selected { ui.painter().rect_filled(tile_rect, 3.0, ui.visuals().selection.bg_fill); }
+                            if selected {
+                                ui.painter().rect_filled(tile_rect, 3.0, ui.visuals().selection.bg_fill);
+                            } else if hit.hovered() {
+                                ui.painter().rect_filled(tile_rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+                            }
                             ui.painter().text(tile_rect.center_top() + egui::vec2(0.0, 5.0), egui::Align2::CENTER_TOP, icon, egui::FontId::proportional(28.0), ui.visuals().text_color());
                             // Paint the filename with a clipped, left-aligned text layout.
                             let galley = ui.painter().layout(entry.name.clone(), egui::FontId::proportional(12.0), ui.visuals().text_color(), 96.0);
@@ -169,7 +173,13 @@ fn draw_entry_row(app: &mut YileApp, ui: &mut egui::Ui, ctx: &egui::Context, ent
     // deliberately not selectable, so dragging starts a file drag instead of
     // selecting glyphs in the label.
     let response = ui.interact(rect, egui::Id::new(&entry.path), egui::Sense::click_and_drag());
-    if selected { ui.painter().rect_filled(rect, 2.0, ui.visuals().selection.bg_fill); }
+    if selected {
+        ui.painter().rect_filled(rect, 2.0, ui.visuals().selection.bg_fill);
+    } else if response.hovered() {
+        // Hover is a transient highlight, not selection. Match egui's hover
+        // color so rows feel responsive without changing the selection set.
+        ui.painter().rect_filled(rect, 2.0, ui.visuals().widgets.hovered.bg_fill);
+    }
     let label = if entry.is_dir { format!("📁  {}", entry.name) } else { format!("📄  {}", entry.name) };
     ui.painter().text(egui::pos2(rect.left() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), ui.visuals().text_color());
     if details {
