@@ -26,12 +26,23 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             }
             (Some(x), Some(y)) => {
                 if x != y {
-                    return x.cmp(&y);
+                    // Punctuation like "[!]" or "_old" goes first, then numbers, then letters.
+                    return char_class(x).cmp(&char_class(y)).then(x.cmp(&y));
                 }
                 ai.next();
                 bi.next();
             }
         }
+    }
+}
+
+fn char_class(c: char) -> u8 {
+    if c.is_ascii_digit() {
+        1
+    } else if c.is_alphabetic() {
+        2
+    } else {
+        0
     }
 }
 
@@ -83,6 +94,13 @@ mod tests {
         assert_eq!(natural_cmp("x", "x"), Ordering::Equal);
         assert_eq!(natural_cmp("a", "ab"), Ordering::Less);
         assert_eq!(natural_cmp("img001", "img01"), Ordering::Greater);
+    }
+
+    #[test]
+    fn symbols_sort_before_numbers_and_letters() {
+        let mut v = vec!["4chan", "affinity", "[!]", "_misc", "(new)", "Zeta"];
+        v.sort_by(|a, b| natural_cmp(&a.to_lowercase(), &b.to_lowercase()));
+        assert_eq!(v, ["(new)", "[!]", "_misc", "4chan", "affinity", "Zeta"]);
     }
 
     #[test]

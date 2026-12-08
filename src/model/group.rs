@@ -51,6 +51,22 @@ pub fn size_bucket(size: u64) -> (i64, &'static str) {
     }
 }
 
+pub fn media_bucket(kind: crate::ui::fileicon::Kind) -> (i64, String) {
+    use crate::ui::fileicon::Kind::*;
+    let (r, l) = match kind {
+        Folder => (0, "Folders"),
+        Image => (1, "Images"),
+        Video => (2, "Videos"),
+        Audio => (3, "Audio"),
+        Document | Sheet | Slides | Pdf | Text => (4, "Documents"),
+        Archive => (5, "Archives"),
+        Code => (6, "Code"),
+        Exe => (7, "Programs"),
+        Disk | Font | Other => (8, "Other"),
+    };
+    (r, l.to_owned())
+}
+
 pub fn name_bucket(name: &str) -> (i64, String) {
     match name.chars().next() {
         None => (0, "#".into()),
@@ -87,6 +103,7 @@ pub fn group_key(e: &FileEntry, by: GroupBy, d: &DateCtx) -> (i64, String) {
             let (r, l) = date_bucket(e.modified, d.today);
             (r, l.into())
         }
+        GroupBy::MediaType => media_bucket(crate::ui::fileicon::kind_of(&e.ext, e.is_dir)),
     }
 }
 

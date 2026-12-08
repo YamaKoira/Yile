@@ -1,8 +1,9 @@
 use crate::{
     cmd::{Cmd, DragState, DropTarget},
     files::naming::stem_len,
-    model::{FileEntry, Listing, SortKey, ViewMode, ViewSettings},
+    model::{Listing, SortKey, ViewMode, ViewSettings},
     platform,
+    thumbs::Thumbs,
     ui::{
         fileicon,
         glyphs::{self, Glyph},
@@ -11,12 +12,14 @@ use crate::{
     workspace::pane::{Band, Pane, Rename},
 };
 use eframe::egui::{
-    self, pos2, text::CCursor, text::CCursorRange, vec2, Align2, Color32, FontId, Margin, PointerButton, Rect, Sense, Stroke, TextStyle, Ui,
+    self, pos2, text::CCursor, text::CCursorRange, vec2, Align2, Color32, FontId, Margin, PointerButton, Rect, Rounding, Sense, Stroke, Ui,
 };
 use std::{collections::HashSet, path::PathBuf};
 
 pub const GROUP_H: f32 = 32.0;
 pub const COL_HEADER_H: f32 = 28.0;
+/// Empty space kept below the last row so there is always somewhere to right-click for the folder menu.
+const BOTTOM_PAD: f32 = 90.0;
 
 #[derive(Clone, Copy)]
 pub enum VKind {
@@ -31,31 +34,129 @@ pub struct VRow {
     pub kind: VKind,
 }
 
+/// One column of the horizontally scrolling List view.
+#[derive(Clone, Copy)]
+pub struct HCol {
+    pub x: f32,
+    pub w: f32,
+    pub start: usize,
+    pub end: usize,
+    /// Set on a group's first column: the group header drawn above it, and how wide it may be.
+    pub header: Option<(usize, f32)>,
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+pub struct LayoutKey {
+    gen: u64,
+    w: u32,
+    h: u32,
+    mode: u8,
+    row: u32,
+    icon: u32,
+    step: u32,
+    label: u32,
+    minimal: bool,
+}
+
 #[derive(Default)]
 pub struct LayoutCache {
-    pub key: (u64, u32, u8, u32, u32),
+    pub key: LayoutKey,
     pub rows: Vec<VRow>,
+    pub hcols: Vec<HCol>,
     pub total_h: f32,
+    pub total_w: f32,
+    /// Icons: cells per row. List: rows per column.
     pub cols: usize,
     pub cell_w: f32,
     pub item_h: f32,
+    pub band: f32,
 }
 
-fn build_layout(listing: &Listing, view: &ViewSettings, width: f32, row_h: f32) -> LayoutCache {
-    let (item_h, cols, cell_w) = match view.mode {
-        ViewMode::Details => (row_h, 1, width),
-        ViewMode::List => ((row_h * 0.85).round(), 1, width),
-        ViewMode::Icons => {
-            let cw = view.icon_size + 40.0;
-            (view.icon_size + 36.0, (((width - 8.0) / cw).floor() as usize).max(1), cw)
+/// Sizes that depend on the zoom (row size / icon size) and the spacing preset.
+#[derive(Clone, Copy)]
+pub struct Metrics {
+    pub row_size: f32,
+    pub icon_size: f32,
+    pub step: f32,
+    pub minimal: bool,
+    pub label_chars: usize,
+}
+
+impl Metrics {
+    pub fn details_h(&self) -> f32 {
+        (self.row_size + 2.0 + 4.0 * self.step).round()
+    }
+    pub fn list_h(&self) -> f32 {
+        (self.row_size + 3.0 + 3.0 * self.step).round()
+    }
+    pub fn font(&self) -> f32 {
+        (self.row_size * 0.78).clamp(11.0, 26.0)
+    }
+    pub fn row_icon(&self, eff_h: f32) -> f32 {
+        (self.row_size * 0.9).round().min(eff_h - 2.0).max(12.0)
+    }
+}
+
+const COL_GAP: f32 = 6.0;
+
+fn build_layout(listing: &Listing, view: &ViewSettings, width: f32, height: f32, m: Metrics) -> LayoutCache {
+    let mut c = LayoutCache::default();
+    match view.mode {
+        ViewMode::Details => {
+            c.item_h = m.details_h();
+            c.cols = 1;
+            c.cell_w = width;
         }
-    };
-    let mut rows = Vec::new();
+        ViewMode::Icons => {
+            let (min_w, h) = if m.minimal { (m.icon_size + 10.0, m.icon_size + 10.0) } else { (m.icon_size + 16.0 + 12.0 * m.step, m.icon_size + 34.0 + 8.0 * m.step) };
+            c.cols = (((width - 8.0) / min_w).floor() as usize).max(1);
+            // Spread the leftover width over the cells instead of leaving a gap on the right.
+            c.cell_w = (width - 8.0) / c.cols as f32;
+            c.item_h = h;
+        }
+        ViewMode::List => {
+            c.item_h = m.list_h();
+            c.band = if listing.grouped { GROUP_H } else { 0.0 };
+            c.cols = (((height - c.band - 8.0) / c.item_h).floor() as usize).max(1);
+            let icon = m.row_icon(c.item_h);
+            let mut x = 8.0;
+            let mut pos = 0;
+            for (gi, g) in listing.groups.iter().enumerate() {
+                let n = if g.collapsed { 0 } else { g.items.len() };
+                let group_x = x;
+                if n == 0 {
+                    if listing.grouped {
+                        c.hcols.push(HCol { x, w: 150.0, start: pos, end: pos, header: Some((gi, 150.0)) });
+                        x += 150.0 + COL_GAP;
+                    }
+                    continue;
+                }
+                let first_col = c.hcols.len();
+                let mut i = 0;
+                while i < n {
+                    let end = (i + c.cols).min(n);
+                    // Each column is as wide as its own longest name, up to the Label length limit.
+                    let longest = (pos + i..pos + end).map(|k| listing.raw[listing.shown[k]].name.chars().count()).max().unwrap_or(4).min(m.label_chars);
+                    let w = (longest as f32 * m.font() * 0.56 + 12.0 + icon + 8.0 + 14.0).max(if listing.grouped && i == 0 { 130.0 } else { 90.0 });
+                    c.hcols.push(HCol { x, w, start: pos + i, end: pos + end, header: None });
+                    x += w + COL_GAP;
+                    i = end;
+                }
+                if listing.grouped {
+                    c.hcols[first_col].header = Some((gi, (x - COL_GAP - group_x).max(130.0)));
+                }
+                pos += n;
+            }
+            c.total_w = x + 60.0;
+            c.total_h = height;
+            return c;
+        }
+    }
     let mut y = 0.0;
     let mut pos = 0;
     for (gi, g) in listing.groups.iter().enumerate() {
         if listing.grouped {
-            rows.push(VRow { y, h: GROUP_H, kind: VKind::Header(gi) });
+            c.rows.push(VRow { y, h: GROUP_H, kind: VKind::Header(gi) });
             y += GROUP_H;
         }
         if g.collapsed {
@@ -64,14 +165,72 @@ fn build_layout(listing: &Listing, view: &ViewSettings, width: f32, row_h: f32) 
         let n = g.items.len();
         let mut i = 0;
         while i < n {
-            let end = (i + cols).min(n);
-            rows.push(VRow { y, h: item_h, kind: VKind::Items { start: pos + i, end: pos + end } });
-            y += item_h;
+            let end = (i + c.cols).min(n);
+            c.rows.push(VRow { y, h: c.item_h, kind: VKind::Items { start: pos + i, end: pos + end } });
+            y += c.item_h;
             i = end;
         }
         pos += n;
     }
-    LayoutCache { key: (0, 0, 0, 0, 0), rows, total_h: y + 8.0, cols, cell_w, item_h }
+    c.total_h = y + BOTTOM_PAD;
+    c
+}
+
+impl LayoutCache {
+    fn grid_rect(&self, mode: ViewMode, w: f32, row: &VRow, k: usize, start: usize) -> Rect {
+        if mode == ViewMode::Icons {
+            Rect::from_min_size(pos2(4.0 + (k - start) as f32 * self.cell_w, row.y), vec2(self.cell_w, self.item_h))
+        } else {
+            Rect::from_min_size(pos2(0.0, row.y), vec2(w, row.h))
+        }
+    }
+
+    /// Items and group headers overlapping `vp` (content coordinates).
+    fn visible(&self, mode: ViewMode, w: f32, vp: Rect) -> (Vec<(usize, Rect)>, Vec<(usize, Rect)>) {
+        let (mut cells, mut headers) = (Vec::new(), Vec::new());
+        if mode == ViewMode::List {
+            let first = self.hcols.partition_point(|c| c.x + c.w < vp.min.x);
+            let last = self.hcols.partition_point(|c| c.x <= vp.max.x);
+            for c in &self.hcols[first..last.min(self.hcols.len())] {
+                if let Some((gi, hw)) = c.header {
+                    headers.push((gi, Rect::from_min_size(pos2(c.x, 0.0), vec2(hw, GROUP_H))));
+                }
+                for k in c.start..c.end {
+                    cells.push((k, Rect::from_min_size(pos2(c.x, self.band + 2.0 + (k - c.start) as f32 * self.item_h), vec2(c.w, self.item_h))));
+                }
+            }
+            return (cells, headers);
+        }
+        let first = self.rows.partition_point(|r| r.y + r.h < vp.min.y);
+        let last = self.rows.partition_point(|r| r.y <= vp.max.y);
+        for row in &self.rows[first..last.min(self.rows.len())] {
+            match row.kind {
+                VKind::Header(gi) => headers.push((gi, Rect::from_min_size(pos2(0.0, row.y), vec2(w, row.h)))),
+                VKind::Items { start, end } => {
+                    for k in start..end {
+                        cells.push((k, self.grid_rect(mode, w, row, k, start)));
+                    }
+                }
+            }
+        }
+        (cells, headers)
+    }
+
+    fn rect_of(&self, mode: ViewMode, w: f32, k: usize) -> Option<Rect> {
+        if mode == ViewMode::List {
+            let c = self.hcols.iter().find(|c| k >= c.start && k < c.end)?;
+            return Some(Rect::from_min_size(pos2(c.x, self.band + 2.0 + (k - c.start) as f32 * self.item_h), vec2(c.w, self.item_h)));
+        }
+        let row = self.rows.iter().find(|r| matches!(r.kind, VKind::Items { start, end } if k >= start && k < end))?;
+        let VKind::Items { start, .. } = row.kind else { return None };
+        Some(self.grid_rect(mode, w, row, k, start))
+    }
+
+    fn hits(&self, mode: ViewMode, w: f32, band: Rect) -> Vec<usize> {
+        let shrink = if mode == ViewMode::Icons { 6.0 } else { 1.0 };
+        let (cells, _) = self.visible(mode, w, band);
+        cells.into_iter().filter(|(_, r)| r.shrink(shrink).intersects(band)).map(|(k, _)| k).collect()
+    }
 }
 
 struct Cols {
@@ -105,9 +264,14 @@ pub struct PaneEnv<'a> {
     pub drag: &'a mut Option<DragState>,
     pub cut: &'a HashSet<PathBuf>,
     pub clip_has_files: bool,
-    pub row_h: f32,
+    pub metrics: Metrics,
+    pub list_thumbs: bool,
     pub active: bool,
     pub split: bool,
+    pub thumbs: Option<&'a mut Thumbs>,
+    pub templates: &'a [(String, PathBuf)],
+    pub sections: &'a [String],
+    pub in_trash: bool,
 }
 
 pub struct PaneOut {
@@ -135,11 +299,11 @@ fn selected_paths(listing: &Listing, selected: &HashSet<String>) -> Vec<PathBuf>
 
 pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     let full = ui.max_rect();
-    let pointer = ui.input(|i| i.pointer.latest_pos());
     let mut out = PaneOut { activate: ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(full) };
     let visuals = ui.visuals().clone();
     let accent = theme::accent(visuals.dark_mode);
     let dim = visuals.weak_text_color();
+    let m = env.metrics;
 
     if env.split {
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
@@ -151,22 +315,25 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         util::text_elided(ui.painter(), pos2(r.left() + 10.0, r.center().y), r.width() - 20.0, &pane.dir.to_string_lossy(), FontId::proportional(13.0), if env.active { visuals.text_color() } else { dim });
     }
 
-    if ui.rect_contains_pointer(full) && pane.view.mode == ViewMode::Icons {
+    // Ctrl+scroll zooms: the icon size in Icons view, the row size (text and icons) in Details/List. Synced everywhere.
+    if ui.rect_contains_pointer(full) {
         let z = ui.input(|i| i.zoom_delta());
         if (z - 1.0).abs() > 0.001 {
-            pane.view.icon_size = (pane.view.icon_size * z).clamp(32.0, 160.0);
+            env.cmds.push(if pane.view.mode == ViewMode::Icons { Cmd::ZoomIcons(z) } else { Cmd::ZoomRows(z) });
         }
     }
 
     let width = ui.available_width();
     let mode = pane.view.mode;
-    let text_font = TextStyle::Body.resolve(ui.style());
+    let eff_h = if mode == ViewMode::List { m.list_h() } else { m.details_h() };
+    let text_font = FontId::proportional(m.font());
+    let name_off = 12.0 + m.row_icon(eff_h) + 8.0;
     let cols = columns(full.left(), full.left() + width, &pane.view);
 
     if mode == ViewMode::Details {
         let (hr, _) = ui.allocate_exact_size(vec2(width, COL_HEADER_H), Sense::hover());
-        ui.painter().line_segment([hr.left_bottom(), hr.right_bottom()], Stroke::new(1.0, theme::border(&visuals)));
-        let mut cells: Vec<(SortKey, f32, f32, bool)> = vec![(SortKey::Name, hr.left() + 38.0, cols.name_right, false)];
+        ui.painter().line_segment([hr.left_bottom(), hr.right_bottom()], Stroke::new(1.0_f32, theme::border(&visuals)));
+        let mut cells: Vec<(SortKey, f32, f32, bool)> = vec![(SortKey::Name, hr.left() + name_off, cols.name_right, false)];
         if let Some((a, b)) = cols.modified {
             cells.push((SortKey::Modified, a, b, true));
         }
@@ -197,7 +364,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 let hr_resp = ui.interact(handle, ui.id().with(("colresize", pane.id, key as u8)), Sense::drag());
                 if hr_resp.hovered() || hr_resp.dragged() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-                    ui.painter().line_segment([handle.center_top(), handle.center_bottom()], Stroke::new(1.0, dim));
+                    ui.painter().line_segment([handle.center_top(), handle.center_bottom()], Stroke::new(1.0_f32, dim));
                 }
                 if hr_resp.dragged() {
                     let dx = hr_resp.drag_delta().x;
@@ -218,31 +385,40 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         return out;
     }
 
-    let row_h = env.row_h;
-    let key = (pane.listing.gen, width as u32, mode as u8, row_h.to_bits(), pane.view.icon_size.to_bits());
+    let horizontal = mode == ViewMode::List;
+    let avail_h = (ui.available_height() - if horizontal { 14.0 } else { 0.0 }).max(60.0);
+    let key = LayoutKey { gen: pane.listing.gen, w: width as u32, h: if horizontal { avail_h as u32 } else { 0 }, mode: mode as u8, row: m.row_size.to_bits(), icon: m.icon_size.to_bits(), step: m.step.to_bits(), label: m.label_chars as u32, minimal: m.minimal };
     if pane.layout.key != key {
-        pane.layout = build_layout(&pane.listing, &pane.view, width, row_h);
+        pane.layout = build_layout(&pane.listing, &pane.view, width, avail_h, m);
         pane.layout.key = key;
     }
 
     let mut evs: Vec<Ev> = Vec::new();
     let mods = ui.input(|i| i.modifiers);
     let base = ui.id().with(("pane", pane.id));
-    let mut sa = egui::ScrollArea::vertical().id_salt(("yile_scroll", pane.id)).auto_shrink([false, false]);
+    let mut sa = if horizontal { egui::ScrollArea::horizontal() } else { egui::ScrollArea::vertical() };
+    sa = sa.id_salt(("yile_scroll", pane.id)).auto_shrink([false, false]);
     if pane.reset_scroll {
-        sa = sa.vertical_scroll_offset(0.0);
+        sa = if horizontal { sa.horizontal_scroll_offset(0.0) } else { sa.vertical_scroll_offset(0.0) };
         pane.reset_scroll = false;
+    } else if horizontal && ui.rect_contains_pointer(full) {
+        // The mouse wheel scrolls the columns sideways, like Explorer's List view.
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy != 0.0 && !mods.command {
+            sa = sa.horizontal_scroll_offset((pane.scroll_x - dy).max(0.0));
+        }
     }
     let active = env.active;
+    let thumb_rows = env.list_thumbs && mode != ViewMode::Icons;
     let out_area = sa.show_viewport(ui, |ui, viewport| {
         let w = ui.available_width();
-        let total_h = pane.layout.total_h.max(viewport.height());
-        let (content, bg) = ui.allocate_exact_size(vec2(w, total_h), Sense::click_and_drag());
+        let content_size = if horizontal { vec2(pane.layout.total_w.max(viewport.width()), pane.layout.total_h) } else { vec2(w, pane.layout.total_h.max(viewport.height())) };
+        let (content, bg) = ui.allocate_exact_size(content_size, Sense::click_and_drag());
         let origin = content.min;
-        let ptr = ui.input(|i| i.pointer.latest_pos());
+        // Files dragged in from another application have no egui pointer; they bring their own position.
+        let ptr = env.drag.as_ref().and_then(|d| d.ext_pos).or_else(|| ui.input(|i| i.pointer.latest_pos()));
         let clip = ui.clip_rect();
 
-        // The pane itself is a drop target for "move here".
         if let (Some(d), Some(p)) = (env.drag.as_mut(), ptr) {
             if clip.contains(p) && d.from_dir != pane.dir {
                 d.hover = Some(DropTarget::Folder(pane.dir.clone()));
@@ -262,197 +438,208 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             pane.band = None;
         }
         bg.context_menu(|ui| {
-            menus::background_menu(ui, env.cmds, &pane.view, env.clip_has_files, &pane.dir);
+            menus::background_menu(ui, env.cmds, &pane.view, env.clip_has_files, &pane.dir, env.templates, env.in_trash);
         });
 
         if pane.listing.shown.is_empty() && !pane.loading {
             let msg = if !pane.filter.is_empty() { "No items match the filter" } else { "This folder is empty" };
-            ui.painter().text(pos2(clip.center().x, clip.top() + 70.0), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), dim);
+            ui.painter().text(pos2(clip.center().x.min(content.center().x), content.top() + 70.0), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), dim);
         } else if pane.loading && pane.listing.shown.is_empty() {
-            ui.painter().text(pos2(clip.center().x, clip.top() + 70.0), Align2::CENTER_CENTER, "Loading…", FontId::proportional(15.0), dim);
+            ui.painter().text(pos2(clip.center().x.min(content.center().x), content.top() + 70.0), Align2::CENTER_CENTER, "Loading…", FontId::proportional(15.0), dim);
         }
 
-        let rows = &pane.layout.rows;
-        let first = rows.partition_point(|r| r.y + r.h < viewport.min.y);
-        let last = rows.partition_point(|r| r.y <= viewport.max.y);
-        let cell_w = pane.layout.cell_w;
-        let item_h = pane.layout.item_h;
-        let isz = pane.view.icon_size;
+        let vp_content = Rect::from_min_max(pos2(viewport.min.x, viewport.min.y), pos2(viewport.max.x, viewport.max.y));
+        let (cells, headers) = pane.layout.visible(mode, w, vp_content);
+        let shift = origin.to_vec2();
+        let isz = m.icon_size;
 
-        for row in &rows[first..last.min(rows.len())] {
-            match row.kind {
-                VKind::Header(gi) => {
-                    let g = &pane.listing.groups[gi];
-                    let r = Rect::from_min_size(origin + vec2(0.0, row.y), vec2(w, row.h));
-                    let resp = ui.interact(r, base.with(("hdr", gi)), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r, 0.0, theme::hover_fill(&visuals));
-                    }
-                    let chev = if g.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
-                    glyphs::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 18.0, r.center().y + 2.0), vec2(16.0, 16.0)), chev, dim);
-                    let t = ui.painter().text(pos2(r.left() + 32.0, r.center().y + 2.0), Align2::LEFT_CENTER, &g.label, FontId::proportional(14.5), accent);
-                    let count = if g.total_size > 0 { format!("{}  ·  {}", g.items.len(), util::format_size(g.total_size)) } else { g.items.len().to_string() };
-                    ui.painter().text(pos2(t.right() + 10.0, r.center().y + 2.0), Align2::LEFT_CENTER, count, FontId::proportional(12.5), dim);
-                    ui.painter().line_segment([pos2(r.left() + 12.0, r.bottom() - 2.0), pos2(r.right() - 12.0, r.bottom() - 2.0)], Stroke::new(1.0, theme::border(&visuals)));
-                    if resp.clicked() {
-                        evs.push(Ev::ToggleGroup(g.label.clone()));
-                    }
-                    if resp.double_clicked() {
-                        evs.push(Ev::SelectGroup(gi));
-                    }
-                    resp.context_menu(|ui| {
-                        if ui.button("Select all in group").clicked() {
-                            evs.push(Ev::SelectGroup(gi));
-                            ui.close_menu();
-                        }
-                        if ui.button("Collapse all groups").clicked() {
-                            env.cmds.push(Cmd::CollapseGroups(true));
-                            ui.close_menu();
-                        }
-                        if ui.button("Expand all groups").clicked() {
-                            env.cmds.push(Cmd::CollapseGroups(false));
-                            ui.close_menu();
-                        }
-                    });
+        for (gi, hr) in headers {
+            let g = &pane.listing.groups[gi];
+            let r = hr.translate(shift);
+            let resp = ui.interact(r, base.with(("hdr", gi)), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 0.0, theme::hover_fill(&visuals));
+            }
+            let chev = if g.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
+            glyphs::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 18.0, r.center().y + 2.0), vec2(16.0, 16.0)), chev, dim);
+            let hp = ui.painter().with_clip_rect(r);
+            let t = hp.text(pos2(r.left() + 32.0, r.center().y + 2.0), Align2::LEFT_CENTER, &g.label, FontId::proportional(14.5), accent);
+            let count = if g.total_size > 0 { format!("{}  ·  {}", g.items.len(), util::format_size(g.total_size)) } else { g.items.len().to_string() };
+            hp.text(pos2(t.right() + 10.0, r.center().y + 2.0), Align2::LEFT_CENTER, count, FontId::proportional(12.5), dim);
+            ui.painter().line_segment([pos2(r.left() + 6.0, r.bottom() - 2.0), pos2(r.right() - 6.0, r.bottom() - 2.0)], Stroke::new(1.0_f32, theme::border(&visuals)));
+            if resp.clicked() {
+                evs.push(Ev::ToggleGroup(g.label.clone()));
+            }
+            if resp.double_clicked() {
+                evs.push(Ev::SelectGroup(gi));
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Select all in group").clicked() {
+                    evs.push(Ev::SelectGroup(gi));
+                    ui.close_menu();
                 }
-                VKind::Items { start, end } => {
-                    for k in start..end {
-                        let e = &pane.listing.raw[pane.listing.shown[k]];
-                        let rect = match mode {
-                            ViewMode::Icons => Rect::from_min_size(origin + vec2(4.0 + (k - start) as f32 * cell_w, row.y), vec2(cell_w, item_h)),
-                            _ => Rect::from_min_size(origin + vec2(0.0, row.y), vec2(w, row.h)),
-                        };
-                        let name = &e.name;
-                        let selected = pane.selected.contains(name);
-                        let is_cursor = active && pane.cursor.as_deref() == Some(name.as_str());
-                        let resp = ui.interact(rect, base.with(name), Sense::click_and_drag());
-                        let mut drop_target = false;
-                        if let (Some(d), Some(p)) = (env.drag.as_mut(), ptr) {
-                            if e.is_dir && clip.contains(p) && resp.contains_pointer() && !d.paths.contains(&e.path) {
-                                d.hover = Some(DropTarget::Folder(e.path.clone()));
-                                drop_target = true;
-                            }
-                        }
-                        let hovered = resp.hovered() && env.drag.is_none();
-                        let rounding = if mode == ViewMode::Icons { 8.0 } else { 3.0 };
-                        let inner = if mode == ViewMode::Icons { rect.shrink(2.0) } else { rect.shrink2(vec2(4.0, 0.5)) };
-                        if selected {
-                            ui.painter().rect_filled(inner, rounding, theme::select_fill(&visuals));
-                        } else if hovered || drop_target {
-                            ui.painter().rect_filled(inner, rounding, theme::hover_fill(&visuals));
-                        }
-                        if drop_target {
-                            ui.painter().rect_stroke(inner, rounding, Stroke::new(1.5, accent));
-                        } else if is_cursor {
-                            ui.painter().rect_stroke(inner, rounding, Stroke::new(1.0, accent.gamma_multiply(0.7)));
-                        }
-                        let dimmed = e.hidden || (!env.cut.is_empty() && env.cut.contains(&e.path));
-                        let text_color = if dimmed { visuals.text_color().gamma_multiply(0.55) } else { visuals.text_color() };
-                        let kind = fileicon::kind_of(&e.ext, e.is_dir);
-                        let renaming = pane.rename.as_ref().is_some_and(|r| r.original == *name);
+                if ui.button("Collapse all groups").clicked() {
+                    env.cmds.push(Cmd::CollapseGroups(true));
+                    ui.close_menu();
+                }
+                if ui.button("Expand all groups").clicked() {
+                    env.cmds.push(Cmd::CollapseGroups(false));
+                    ui.close_menu();
+                }
+            });
+        }
 
-                        if mode == ViewMode::Icons {
-                            let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 8.0 + isz / 2.0), vec2(isz, isz));
-                            fileicon::paint(ui.painter(), icon_rect, kind, &e.ext, dimmed);
-                            let name_top = pos2(rect.center().x, icon_rect.bottom() + 5.0);
-                            if renaming {
-                                if let Some(r) = pane.rename.as_mut() {
-                                    let er = Rect::from_center_size(pos2(rect.center().x, name_top.y + 10.0), vec2(rect.width() - 6.0, 22.0));
-                                    rename_editor(ui, base, er, r, e.is_dir, &mut evs);
-                                }
-                            } else {
-                                util::text_elided_centered(ui.painter(), name_top, rect.width() - 10.0, name, FontId::proportional(13.0), text_color);
-                            }
-                        } else {
-                            let isize_ = if mode == ViewMode::List { 16.0 } else { 18.0 };
-                            let icon_rect = Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), vec2(isize_, isize_));
-                            fileicon::paint(ui.painter(), icon_rect, kind, &e.ext, dimmed);
-                            let name_x = rect.left() + 38.0;
-                            let name_right = cols.name_right.min(rect.right() - 12.0);
-                            if renaming {
-                                if let Some(r) = pane.rename.as_mut() {
-                                    let er = Rect::from_min_max(pos2(name_x - 4.0, rect.top() + 2.0), pos2(name_right.max(name_x + 120.0), rect.bottom() - 2.0));
-                                    rename_editor(ui, base, er, r, e.is_dir, &mut evs);
-                                }
-                            } else {
-                                util::text_elided(ui.painter(), pos2(name_x, rect.center().y), name_right - name_x, name, text_font.clone(), text_color);
-                            }
-                            if !e.is_dir {
-                                ui.painter().text(pos2(cols.size.1, rect.center().y), Align2::RIGHT_CENTER, util::format_size(e.size), text_font.clone(), dim);
-                            }
-                            if let Some((a, b)) = cols.modified {
-                                util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, &util::format_time(e.modified), text_font.clone(), dim);
-                            }
-                            if let Some((a, b)) = cols.ty {
-                                util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, &platform::type_name(&e.ext, e.is_dir), text_font.clone(), dim);
-                            }
-                        }
+        let eff_h = pane.layout.item_h;
+        let row_icon = m.row_icon(eff_h);
+        let name_off = 12.0 + row_icon + 8.0;
+        for (k, crect) in cells {
+            let e = &pane.listing.raw[pane.listing.shown[k]];
+            let rect = crect.translate(shift);
+            let name = &e.name;
+            let selected = pane.selected.contains(name);
+            let is_cursor = active && pane.cursor.as_deref() == Some(name.as_str());
+            let resp = ui.interact(rect, base.with(name), Sense::click_and_drag());
+            let mut drop_target = false;
+            if let (Some(d), Some(p)) = (env.drag.as_mut(), ptr) {
+                if e.is_dir && clip.contains(p) && rect.contains(p) && !d.paths.contains(&e.path) {
+                    d.hover = Some(DropTarget::Folder(e.path.clone()));
+                    drop_target = true;
+                }
+            }
+            let hovered = resp.hovered() && env.drag.is_none();
+            let rounding = if mode == ViewMode::Icons { 8.0 } else { 3.0 };
+            let inner = if mode == ViewMode::Icons { rect.shrink(2.0) } else { rect.shrink2(vec2(2.0, 0.5)) };
+            if selected {
+                ui.painter().rect_filled(inner, rounding, theme::select_fill(&visuals));
+            } else if hovered || drop_target {
+                ui.painter().rect_filled(inner, rounding, theme::hover_fill(&visuals));
+            }
+            if drop_target {
+                ui.painter().rect_stroke(inner, rounding, Stroke::new(1.5_f32, accent));
+            } else if is_cursor {
+                ui.painter().rect_stroke(inner, rounding, Stroke::new(1.0_f32, accent.gamma_multiply(0.7)));
+            }
+            let dimmed = e.hidden || (!env.cut.is_empty() && env.cut.contains(&e.path));
+            let base_text = if selected { visuals.strong_text_color() } else { visuals.text_color() };
+            let text_color = if dimmed { base_text.gamma_multiply(0.55) } else { base_text };
+            // Secondary text stays readable on the selection highlight.
+            let sec_color = if selected { visuals.strong_text_color() } else { dim };
+            let kind = fileicon::kind_of(&e.ext, e.is_dir);
+            let renaming = pane.rename.as_ref().is_some_and(|r| r.original == *name);
 
-                        if mode == ViewMode::Icons && !renaming {
+            if mode == ViewMode::Icons {
+                let top = if m.minimal { 5.0 } else { 8.0 };
+                let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + top + isz / 2.0), vec2(isz, isz));
+                let drawn = paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
+                if m.minimal && !renaming {
+                    // Name on a dark strip over the lower edge of the picture.
+                    let strip = Rect::from_min_max(pos2(drawn.left(), drawn.bottom() - 19.0), drawn.right_bottom());
+                    ui.painter().rect_filled(strip, Rounding { nw: 0.0, ne: 0.0, sw: 4.0, se: 4.0 }, Color32::from_black_alpha(185));
+                    util::name_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), Color32::WHITE);
+                } else if renaming {
+                    if let Some(r) = pane.rename.as_mut() {
+                        let er = Rect::from_center_size(pos2(rect.center().x, icon_rect.bottom() + 14.0), vec2(rect.width() - 6.0, 22.0));
+                        rename_editor(ui, base, er, r, e.is_dir, &mut evs);
+                    }
+                } else {
+                    util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(13.0), text_color);
+                }
+                if !renaming {
+                    resp.clone().on_hover_text(name);
+                }
+            } else {
+                let icon_rect = Rect::from_center_size(pos2(rect.left() + 12.0 + row_icon / 2.0, rect.center().y), vec2(row_icon, row_icon));
+                if thumb_rows {
+                    paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
+                } else {
+                    fileicon::paint(ui.painter(), icon_rect, kind, &e.ext, dimmed);
+                }
+                let name_x = rect.left() + name_off;
+                let name_right = if mode == ViewMode::Details { cols.name_right.min(rect.right() - 12.0) } else { rect.right() - 6.0 };
+                if renaming {
+                    if let Some(r) = pane.rename.as_mut() {
+                        let er = Rect::from_min_max(pos2(name_x - 4.0, rect.top() + 1.0), pos2(name_right.max(name_x + 120.0), rect.bottom() - 1.0));
+                        rename_editor(ui, base, er, r, e.is_dir, &mut evs);
+                    }
+                } else {
+                    util::name_elided(ui.painter(), pos2(name_x, rect.center().y), name_right - name_x, name, text_font.clone(), text_color);
+                    if mode == ViewMode::List {
+                        let full_w = e.name.chars().count();
+                        if full_w > m.label_chars {
                             resp.clone().on_hover_text(name);
                         }
-                        if resp.clicked() {
-                            evs.push(Ev::Click(name.clone(), mods.shift, mods.command));
-                        }
-                        if resp.double_clicked() {
-                            evs.push(Ev::Open(e.path.clone()));
-                        }
-                        if resp.middle_clicked() && e.is_dir {
-                            env.cmds.push(Cmd::OpenInNewTab(e.path.clone()));
-                        }
-                        if resp.secondary_clicked() && !selected {
-                            evs.push(Ev::SelectOnly(name.clone()));
-                        }
-                        if resp.drag_started_by(PointerButton::Primary) {
-                            evs.push(Ev::DragStart(name.clone()));
-                        }
-                        resp.context_menu(|ui| {
-                            let targets = if selected { selected_paths(&pane.listing, &pane.selected) } else { vec![e.path.clone()] };
-                            let single_dir = targets.len() == 1 && e.is_dir;
-                            menus::item_menu(ui, env.cmds, &menus::ItemMenu { targets, single_dir, clip_has_files: env.clip_has_files, split: env.split });
-                        });
+                    }
+                }
+                if mode == ViewMode::Details {
+                    if !e.is_dir {
+                        ui.painter().text(pos2(cols.size.1, rect.center().y), Align2::RIGHT_CENTER, util::format_size(e.size), text_font.clone(), sec_color);
+                    }
+                    if let Some((a, b)) = cols.modified {
+                        util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, &util::format_time(e.modified), text_font.clone(), sec_color);
+                    }
+                    if let Some((a, b)) = cols.ty {
+                        util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, &platform::type_name(&e.ext, e.is_dir), text_font.clone(), sec_color);
                     }
                 }
             }
+
+            if resp.clicked() {
+                evs.push(Ev::Click(name.clone(), mods.shift, mods.command));
+            }
+            if resp.double_clicked() {
+                evs.push(Ev::Open(e.path.clone()));
+            }
+            if resp.middle_clicked() && e.is_dir {
+                env.cmds.push(Cmd::OpenInNewTab(e.path.clone()));
+            }
+            if resp.secondary_clicked() && !selected {
+                evs.push(Ev::SelectOnly(name.clone()));
+            }
+            if resp.drag_started_by(PointerButton::Primary) {
+                evs.push(Ev::DragStart(name.clone()));
+            }
+            resp.context_menu(|ui| {
+                let targets = if selected { selected_paths(&pane.listing, &pane.selected) } else { vec![e.path.clone()] };
+                let single_dir = targets.len() == 1 && e.is_dir;
+                let open_with = if targets.len() == 1 && !e.is_dir && !env.in_trash { platform::open_with_apps(&e.ext) } else { Vec::new() };
+                let archive_ext = targets.len() == 1 && crate::archive::is_archive(&e.ext);
+                menus::item_menu(
+                    ui,
+                    env.cmds,
+                    &menus::ItemMenu {
+                        targets,
+                        single_dir,
+                        clip_has_files: env.clip_has_files,
+                        split: env.split,
+                        open_with,
+                        sevenzip: crate::archive::available().is_some(),
+                        archive: archive_ext,
+                        sections: env.sections.to_vec(),
+                        in_trash: env.in_trash,
+                    },
+                );
+            });
         }
 
         // Rubber-band selection.
         if let (Some(band), Some(p)) = (pane.band.as_ref(), ptr) {
             let cur = p - origin.to_vec2();
             let band_rect = Rect::from_two_pos(band.start, cur);
-            let screen = band_rect.translate(origin.to_vec2());
-            ui.painter().rect(screen, 2.0, theme::select_fill(&visuals), Stroke::new(1.0, accent));
-            let first = rows.partition_point(|r| r.y + r.h < band_rect.min.y);
-            let last = rows.partition_point(|r| r.y <= band_rect.max.y);
-            let mut names = Vec::new();
-            for row in &rows[first..last.min(rows.len())] {
-                if let VKind::Items { start, end } = row.kind {
-                    for k in start..end {
-                        let r = match mode {
-                            ViewMode::Icons => Rect::from_min_size(pos2(4.0 + (k - start) as f32 * cell_w, row.y), vec2(cell_w, item_h)).shrink(6.0),
-                            _ => Rect::from_min_size(pos2(0.0, row.y), vec2(w, row.h)),
-                        };
-                        if r.intersects(band_rect) {
-                            names.push(pane.listing.raw[pane.listing.shown[k]].name.clone());
-                        }
-                    }
-                }
-            }
+            ui.painter().rect(band_rect.translate(shift), 2.0, theme::select_fill(&visuals), Stroke::new(1.0_f32, accent));
+            let names: Vec<String> = pane.layout.hits(mode, w, band_rect).into_iter().map(|k| pane.listing.raw[pane.listing.shown[k]].name.clone()).collect();
             evs.push(Ev::Band(names));
         }
 
         // Keep the keyboard cursor on screen.
         if pane.reveal {
             pane.reveal = false;
-            if let Some(k) = pane.cursor.as_deref().and_then(|c| pane.listing.shown_pos(c)) {
-                if let Some(row) = rows.iter().find(|r| matches!(r.kind, VKind::Items { start, end } if k >= start && k < end)) {
-                    let r = Rect::from_min_size(origin + vec2(0.0, row.y), vec2(w, row.h));
-                    ui.scroll_to_rect(r, None);
-                }
+            if let Some(r) = pane.cursor.as_deref().and_then(|c| pane.listing.shown_pos(c)).and_then(|k| pane.layout.rect_of(mode, w, k)) {
+                ui.scroll_to_rect(r.translate(shift), None);
             }
         }
     });
-    pane.page_rows = ((out_area.inner_rect.height() / pane.layout.item_h.max(1.0)) as usize).max(1) * pane.layout.cols.max(1);
+    pane.scroll_x = out_area.state.offset.x;
+    pane.page_rows = if horizontal { pane.layout.cols.max(1) } else { ((out_area.inner_rect.height() / pane.layout.item_h.max(1.0)) as usize).max(1) * pane.layout.cols.max(1) };
 
     for ev in evs {
         match ev {
@@ -463,7 +650,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 if !pane.selected.contains(&n) {
                     pane.select_only(&n);
                 }
-                *env.drag = Some(DragState { paths: pane.selected_paths(), from_dir: pane.dir.clone(), hover: None });
+                *env.drag = Some(DragState { paths: pane.selected_paths(), from_dir: pane.dir.clone(), ext_pos: None, hover: None });
             }
             Ev::ClearSel => pane.clear_selection(),
             Ev::ToggleGroup(label) => {
@@ -478,8 +665,22 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             Ev::RenameCancel => env.cmds.push(Cmd::CancelRename),
         }
     }
-    let _ = pointer;
     out
+}
+
+/// Draws the file-type icon, or its thumbnail (fitted, with a faint backdrop) when one is ready.
+fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool, allow_thumb: bool) -> Rect {
+    let thumb = if allow_thumb { env.thumbs.as_mut().and_then(|t| t.get(e)) } else { None };
+    if let Some((tid, tsize)) = thumb {
+        let scale = (rect.width() / tsize.x).min(rect.height() / tsize.y);
+        let img = Rect::from_center_size(rect.center(), tsize * scale);
+        ui.painter().rect_filled(img.expand(1.0), 3.0, Color32::from_black_alpha(40));
+        ui.painter().image(tid, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if dimmed { Color32::from_white_alpha(120) } else { Color32::WHITE });
+        img
+    } else {
+        fileicon::paint(ui.painter(), rect, kind, &e.ext, dimmed);
+        rect
+    }
 }
 
 fn rename_editor(ui: &mut Ui, base: egui::Id, rect: Rect, r: &mut Rename, is_dir: bool, evs: &mut Vec<Ev>) {
@@ -503,6 +704,3 @@ fn rename_editor(ui: &mut Ui, base: egui::Id, rect: Rect, r: &mut Rename, is_dir
         evs.push(Ev::RenameCommit(r.text.clone()));
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: &FileEntry, _: Color32) {}

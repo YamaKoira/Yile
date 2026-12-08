@@ -19,6 +19,7 @@ pub enum Glyph {
     Drive,
     SortUp,
     SortDown,
+    Trash,
 }
 
 pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
@@ -108,6 +109,13 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
         Glyph::Drive => {
             p.rect_stroke(Rect::from_center_size(c, vec2(0.8 * s, 0.4 * s)), 3.0, st);
             p.circle_filled(v(0.25, 0.0), s * 0.045, color);
+        }
+        Glyph::Trash => {
+            line(vec![v(-0.3, -0.22), v(0.3, -0.22)]);
+            line(vec![v(-0.1, -0.22), v(-0.1, -0.32), v(0.1, -0.32), v(0.1, -0.22)]);
+            line(vec![v(-0.22, -0.14), v(-0.17, 0.34), v(0.17, 0.34), v(0.22, -0.14)]);
+            line(vec![v(-0.06, -0.04), v(-0.05, 0.24)]);
+            line(vec![v(0.06, -0.04), v(0.05, 0.24)]);
         }
         Glyph::SortUp => {
             line(vec![v(-0.18, 0.08), v(0.0, -0.1), v(0.18, 0.08)]);

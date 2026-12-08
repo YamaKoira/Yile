@@ -25,6 +25,7 @@ pub enum GroupBy {
     Type,
     Size,
     Modified,
+    MediaType,
 }
 
 impl ViewMode {
@@ -51,7 +52,7 @@ impl SortKey {
 }
 
 impl GroupBy {
-    pub const ALL: [GroupBy; 5] = [GroupBy::None, GroupBy::Name, GroupBy::Type, GroupBy::Size, GroupBy::Modified];
+    pub const ALL: [GroupBy; 6] = [GroupBy::None, GroupBy::MediaType, GroupBy::Name, GroupBy::Type, GroupBy::Size, GroupBy::Modified];
     pub fn label(self) -> &'static str {
         match self {
             GroupBy::None => "None",
@@ -59,6 +60,7 @@ impl GroupBy {
             GroupBy::Type => "Type",
             GroupBy::Size => "Size",
             GroupBy::Modified => "Date modified",
+            GroupBy::MediaType => "Media type",
         }
     }
 }
@@ -72,7 +74,6 @@ pub struct ViewSettings {
     pub group: GroupBy,
     pub folders_first: bool,
     pub show_hidden: bool,
-    pub icon_size: f32,
     pub col_modified: f32,
     pub col_type: f32,
     pub col_size: f32,
@@ -87,7 +88,6 @@ impl Default for ViewSettings {
             group: GroupBy::None,
             folders_first: true,
             show_hidden: false,
-            icon_size: 64.0,
             col_modified: 150.0,
             col_type: 140.0,
             col_size: 90.0,

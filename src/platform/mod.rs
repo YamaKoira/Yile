@@ -27,6 +27,28 @@ pub enum DragOutcome {
     Linked,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenWithApp {
+    pub name: String,
+    pub id: String,
+}
+
+/// Files being dragged into Yile from another application.
+#[derive(Clone, Debug)]
+pub struct ExtDragInfo {
+    pub paths: Vec<PathBuf>,
+    /// Pointer position in client pixels (divide by pixels-per-point for egui).
+    pub client_px: (f32, f32),
+}
+
+#[derive(Clone, Debug)]
+pub enum ExtEvent {
+    Hover(ExtDragInfo),
+    /// The drop itself, with whether Ctrl / Shift were held.
+    Dropped(ExtDragInfo, bool, bool),
+    Left,
+}
+
 #[cfg(windows)]
 mod windows_impl;
 #[cfg(windows)]

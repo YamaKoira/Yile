@@ -2,7 +2,7 @@ use crate::{
     cmd::{Cmd, DragState, DropTarget},
     files::ops::OpRequest,
     nav::drive_key,
-    settings::{Settings, Theme},
+    settings::{Ellipsis, LabelLen, Settings, Spacing, Startup, Theme},
     ui::theme,
 };
 use eframe::egui::{self, Align2, Color32, Context, Frame, Order, RichText};
@@ -111,45 +111,220 @@ pub fn crumb_menu(ctx: &Context, menu: &mut Option<CrumbMenu>, cmds: &mut Vec<Cm
     }
 }
 
-pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings) -> bool {
+#[derive(Default)]
+pub struct SettingsOut {
+    pub changed: bool,
+    pub restore_sidebar: bool,
+    pub forget_views: bool,
+}
+
+pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path) -> SettingsOut {
     let before = s.clone();
-    egui::Window::new("Settings").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Theme");
-            ui.selectable_value(&mut s.theme, Theme::Dark, "Dark");
-            ui.selectable_value(&mut s.theme, Theme::Light, "Light");
+    let mut out = SettingsOut::default();
+    egui::Window::new("Settings").open(open).collapsible(false).resizable(false).default_width(460.0).show(ctx, |ui| {
+        egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+            ui.heading("Startup");
+            ui.radio_value(&mut s.startup, Startup::Restore, "Reopen the tabs and window from last time");
+            ui.radio_value(&mut s.startup, Startup::Home, "Start in my home folder");
+            ui.radio_value(&mut s.startup, Startup::Folder, "Start in this folder:");
+            ui.horizontal(|ui| {
+                ui.add_enabled(s.startup == Startup::Folder, egui::TextEdit::singleline(&mut s.start_path).desired_width(300.0).hint_text("C:\\Users\\you\\Downloads"));
+                if ui.button("Use current").clicked() {
+                    s.start_path = current_dir.to_string_lossy().into_owned();
+                    s.startup = Startup::Folder;
+                }
+            });
+            ui.add_space(8.0);
+            ui.heading("Appearance");
+            ui.horizontal(|ui| {
+                ui.label("Theme");
+                ui.selectable_value(&mut s.theme, Theme::Dark, "Dark");
+                ui.selectable_value(&mut s.theme, Theme::Light, "Light");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Spacing between files");
+                ui.selectable_value(&mut s.spacing, Spacing::Minimal, "Minimal").on_hover_text("Icons view: names sit on a dark strip over the thumbnail");
+                ui.selectable_value(&mut s.spacing, Spacing::Small, "Small");
+                ui.selectable_value(&mut s.spacing, Spacing::Medium, "Medium");
+                ui.selectable_value(&mut s.spacing, Spacing::Large, "Large");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Icon size (Icons view)");
+                ui.add(egui::Slider::new(&mut s.icon_size, 32.0..=160.0).suffix(" px"));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Row size (Details and List)");
+                ui.add(egui::Slider::new(&mut s.row_size, 14.0..=32.0).suffix(" px"));
+            });
+            ui.label(RichText::new("Ctrl + scroll changes these too. Sizes are the same in every folder.").weak().small());
+            ui.horizontal(|ui| {
+                ui.label("Label length (List view)");
+                ui.selectable_value(&mut s.label_len, LabelLen::Small, "Small");
+                ui.selectable_value(&mut s.label_len, LabelLen::Medium, "Medium");
+                ui.selectable_value(&mut s.label_len, LabelLen::Long, "Long");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Long names are cut");
+                ui.selectable_value(&mut s.ellipsis, Ellipsis::End, "at the end");
+                ui.selectable_value(&mut s.ellipsis, Ellipsis::Middle, "in the middle");
+            });
+            ui.checkbox(&mut s.hide_single_tab_bar, "Hide the tab bar when there is only one tab");
+            ui.add_space(8.0);
+            ui.heading("Folder views");
+            ui.checkbox(&mut s.remember_views, "Remember the view of each folder (mode, sorting, grouping)");
+            ui.checkbox(&mut s.auto_media_icons, "Use Icons view in folders that are mostly pictures or videos");
+            ui.label("Folders without a remembered view use:");
+            ui.horizontal(|ui| {
+                for m in crate::model::ViewMode::ALL {
+                    ui.selectable_value(&mut s.default_view.mode, m, m.label());
+                }
+            });
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("def_sort").selected_text(format!("Sort: {}", s.default_view.sort.label())).show_ui(ui, |ui| {
+                    for k in crate::model::SortKey::ALL {
+                        ui.selectable_value(&mut s.default_view.sort, k, k.label());
+                    }
+                });
+                ui.checkbox(&mut s.default_view.ascending, "Ascending");
+                egui::ComboBox::from_id_salt("def_group").selected_text(format!("Group: {}", s.default_view.group.label())).show_ui(ui, |ui| {
+                    for g in crate::model::GroupBy::ALL {
+                        ui.selectable_value(&mut s.default_view.group, g, g.label());
+                    }
+                });
+            });
+            ui.checkbox(&mut s.default_view.folders_first, "Folders first");
+            ui.checkbox(&mut s.default_view.show_hidden, "Show hidden files in new tabs");
+            if ui.button("Forget all remembered folder views").clicked() {
+                out.forget_views = true;
+            }
+            ui.add_space(8.0);
+            ui.heading("Thumbnails");
+            ui.checkbox(&mut s.thumbnails, "Show thumbnails in Icons view (jpg, png, webp, gif, bmp, exe icons, videos)");
+            ui.checkbox(&mut s.thumb_cache_on_drive, "Keep the cache in a .yuva folder on each drive (not the system drive)");
+            ui.checkbox(&mut s.list_thumbnails, "Also show small thumbnails in Details and List view");
+            ui.label(RichText::new("Video thumbnails need ffmpeg next to yile.exe or on your PATH.").weak().small());
+            ui.add_space(8.0);
+            ui.heading("Files");
+            ui.checkbox(&mut s.use_yile_trash, "Delete into Yile's own trash (.yuva\\trash on each drive) instead of the Recycle Bin");
+            ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Recycle Bin");
+            ui.checkbox(&mut s.native_drag_out, "Drag files out of the window into other apps");
+            ui.checkbox(&mut s.ask_on_drop, "After dropping, ask Move / Copy in a menu (otherwise Shift = move, Ctrl = copy, same drive = move)");
+            ui.add_space(8.0);
+            ui.heading("7-Zip");
+            ui.horizontal(|ui| {
+                ui.label("Folder (blank = auto)");
+                ui.add(egui::TextEdit::singleline(&mut s.sevenzip_path).desired_width(250.0).hint_text("C:\\Program Files\\7-Zip"));
+            });
+            match crate::archive::available() {
+                Some(z) => ui.label(RichText::new(format!("Found: {}", z.gui.display())).weak().small()),
+                None => ui.label(RichText::new("7-Zip not found; its menu entries are hidden.").weak().small()),
+            };
+            ui.add_space(8.0);
+            ui.heading("Sidebar");
+            if ui.button("Restore the default sidebar").clicked() {
+                out.restore_sidebar = true;
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Yile is local-only: it never touches network drives and makes no network connections.").weak().small());
         });
-        ui.horizontal(|ui| {
-            ui.label("Row height");
-            ui.add(egui::Slider::new(&mut s.row_height, 20.0..=40.0).suffix(" px"));
-        });
-        ui.checkbox(&mut s.restore_session, "Restore tabs and window on start");
-        ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Recycle Bin");
-        ui.checkbox(&mut s.native_drag_out, "Drag files out of the window into other apps");
-        ui.checkbox(&mut s.default_view.show_hidden, "Show hidden files in new tabs");
-        ui.add_space(6.0);
-        ui.label(RichText::new("Yile is local-only: it never touches network drives and makes no network connections.").weak().small());
     });
-    *s != before
+    out.changed = *s != before;
+    out
+}
+
+pub enum PromptKind {
+    NewGroup,
+    NewSubGroup(usize, usize, u8),
+    RenameSection(usize),
+    RenameItem(usize, usize),
+}
+
+pub struct Prompt {
+    pub title: String,
+    pub text: String,
+    pub kind: PromptKind,
+    pub fresh: bool,
+}
+
+/// A one-line text prompt. `Some(true)` = OK, `Some(false)` = cancelled.
+pub fn prompt(ctx: &Context, p: &mut Prompt) -> Option<bool> {
+    let mut result = None;
+    egui::Window::new(&p.title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut p.text).desired_width(280.0));
+        if p.fresh {
+            r.request_focus();
+            p.fresh = false;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                result = Some(true);
+            }
+            if ui.button("Cancel").clicked() {
+                result = Some(false);
+            }
+        });
+    });
+    let (enter, esc) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+    if esc {
+        result = Some(false);
+    } else if enter {
+        result = Some(true);
+    }
+    result
+}
+
+pub struct DropMenu {
+    pub paths: Vec<PathBuf>,
+    pub dest: PathBuf,
+    pub pos: egui::Pos2,
+    pub opened: u64,
+}
+
+/// Dolphin-style "Move here / Copy here" menu under the cursor after a drop. `Some(None)` = dismissed.
+pub fn drop_menu(ctx: &Context, m: &DropMenu) -> Option<Option<bool>> {
+    let mut choice: Option<Option<bool>> = None;
+    let area = egui::Area::new(egui::Id::new("yile_drop_menu")).fixed_pos(m.pos).order(Order::Foreground).show(ctx, |ui| {
+        Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_min_width(170.0);
+            let name = m.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| m.dest.display().to_string());
+            ui.label(RichText::new(format!("{} item(s) → {name}", m.paths.len())).weak().small());
+            if ui.button("Move here").clicked() {
+                choice = Some(Some(false));
+            }
+            if ui.button("Copy here").clicked() {
+                choice = Some(Some(true));
+            }
+            ui.separator();
+            if ui.button("Cancel").clicked() {
+                choice = Some(None);
+            }
+        });
+    });
+    let outside = ctx.cumulative_pass_nr() > m.opened && ctx.input(|i| i.pointer.any_click() && i.pointer.latest_pos().is_some_and(|p| !area.response.rect.contains(p)));
+    if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        choice = Some(None);
+    }
+    choice
 }
 
 /// The little label that follows the pointer while dragging files.
 pub fn drag_ghost(ctx: &Context, d: &DragState, copy: bool) {
-    let Some(p) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+    let Some(p) = d.ext_pos.or_else(|| ctx.input(|i| i.pointer.latest_pos())) else { return };
     let items = if d.paths.len() == 1 { d.paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { format!("{} items", d.paths.len()) };
     let action = match &d.hover {
         Some(DropTarget::Folder(f)) => {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string());
             format!("{} to {}", if copy { "Copy" } else { "Move" }, name)
         }
-        Some(DropTarget::Bookmarks) => "Add to bookmarks".to_owned(),
+        Some(DropTarget::Section(_)) => "Add to sidebar".to_owned(),
+        Some(DropTarget::Trash) => "Move to trash".to_owned(),
         None => String::new(),
     };
     egui::Area::new(egui::Id::new("yile_drag_ghost")).fixed_pos(p + egui::vec2(16.0, 16.0)).order(Order::Tooltip).interactable(false).show(ctx, |ui| {
         Frame::popup(ui.style()).fill(theme::accent(ui.visuals().dark_mode).gamma_multiply(0.9)).show(ui, |ui| {
-            ui.label(RichText::new(items).color(Color32::WHITE).strong());
+            ui.add(egui::Label::new(RichText::new(items).color(Color32::WHITE).strong()).wrap_mode(egui::TextWrapMode::Extend));
             if !action.is_empty() {
-                ui.label(RichText::new(action).color(Color32::WHITE).small());
+                ui.add(egui::Label::new(RichText::new(action).color(Color32::WHITE).small()).wrap_mode(egui::TextWrapMode::Extend));
             }
         });
     });

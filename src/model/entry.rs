@@ -23,7 +23,22 @@ impl FileEntry {
     pub fn from_dir_entry(de: &fs::DirEntry) -> Option<Self> {
         let path = de.path();
         let name = de.file_name().to_string_lossy().into_owned();
-        let mut md = de.metadata().ok()?;
+        let Ok(mut md) = de.metadata() else {
+            // Locked or half-written files (antivirus, downloads, cloud placeholders) can refuse metadata for a
+            // moment. Still list them rather than silently dropping them.
+            let is_dir = de.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            return Some(Self {
+                key: name.to_lowercase(),
+                ext: if is_dir { String::new() } else { ext_of(&name) },
+                hidden: name.starts_with('.'),
+                name,
+                path,
+                is_dir,
+                is_link: false,
+                size: 0,
+                modified: None,
+            });
+        };
         let mut is_link = false;
         if md.file_type().is_symlink() {
             is_link = true;

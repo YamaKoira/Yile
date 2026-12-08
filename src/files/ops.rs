@@ -12,6 +12,30 @@ pub enum OpKind {
     Trash,
     /// Permanent delete.
     Delete,
+    /// Put items back from the Recycle Bin (used by undo).
+    Restore,
+    /// Move into Yile's own trash.
+    YileTrash,
+    /// Put items back from Yile's trash.
+    TrashRestore,
+    /// Delete items from Yile's trash for good.
+    TrashPurge,
+}
+
+impl OpKind {
+    pub fn is_yile_trash_op(self) -> bool {
+        matches!(self, OpKind::YileTrash | OpKind::TrashRestore | OpKind::TrashPurge)
+    }
+}
+
+/// Runs one of the Yile-trash operations; returns the paths it produced (where items ended up).
+pub fn run_trash_op(req: &OpRequest) -> Result<Vec<PathBuf>, String> {
+    match req.kind {
+        OpKind::YileTrash => crate::trash::move_to_trash(&req.sources),
+        OpKind::TrashRestore => crate::trash::restore(&req.sources),
+        OpKind::TrashPurge => crate::trash::purge(&req.sources).map(|_| Vec::new()),
+        _ => Err("not a trash operation".into()),
+    }
 }
 
 impl OpKind {
@@ -21,6 +45,9 @@ impl OpKind {
             OpKind::Move => "Moved",
             OpKind::Trash => "Moved to the Recycle Bin:",
             OpKind::Delete => "Deleted",
+            OpKind::Restore | OpKind::TrashRestore => "Restored",
+            OpKind::YileTrash => "Moved to trash",
+            OpKind::TrashPurge => "Deleted",
         }
     }
 }
@@ -30,11 +57,15 @@ pub struct OpRequest {
     pub kind: OpKind,
     pub sources: Vec<PathBuf>,
     pub dest: Option<PathBuf>,
+    /// Whether a successful run should be recorded for Ctrl+Z.
+    pub record: bool,
 }
 
 pub struct OpResult {
     pub request: OpRequest,
     pub error: Option<String>,
+    /// New entries that appeared in the destination (copies), so undo knows exactly what to remove.
+    pub created: Vec<PathBuf>,
 }
 
 fn is_inside(dir: &Path, folder: &Path) -> bool {
@@ -103,6 +134,7 @@ pub fn run_portable(req: &OpRequest) -> Result<(), String> {
             (OpKind::Copy, Some(d)) => copy_item(src, d).map(|_| ()),
             (OpKind::Move, Some(d)) => move_item(src, d).map(|_| ()),
             (OpKind::Delete, _) => remove_any(src),
+            (OpKind::Restore | OpKind::YileTrash | OpKind::TrashRestore | OpKind::TrashPurge, _) => return Err("Restoring from the Recycle Bin is only available on Windows.".into()),
             (OpKind::Trash, _) => {
                 return Err("The Recycle Bin isn't available on this platform. Use Shift+Delete to delete permanently.".into())
             }
@@ -159,7 +191,7 @@ mod tests {
         fs::write(root.join("x.txt"), b"1").unwrap();
         let moved = move_item(&root.join("x.txt"), &root.join("dst")).unwrap();
         assert!(moved.exists() && !root.join("x.txt").exists());
-        let req = OpRequest { kind: OpKind::Delete, sources: vec![moved.clone()], dest: None };
+        let req = OpRequest { kind: OpKind::Delete, sources: vec![moved.clone()], dest: None, record: true };
         run_portable(&req).unwrap();
         assert!(!moved.exists());
         fs::remove_dir_all(&root).unwrap();

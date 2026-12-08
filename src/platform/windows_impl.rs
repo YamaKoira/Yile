@@ -201,6 +201,9 @@ pub fn terminal_here(dir: &Path) -> Res<()> {
 /// Copy, move and delete through the Shell's IFileOperation: the same progress window, conflict prompts, long-path
 /// handling and Recycle Bin as Explorer. Blocks until finished, so call it from a worker thread.
 pub fn run_file_op(req: &OpRequest, hwnd: isize) -> Res<()> {
+    if req.kind == OpKind::Restore {
+        return restore_from_trash(&req.sources);
+    }
     let _com = Com::new();
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).map_err(err)?;
@@ -451,8 +454,16 @@ pub fn native_drag(_hwnd: isize, paths: &[PathBuf]) -> Res<DragOutcome> {
     unsafe {
         let _ = OleInitialize(None);
         let pidls = parse_pidls(paths)?;
-        let abs: Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const _).collect();
-        let data: IDataObject = SHCreateDataObject(None, Some(&abs), None::<&IDataObject>).map_err(err)?;
+        // Parent folder + child IDs is the form Explorer expects; it lets the target tell "same drive" from "other
+        // drive", so a plain drag moves and Ctrl/Shift pick copy/move like in Explorer.
+        let mut children: Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST> = Vec::new();
+        for pidl in &pidls.0 {
+            let mut child = std::ptr::null_mut();
+            let _folder: IShellFolder = SHBindToParent(*pidl, Some(&mut child)).map_err(err)?;
+            children.push(child);
+        }
+        let parent = parse_pidls(&[paths[0].parent().map(Path::to_path_buf).unwrap_or_default()])?;
+        let data: IDataObject = SHCreateDataObject(Some(parent.0[0] as *const _), Some(&children), None::<&IDataObject>).map_err(err)?;
         let source: IDropSource = DropSource.into();
         let mut effect = DROPEFFECT(0);
         let hr = DoDragDrop(&data, &source, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &mut effect);
@@ -469,5 +480,344 @@ pub fn native_drag(_hwnd: isize, paths: &[PathBuf]) -> Res<DragOutcome> {
         } else {
             Ok(DragOutcome::Cancelled)
         }
+    }
+}
+
+// ---- drops from other applications -------------------------------------------------------------------------------
+
+use super::{ExtDragInfo, ExtEvent};
+use windows::Win32::{
+    Foundation::POINTL,
+    Graphics::Gdi::ScreenToClient,
+    System::{
+        Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL},
+        Ole::{IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, CF_HDROP},
+        SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS},
+    },
+    UI::Shell::{DragQueryFileW, HDROP},
+};
+
+#[derive(Default)]
+struct Ext {
+    events: Vec<ExtEvent>,
+    copy: bool,
+    paths: Vec<PathBuf>,
+}
+
+static EXT: Mutex<Ext> = Mutex::new(Ext { events: Vec::new(), copy: false, paths: Vec::new() });
+static EXT_HWND: AtomicIsize = AtomicIsize::new(0);
+static EXT_WAKE: OnceLock<crate::files::scan::Wake> = OnceLock::new();
+
+unsafe fn hdrop_paths(data: &IDataObject) -> Vec<PathBuf> {
+    let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let Ok(mut stg) = data.GetData(&fmt) else { return Vec::new() };
+    let hdrop = HDROP(stg.u.hGlobal.0);
+    let n = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+    let mut out = Vec::new();
+    for i in 0..n {
+        let len = DragQueryFileW(hdrop, i, None);
+        let mut buf = vec![0u16; len as usize + 1];
+        DragQueryFileW(hdrop, i, Some(&mut buf));
+        out.push(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])));
+    }
+    ReleaseStgMedium(&mut stg);
+    out
+}
+
+fn wake_ui() {
+    if let Some(w) = EXT_WAKE.get() {
+        w();
+    }
+}
+
+fn client_px(pt: &POINTL) -> (f32, f32) {
+    let mut p = POINT { x: pt.x, y: pt.y };
+    unsafe {
+        let _ = ScreenToClient(hwnd_of(EXT_HWND.load(Ordering::Relaxed)), &mut p);
+    }
+    (p.x as f32, p.y as f32)
+}
+
+fn pick_effect(keys: MODIFIERKEYS_FLAGS, has_files: bool) -> DROPEFFECT {
+    if !has_files {
+        DROPEFFECT(0)
+    } else if keys.0 & MK_CONTROL.0 != 0 {
+        DROPEFFECT_COPY
+    } else if keys.0 & MK_SHIFT.0 != 0 {
+        DROPEFFECT_MOVE
+    } else if EXT.lock().unwrap().copy {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_MOVE
+    }
+}
+
+#[implement(IDropTarget)]
+struct ExtTarget;
+
+impl IDropTarget_Impl for ExtTarget_Impl {
+    fn DragEnter(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        let paths = data.map(|d| unsafe { hdrop_paths(d) }).unwrap_or_default();
+        let has = !paths.is_empty();
+        {
+            let mut st = EXT.lock().unwrap();
+            st.paths = paths.clone();
+            st.events.push(ExtEvent::Hover(ExtDragInfo { paths, client_px: client_px(pt) }));
+        }
+        unsafe { *effect = pick_effect(keys, has) };
+        wake_ui();
+        Ok(())
+    }
+
+    fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        let has = {
+            let mut st = EXT.lock().unwrap();
+            let paths = st.paths.clone();
+            let has = !paths.is_empty();
+            if let Some(ExtEvent::Hover(last)) = st.events.last_mut() {
+                last.client_px = client_px(pt);
+            } else {
+                st.events.push(ExtEvent::Hover(ExtDragInfo { paths, client_px: client_px(pt) }));
+            }
+            has
+        };
+        unsafe { *effect = pick_effect(keys, has) };
+        wake_ui();
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        let mut st = EXT.lock().unwrap();
+        st.paths.clear();
+        st.events.push(ExtEvent::Left);
+        drop(st);
+        wake_ui();
+        Ok(())
+    }
+
+    fn Drop(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        let paths = data.map(|d| unsafe { hdrop_paths(d) }).unwrap_or_default();
+        let has = !paths.is_empty();
+        let eff = pick_effect(keys, has);
+        {
+            let mut st = EXT.lock().unwrap();
+            st.paths.clear();
+            if has {
+                st.events.push(ExtEvent::Dropped(ExtDragInfo { paths, client_px: client_px(pt) }, keys.0 & MK_CONTROL.0 != 0, keys.0 & MK_SHIFT.0 != 0));
+            }
+        }
+        unsafe { *effect = eff };
+        wake_ui();
+        Ok(())
+    }
+}
+
+/// Replaces winit's own file-drop handler with one that reports the pointer position and the effect, so files can be
+/// dropped onto a specific folder inside Yile and Shift/Ctrl pick move/copy.
+pub fn ext_drag_install(hwnd: isize, wake: crate::files::scan::Wake) {
+    if hwnd == 0 {
+        return;
+    }
+    let _ = EXT_WAKE.set(wake);
+    EXT_HWND.store(hwnd, Ordering::Relaxed);
+    unsafe {
+        let _ = OleInitialize(None);
+        let _ = RevokeDragDrop(hwnd_of(hwnd));
+        let target: IDropTarget = ExtTarget.into();
+        let _ = RegisterDragDrop(hwnd_of(hwnd), &target);
+    }
+}
+
+pub fn ext_drag_take() -> Vec<ExtEvent> {
+    std::mem::take(&mut EXT.lock().unwrap().events)
+}
+
+/// What the UI wants a plain drop (no Shift/Ctrl) to do for the folder currently under the pointer.
+pub fn ext_drag_set_effect(copy: bool) {
+    EXT.lock().unwrap().copy = copy;
+}
+
+// ---- hidden folders, shell thumbnails ----------------------------------------------------------------------------
+
+pub fn hide_path(path: &Path) {
+    use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+    let _ = unsafe { SetFileAttributesW(&h(path), FILE_ATTRIBUTE_HIDDEN) };
+}
+
+/// The Shell's own icon/thumbnail for a file (used for .exe icons).
+pub fn shell_thumbnail(path: &Path, px: u32) -> Option<image::RgbaImage> {
+    use windows::Win32::{
+        Foundation::SIZE,
+        Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ},
+        UI::Shell::{IShellItemImageFactory, SIIGBF_BIGGERSIZEOK},
+    };
+    let _com = Com::new();
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&h(path), None).ok()?;
+        let factory: IShellItemImageFactory = item.cast().ok()?;
+        let hbm = factory.GetImage(SIZE { cx: px as i32, cy: px as i32 }, SIIGBF_BIGGERSIZEOK).ok()?;
+        let mut bmp = BITMAP::default();
+        GetObjectW(HGDIOBJ(hbm.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bmp as *mut BITMAP as *mut c_void));
+        let (w, hgt) = (bmp.bmWidth, bmp.bmHeight);
+        if w <= 0 || hgt <= 0 {
+            let _ = DeleteObject(HGDIOBJ(hbm.0));
+            return None;
+        }
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hgt, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut buf = vec![0u8; (w * hgt * 4) as usize];
+        let dc = GetDC(None);
+        let lines = GetDIBits(dc, hbm, 0, hgt as u32, Some(buf.as_mut_ptr() as *mut c_void), &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        let _ = DeleteObject(HGDIOBJ(hbm.0));
+        if lines == 0 {
+            return None;
+        }
+        let has_alpha = buf.chunks_exact(4).any(|p| p[3] != 0);
+        for p in buf.chunks_exact_mut(4) {
+            let (b, g, r, a) = (p[0], p[1], p[2], if has_alpha { p[3] } else { 255 });
+            let un = |c: u8| if a > 0 && a < 255 { ((c as u32 * 255) / a as u32).min(255) as u8 } else { c };
+            p[0] = un(r);
+            p[1] = un(g);
+            p[2] = un(b);
+            p[3] = a;
+        }
+        image::RgbaImage::from_raw(w as u32, hgt as u32, buf)
+    }
+}
+
+// ---- "Open with": the apps Windows has registered for a file type ------------------------------------------------
+
+use super::OpenWithApp;
+use windows::Win32::UI::Shell::{IAssocHandler, IEnumAssocHandlers, ASSOC_FILTER_RECOMMENDED};
+
+fn handlers(ext: &str) -> Vec<(OpenWithApp, IAssocHandler)> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(en) = windows::Win32::UI::Shell::SHAssocEnumHandlers(&HSTRING::from(format!(".{ext}")), ASSOC_FILTER_RECOMMENDED) else { return out };
+        let en: IEnumAssocHandlers = en;
+        loop {
+            let mut arr: [Option<IAssocHandler>; 1] = [None];
+            let mut got = 0u32;
+            if en.Next(&mut arr, Some(&mut got)).is_err() || got == 0 {
+                break;
+            }
+            if let Some(hd) = arr[0].take() {
+                let name = hd.GetUIName().ok().and_then(|p| {
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const c_void));
+                    s
+                });
+                let id = hd.GetName().ok().and_then(|p| {
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const c_void));
+                    s
+                });
+                if let (Some(name), Some(id)) = (name, id) {
+                    if !out.iter().any(|(a, _): &(OpenWithApp, IAssocHandler)| a.id == id) {
+                        out.push((OpenWithApp { name, id }, hd));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn open_with_apps(ext: &str) -> Vec<OpenWithApp> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<OpenWithApp>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(v) = cache.lock().unwrap().get(ext) {
+        return v.clone();
+    }
+    let _com = Com::new();
+    let list: Vec<OpenWithApp> = handlers(ext).into_iter().map(|(a, _)| a).filter(|a| !a.id.to_lowercase().contains("yile")).collect();
+    cache.lock().unwrap().insert(ext.to_owned(), list.clone());
+    list
+}
+
+pub fn open_with_app(path: &Path, app: &OpenWithApp) -> Res<()> {
+    let _com = Com::new();
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let (_, handler) = handlers(&ext).into_iter().find(|(a, _)| a.id == app.id).ok_or("That app is no longer registered for this file type.")?;
+    unsafe {
+        let pidls = parse_pidls(&[path.to_path_buf()])?;
+        let abs: Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const _).collect();
+        let data: IDataObject = SHCreateDataObject(None, Some(&abs), None::<&IDataObject>).map_err(err)?;
+        let invoker = handler.CreateInvoker(&data).map_err(err)?;
+        invoker.Invoke().map_err(err)
+    }
+}
+
+// ---- undo support: put things back from the Recycle Bin ----------------------------------------------------------
+
+/// Finds the given items (by original folder and name) in the Recycle Bin and runs its "undelete" verb on them.
+pub fn restore_from_trash(paths: &[PathBuf]) -> Res<()> {
+    use windows::Win32::UI::Shell::{
+        Common::{ITEMIDLIST, SHELLDETAILS},
+        IEnumIDList, IShellFolder2, SHGetDesktopFolder, SHGetSpecialFolderLocation, StrRetToBufW,
+    };
+    let _com = Com::new();
+    unsafe {
+        let bin_pidl = SHGetSpecialFolderLocation(HWND::default(), 10).map_err(err)?; // CSIDL_BITBUCKET
+        let desktop: IShellFolder = SHGetDesktopFolder().map_err(err)?;
+        let bin: IShellFolder2 = desktop.BindToObject(bin_pidl, None).map_err(err)?;
+        let mut en: Option<IEnumIDList> = None;
+        let _ = bin.EnumObjects(HWND::default(), 0xE0, &mut en); // folders | non-folders | hidden
+        let en = en.ok_or("The Recycle Bin couldn't be read.")?;
+        let text = |pidl: *const ITEMIDLIST, col: u32| -> String {
+            let mut sd = SHELLDETAILS::default();
+            if bin.GetDetailsOf(pidl, col, &mut sd).is_err() {
+                return String::new();
+            }
+            let mut buf = [0u16; 520];
+            let mut strret = std::ptr::read_unaligned(std::ptr::addr_of!(sd.str));
+            if StrRetToBufW(&mut strret, Some(pidl), &mut buf).is_err() {
+                return String::new();
+            }
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            String::from_utf16_lossy(&buf[..n])
+        };
+        let mut matched: Vec<*const ITEMIDLIST> = Vec::new();
+        let mut owned: Vec<*mut ITEMIDLIST> = Vec::new();
+        loop {
+            let mut arr = [std::ptr::null_mut::<ITEMIDLIST>(); 1];
+            let mut got = 0u32;
+            if en.Next(&mut arr, Some(&mut got)).0 != 0 || got == 0 {
+                break;
+            }
+            let pidl = arr[0];
+            owned.push(pidl);
+            let name = text(pidl, 0).to_lowercase();
+            let loc = text(pidl, 1).trim_end_matches('\\').to_lowercase();
+            let hit = paths.iter().any(|p| {
+                let parent = p.parent().map(|d| d.to_string_lossy().trim_end_matches('\\').to_lowercase()).unwrap_or_default();
+                let file = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let stem = p.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                parent == loc && (name == file || name == stem)
+            });
+            if hit {
+                matched.push(pidl as *const ITEMIDLIST);
+            }
+        }
+        let result = if matched.is_empty() {
+            Err("Couldn't find those items in the Recycle Bin.".to_owned())
+        } else {
+            let cm: IContextMenu = bin.GetUIObjectOf(HWND::default(), &matched, None).map_err(err)?;
+            let info = CMINVOKECOMMANDINFO {
+                cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
+                lpVerb: PCSTR(b"undelete\0".as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            cm.InvokeCommand(&info).map_err(err)
+        };
+        for p in owned {
+            CoTaskMemFree(Some(p as *const c_void));
+        }
+        CoTaskMemFree(Some(bin_pidl as *const c_void));
+        result
     }
 }

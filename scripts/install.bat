@@ -1,0 +1,93 @@
+@echo off
+setlocal
+title Yile Installer
+
+set "INSTALL_DIR=%ProgramFiles%\Yile"
+set "SOURCE_DIR=%~dp0"
+set "SOURCE_EXE=%SOURCE_DIR%yile.exe"
+
+:: Request administrator privileges.
+net session >nul 2>&1
+if errorlevel 1 (
+    powershell -NoProfile -Command "Start-Process -FilePath '%ComSpec%' -ArgumentList '/c """"%~f0""""' -Verb RunAs"
+    exit /b
+)
+
+if not exist "%SOURCE_EXE%" (
+    echo ERROR: yile.exe must be beside install.bat.
+    pause
+    exit /b 1
+)
+
+set "YILE_RUNNING="
+for /f "tokens=1 delims=," %%A in ('tasklist /FI "IMAGENAME eq yile.exe" /FO CSV /NH') do (
+    if /I "%%~A"=="yile.exe" set "YILE_RUNNING=1"
+)
+if defined YILE_RUNNING (
+    echo Please close Yile before installing or upgrading.
+    pause
+    exit /b 1
+)
+
+if not exist "%INSTALL_DIR%" (
+    mkdir "%INSTALL_DIR%"
+    if errorlevel 1 goto failed
+)
+
+copy /Y "%SOURCE_EXE%" "%INSTALL_DIR%\yile.exe" >nul
+if errorlevel 1 goto failed
+
+:: Keep the helper scripts next to the program so they can be run from there later.
+for %%S in (install.bat uninstall.bat make-default.bat restore-default.bat) do (
+    if exist "%SOURCE_DIR%%%S" copy /Y "%SOURCE_DIR%%%S" "%INSTALL_DIR%\%%S" >nul
+)
+
+:: Optional extras shipped beside the installer.
+if exist "%SOURCE_DIR%ffmpeg.exe" copy /Y "%SOURCE_DIR%ffmpeg.exe" "%INSTALL_DIR%\ffmpeg.exe" >nul
+if exist "%SOURCE_DIR%Templates" xcopy /E /I /Y /Q "%SOURCE_DIR%Templates" "%INSTALL_DIR%\Templates" >nul
+
+:: Let Win+R and the shell find "yile".
+reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /ve /t REG_SZ /d "%INSTALL_DIR%\yile.exe" /f >nul
+reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /v Path /t REG_SZ /d "%INSTALL_DIR%" /f >nul
+
+:: "Open in Yile" in the right-click menu of folders, folder backgrounds and drives.
+call :verb "Directory\shell\Yile" "%%1"
+call :verb "Directory\Background\shell\Yile" "%%V"
+call :verb "Drive\shell\Yile" "%%1"
+
+:: Start Menu shortcut.
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+ "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Yile.lnk')); $s.TargetPath='%INSTALL_DIR%\yile.exe'; $s.WorkingDirectory='%INSTALL_DIR%'; $s.Description='Yile file manager'; $s.IconLocation='%INSTALL_DIR%\yile.exe,0'; $s.Save()"
+if errorlevel 1 goto failed
+
+echo.
+echo Yile was installed to %INSTALL_DIR%.
+echo.
+echo Making Yile the default file manager means folders opened from other programs
+echo (and double-clicked in places that use the system default) open in Yile.
+echo Windows itself (Win+E, the taskbar) keeps using Explorer. You can undo this any
+echo time with restore-default.bat.
+echo.
+choice /C YN /M "Make Yile the default file manager now"
+if errorlevel 2 goto done
+call "%INSTALL_DIR%\make-default.bat" /silent
+
+:done
+echo.
+echo Done. Open Start and search for Yile.
+echo.
+pause
+exit /b 0
+
+:verb
+reg add "HKLM\Software\Classes\%~1" /ve /t REG_SZ /d "Open in Yile" /f >nul
+reg add "HKLM\Software\Classes\%~1" /v Icon /t REG_SZ /d "%INSTALL_DIR%\yile.exe,0" /f >nul
+reg add "HKLM\Software\Classes\%~1\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%~2\"" /f >nul
+exit /b 0
+
+:failed
+echo.
+echo ERROR: Installation did not complete successfully.
+echo Check permissions and try again.
+pause
+exit /b 1

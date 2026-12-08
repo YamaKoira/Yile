@@ -1,3 +1,4 @@
+use crate::settings::Ellipsis;
 use chrono::Local;
 use eframe::egui::{text::LayoutJob, Align2, Color32, FontId, Painter, Pos2};
 use std::time::SystemTime;
@@ -47,4 +48,69 @@ pub fn text_elided_centered(p: &Painter, top_center: Pos2, max_w: f32, text: &st
     let galley = p.layout_job(job);
     let rect = Align2::CENTER_TOP.anchor_size(top_center, galley.size());
     p.galley(rect.min, galley, color);
+}
+
+static MIDDLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_ellipsis(style: Ellipsis) {
+    MIDDLE.store(style == Ellipsis::Middle, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn text_width(p: &Painter, text: &str, font: &FontId) -> f32 {
+    p.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x)
+}
+
+/// Shortens `text` to fit `max_w` by cutting the middle ("long na…me.png"), keeping the extension readable.
+pub fn shorten_middle(p: &Painter, text: &str, max_w: f32, font: &FontId) -> String {
+    use std::{collections::HashMap, sync::Mutex};
+    static CACHE: Mutex<Option<HashMap<(String, u32, u32), String>>> = Mutex::new(None);
+    // Cheap exit: even at a generous 0.62 em per character it fits.
+    if text.chars().count() as f32 * font.size * 0.62 <= max_w || text_width(p, text, font) <= max_w {
+        return text.to_owned();
+    }
+    let key = (text.to_owned(), max_w as u32, font.size.to_bits());
+    if let Some(v) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)) {
+        return v.clone();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let ext_len = text.rfind('.').map(|i| text[i..].chars().count()).filter(|n| *n <= 8).unwrap_or(0);
+    let tail_len = (ext_len + 2).clamp(3, chars.len() / 2);
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    let (mut lo, mut hi) = (0usize, chars.len().saturating_sub(tail_len));
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let cand: String = chars[..mid].iter().collect::<String>() + "…" + &tail;
+        if text_width(p, &cand, font) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let result: String = chars[..lo].iter().collect::<String>() + "…" + &tail;
+    let mut g = CACHE.lock().unwrap();
+    let map = g.get_or_insert_with(HashMap::new);
+    if map.len() > 6000 {
+        map.clear();
+    }
+    map.insert(key, result.clone());
+    result
+}
+
+/// File names: elided at the end or in the middle, as chosen in Settings.
+pub fn name_elided(p: &Painter, left_center: Pos2, max_w: f32, text: &str, font: FontId, color: Color32) {
+    if MIDDLE.load(std::sync::atomic::Ordering::Relaxed) {
+        let s = shorten_middle(p, text, max_w, &font);
+        text_elided(p, left_center, max_w + 40.0, &s, font, color);
+    } else {
+        text_elided(p, left_center, max_w, text, font, color);
+    }
+}
+
+pub fn name_elided_centered(p: &Painter, top_center: Pos2, max_w: f32, text: &str, font: FontId, color: Color32) {
+    if MIDDLE.load(std::sync::atomic::Ordering::Relaxed) {
+        let s = shorten_middle(p, text, max_w, &font);
+        text_elided_centered(p, top_center, max_w + 40.0, &s, font, color);
+    } else {
+        text_elided_centered(p, top_center, max_w, text, font, color);
+    }
 }

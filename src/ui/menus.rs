@@ -1,4 +1,5 @@
 use crate::{
+    archive::ArchiveAction,
     cmd::Cmd,
     model::{GroupBy, SortKey, ViewMode, ViewSettings},
 };
@@ -10,6 +11,12 @@ pub struct ItemMenu {
     pub single_dir: bool,
     pub clip_has_files: bool,
     pub split: bool,
+    pub open_with: Vec<crate::platform::OpenWithApp>,
+    pub sevenzip: bool,
+    pub archive: bool,
+    /// Titles of the sidebar groups a bookmark can go into.
+    pub sections: Vec<String>,
+    pub in_trash: bool,
 }
 
 fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
@@ -29,6 +36,20 @@ fn item_enabled(ui: &mut Ui, enabled: bool, text: &str, shortcut: &str) -> bool 
 pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     ui.set_min_width(230.0);
     let count = m.targets.len();
+    if m.in_trash {
+        if item(ui, "Restore", "") {
+            cmds.push(Cmd::TrashRestore);
+        }
+        ui.separator();
+        if item(ui, "Delete permanently", "Del") {
+            cmds.push(Cmd::Delete);
+        }
+        ui.separator();
+        if item(ui, "Copy path", "Ctrl+Shift+C") {
+            cmds.push(Cmd::CopyPath(m.targets.clone()));
+        }
+        return;
+    }
     let first = m.targets.first().cloned().unwrap_or_default();
     if item(ui, "Open", "Enter") {
         cmds.push(Cmd::OpenSelection { new_tab: false });
@@ -40,8 +61,22 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         if m.split && item(ui, "Open in other pane", "") {
             cmds.push(Cmd::OpenInOtherPane(first.clone()));
         }
-    } else if count == 1 && item(ui, "Open with…", "") {
-        cmds.push(Cmd::OpenWith(first.clone()));
+    } else if count == 1 {
+        ui.menu_button("Open with", |ui| {
+            for app in &m.open_with {
+                if ui.button(&app.name).clicked() {
+                    cmds.push(Cmd::OpenWithApp(first.clone(), app.clone()));
+                    ui.close_menu();
+                }
+            }
+            if !m.open_with.is_empty() {
+                ui.separator();
+            }
+            if ui.button("Choose another app…").clicked() {
+                cmds.push(Cmd::OpenWith(first.clone()));
+                ui.close_menu();
+            }
+        });
     }
     ui.separator();
     if item(ui, "Cut", "Ctrl+X") {
@@ -75,13 +110,51 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
             cmds.push(Cmd::MoveToOther);
         }
     }
-    if m.single_dir {
-        if item(ui, "Add to bookmarks", "") {
-            cmds.push(Cmd::AddBookmark(first.clone()));
+    ui.menu_button("Add to sidebar", |ui| {
+        for (si, title) in m.sections.iter().enumerate() {
+            if !title.is_empty() && ui.button(title).clicked() {
+                for p in &m.targets {
+                    cmds.push(Cmd::SideAddFolder(si, p.clone()));
+                }
+                ui.close_menu();
+            }
         }
+    });
+    if m.single_dir {
         if item(ui, "Open terminal here", "") {
             cmds.push(Cmd::TerminalHere(first.clone()));
         }
+    }
+    ui.separator();
+    if m.sevenzip {
+        ui.menu_button("7-Zip", |ui| {
+            let stem = crate::archive::default_stem(&m.targets);
+            if m.archive {
+                let folder = crate::archive::extract_folder_name(&first);
+                if item(ui, "Extract here", "") {
+                    cmds.push(Cmd::SevenZip(ArchiveAction::ExtractHere, m.targets.clone()));
+                }
+                if item(ui, &format!("Extract to \"{folder}\\\""), "") {
+                    cmds.push(Cmd::SevenZip(ArchiveAction::ExtractToFolder, m.targets.clone()));
+                }
+                if item(ui, "Extract files…", "") {
+                    cmds.push(Cmd::SevenZip(ArchiveAction::ExtractDialog, m.targets.clone()));
+                }
+                if item(ui, "Open archive", "") {
+                    cmds.push(Cmd::SevenZip(ArchiveAction::Open, m.targets.clone()));
+                }
+                ui.separator();
+            }
+            if item(ui, "Add to archive…", "") {
+                cmds.push(Cmd::SevenZip(ArchiveAction::AddDialog, m.targets.clone()));
+            }
+            if item(ui, &format!("Add to \"{stem}.7z\""), "") {
+                cmds.push(Cmd::SevenZip(ArchiveAction::AddSevenZ, m.targets.clone()));
+            }
+            if item(ui, &format!("Add to \"{stem}.zip\""), "") {
+                cmds.push(Cmd::SevenZip(ArchiveAction::AddZip, m.targets.clone()));
+            }
+        });
     }
     ui.separator();
     if item(ui, "Properties", "Alt+Enter") {
@@ -124,8 +197,9 @@ pub fn group_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
 }
 
 pub fn mode_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
-    for m in ViewMode::ALL {
-        if ui.selectable_label(v.mode == m, m.label()).clicked() {
+    for (i, m) in ViewMode::ALL.into_iter().enumerate() {
+        let label = format!("{}    Ctrl+{}", m.label(), i + 1);
+        if ui.selectable_label(v.mode == m, label).clicked() {
             cmds.push(Cmd::SetView(m));
             ui.close_menu();
         }
@@ -152,16 +226,42 @@ pub fn view_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
         cmds.push(Cmd::ToggleFoldersFirst);
         ui.close_menu();
     }
+    ui.separator();
+    if ui.button("Use this view for new folders").clicked() {
+        cmds.push(Cmd::SetDefaultView);
+        ui.close_menu();
+    }
 }
 
-pub fn background_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, clip_has_files: bool, dir: &Path) {
+pub fn background_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, clip_has_files: bool, dir: &Path, templates: &[(String, PathBuf)], in_trash: bool) {
     ui.set_min_width(200.0);
+    if in_trash {
+        if item(ui, "Empty trash", "") {
+            cmds.push(Cmd::EmptyTrash);
+        }
+        ui.separator();
+        ui.menu_button("View", |ui| mode_items(ui, cmds, v));
+        ui.menu_button("Sort by", |ui| sort_items(ui, cmds, v));
+        if item(ui, "Refresh", "F5") {
+            cmds.push(Cmd::Refresh);
+        }
+        return;
+    }
     ui.menu_button("New", |ui| {
         if item(ui, "Folder", "Ctrl+Shift+N") {
             cmds.push(Cmd::NewFolder);
         }
         if item(ui, "Text document", "") {
             cmds.push(Cmd::NewFile);
+        }
+        ui.separator();
+        for (name, path) in templates {
+            if item(ui, name, "") {
+                cmds.push(Cmd::NewFromTemplate(path.clone()));
+            }
+        }
+        if item(ui, "Open Templates folder", "") {
+            cmds.push(Cmd::OpenTemplatesFolder);
         }
     });
     if item_enabled(ui, clip_has_files, "Paste", "Ctrl+V") {

@@ -61,7 +61,21 @@ pub enum Cmd {
     TerminalHere(PathBuf),
     // Bookmarks
     AddBookmark(PathBuf),
-    RemoveBookmark(usize),
+    SideAddFolder(usize, PathBuf),
+    SideNewGroup,
+    SideRenameSection(usize),
+    SideRenameItem(usize, usize),
+    SideRemoveItem(usize, usize),
+    SideRemoveSection(usize),
+    SideAddSeparator(usize, usize, u8),
+    SideNewSubGroup(usize, usize, u8),
+    SideIndent(usize, usize, i8),
+    // Open with, archives, templates, undo
+    OpenWithApp(PathBuf, crate::platform::OpenWithApp),
+    SevenZip(crate::archive::ArchiveAction, Vec<PathBuf>),
+    NewFromTemplate(PathBuf),
+    OpenTemplatesFolder,
+    Undo,
     // View
     SetView(ViewMode),
     SetSort(SortKey),
@@ -75,18 +89,32 @@ pub enum Cmd {
     FocusFilter,
     ClearFilter,
     OpenSettings,
+    OpenTrash,
+    TrashRestore,
+    EmptyTrash,
+    TrashPaths(Vec<PathBuf>),
+    SideAddTrash(usize),
+    ZoomIcons(f32),
+    ZoomRows(f32),
+    SetDefaultView,
+    DropChoice { paths: Vec<PathBuf>, dest: PathBuf, copy: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DropTarget {
     Folder(PathBuf),
-    Bookmarks,
+    /// Add the dropped folders to this sidebar group.
+    Section(usize),
+    /// Move the dropped items to Yile's trash.
+    Trash,
 }
 
 /// An in-app drag of files (between rows, panes, tabs, the sidebar...).
 pub struct DragState {
     pub paths: Vec<PathBuf>,
     pub from_dir: PathBuf,
+    /// Pointer position (egui points) when the drag comes from another application; egui itself sees no pointer then.
+    pub ext_pos: Option<eframe::egui::Pos2>,
     /// Set every frame by whichever widget the pointer is over.
     pub hover: Option<DropTarget>,
 }

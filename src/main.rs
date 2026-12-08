@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod archive;
 mod cmd;
 mod config;
 mod files;
@@ -10,6 +11,9 @@ mod places;
 mod platform;
 mod session;
 mod settings;
+mod sidebar_cfg;
+mod thumbs;
+mod trash;
 mod ui;
 mod workspace;
 
@@ -28,8 +32,12 @@ fn install_panic_hook() {
 fn main() -> eframe::Result<()> {
     install_panic_hook();
     let settings = settings::Settings::load();
-    let session = if settings.restore_session { session::Session::load() } else { None };
+    let session = session::Session::load();
     let mut vp = egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_min_inner_size([720.0, 460.0]).with_title("Yile").with_drag_and_drop(true);
+    if let Ok(img) = image::load_from_memory(include_bytes!("../assets/yile.png")) {
+        let rgba = img.to_rgba8();
+        vp = vp.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
+    }
     if let Some(w) = session.as_ref().and_then(|s| s.window) {
         vp = vp.with_inner_size([w.w.max(720.0), w.h.max(460.0)]);
         if w.x > -10000.0 && w.y > -10000.0 {
@@ -40,5 +48,5 @@ fn main() -> eframe::Result<()> {
         }
     }
     let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
-    eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session)))))
+    eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, std::env::args_os().nth(1).map(std::path::PathBuf::from))))))
 }

@@ -1,4 +1,5 @@
 use crate::{
+    archive,
     cmd::{Cmd, DragState, DropTarget},
     files::{
         naming::{unique_path, validate_name},
@@ -8,22 +9,27 @@ use crate::{
     },
     model::{GroupBy, SortKey},
     nav::drive_key,
-    places::{self, Bookmark, Place},
+    trash,
+    model::{ViewMode, ViewSettings},
+    places::{self, Place},
     platform::{self, DragOutcome, DriveInfo},
     session::{Session, WindowState},
-    settings::Settings,
+    settings::{Settings, Startup},
+    sidebar_cfg::{SectionKind, SidebarCfg},
+    thumbs::Thumbs,
     ui::{
         self,
-        dialogs::{self, Confirm, CrumbMenu, Toast},
+        dialogs::{self, Confirm, CrumbMenu, DropMenu, Prompt, PromptKind, Toast},
+        sidebar::SideDrag,
     },
     workspace::{
         pane::{clean_path_text, nearest_existing, Step},
         Workspace,
     },
 };
-use eframe::egui::{self, Context, Event, Key, Modifiers, Rect};
+use eframe::egui::{self, Context, Event, Key, Modifiers, PointerButton, Rect};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         mpsc::{channel, Receiver, Sender},
@@ -32,12 +38,63 @@ use std::{
     time::{Duration, Instant},
 };
 
+enum Undo {
+    Rename { from: PathBuf, to: PathBuf },
+    Created(Vec<PathBuf>),
+    Copied(Vec<PathBuf>),
+    Moved(Vec<(PathBuf, PathBuf)>),
+    Trashed(Vec<PathBuf>),
+    /// Stored paths inside Yile's trash.
+    YileTrashed(Vec<PathBuf>),
+}
+
+fn view_key(dir: &std::path::Path) -> String {
+    dir.to_string_lossy().to_lowercase()
+}
+
+fn media_heavy(l: &crate::model::Listing) -> bool {
+    use crate::ui::fileicon::{kind_of, Kind};
+    let (mut files, mut media) = (0usize, 0usize);
+    for e in l.raw.iter().filter(|e| !e.is_dir) {
+        files += 1;
+        if matches!(kind_of(&e.ext, false), Kind::Image | Kind::Video) {
+            media += 1;
+        }
+    }
+    files >= 4 && media * 10 >= files * 6
+}
+
+pub fn user_templates_dir() -> PathBuf {
+    crate::config::config_dir().join("Templates")
+}
+
+pub fn templates_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("Templates"))).unwrap_or_else(|| PathBuf::from("Templates"))
+}
+
 pub struct YileApp {
     pub settings: Settings,
     pub ws: Workspace,
     pub places: Vec<Place>,
-    pub bookmarks: Vec<Bookmark>,
+    pub sidebar: SidebarCfg,
+    pub side_drag: Option<SideDrag>,
+    pub sidebar_changed: bool,
+    pub thumbs: Thumbs,
+    pub templates: Vec<(String, PathBuf)>,
+    templates_at: Instant,
+    prompt: Option<Prompt>,
+    drop_menu: Option<DropMenu>,
+    settings_dirty: bool,
+    ext_installed: bool,
+    undo: Vec<(String, Undo)>,
+    view_mem: HashMap<String, ViewSettings>,
+    view_mem_dirty: bool,
+    view_track: HashMap<u64, (PathBuf, ViewSettings)>,
+    auto_prev: HashMap<u64, ViewMode>,
+    auto_checked: HashMap<u64, PathBuf>,
     pub drives: Vec<DriveInfo>,
+    pub trash_dirs: Vec<PathBuf>,
+    ephemeral: bool,
     pub cut: HashSet<PathBuf>,
     pub clip_has_files: bool,
     pub drag: Option<DragState>,
@@ -56,8 +113,8 @@ pub struct YileApp {
     watcher: DirWatcher,
     op_tx: Sender<OpResult>,
     op_rx: Receiver<OpResult>,
-    drives_tx: Sender<Vec<DriveInfo>>,
-    drives_rx: Receiver<Vec<DriveInfo>>,
+    drives_tx: Sender<(Vec<DriveInfo>, Vec<PathBuf>)>,
+    drives_rx: Receiver<(Vec<DriveInfo>, Vec<PathBuf>)>,
     drives_at: Instant,
     drives_busy: bool,
     wake: Wake,
@@ -78,7 +135,8 @@ fn take_key(ctx: &Context, key: Key) -> Option<Modifiers> {
 }
 
 impl YileApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, session: Option<Session>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, session: Option<Session>, start_arg: Option<PathBuf>) -> Self {
+        ui::util::set_ellipsis(settings.ellipsis);
         platform::install_fonts(&cc.egui_ctx);
         ui::theme::apply(&cc.egui_ctx, settings.theme);
         let ctx = cc.egui_ctx.clone();
@@ -87,21 +145,60 @@ impl YileApp {
         let (op_tx, op_rx) = channel();
         let (drives_tx, drives_rx) = channel();
         let watcher = DirWatcher::new(wake.clone());
-        let mut ws = match &session {
-            Some(s) => Workspace::from_session(s, &scanner),
-            None => Workspace::empty(),
+        archive::configure(&settings.sevenzip_path);
+        let arg_target = start_arg.as_ref().map(|a| {
+            let p = crate::workspace::pane::clean_path_text(&a.to_string_lossy());
+            if p.is_file() {
+                (p.parent().map(|d| d.to_path_buf()).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            } else {
+                (nearest_existing(&p), None)
+            }
+        });
+        let mut ws = match (&session, settings.startup, &arg_target) {
+            (_, _, Some(_)) => Workspace::empty(),
+            (Some(s), Startup::Restore, None) => Workspace::from_session(s, &scanner),
+            _ => Workspace::empty(),
         };
-        if ws.tabs.is_empty() {
-            ws.open_tab(places::home_dir(), settings.default_view.clone(), &scanner, true);
+        if let Some((dir, select)) = arg_target {
+            ws.open_tab(dir, settings.default_view.clone(), &scanner, true);
+            ws.pane_mut().pending_select = select;
         }
+        if ws.tabs.is_empty() {
+            let start = match settings.startup {
+                Startup::Folder if PathBuf::from(&settings.start_path).is_dir() => PathBuf::from(&settings.start_path),
+                _ => places::home_dir(),
+            };
+            ws.open_tab(start, settings.default_view.clone(), &scanner, true);
+        }
+        let places_list = places::load_places();
+        let sidebar = SidebarCfg::load(&places_list, &places::load_bookmarks());
+        let thumbs = Thumbs::new(wake.clone());
+        thumbs.set_on_drive(settings.thumb_cache_on_drive);
         let sidebar_width = session.as_ref().map(|s| s.sidebar_width).filter(|w| *w > 100.0).unwrap_or(220.0);
         Self {
             last_settings: settings.clone(),
             settings,
             ws,
-            places: places::load_places(),
-            bookmarks: places::load_bookmarks(),
+            places: places_list,
+            sidebar,
+            side_drag: None,
+            sidebar_changed: false,
+            thumbs,
+            templates: Vec::new(),
+            templates_at: Instant::now() - Duration::from_secs(60),
+            prompt: None,
+            drop_menu: None,
+            settings_dirty: false,
+            ext_installed: false,
+            undo: Vec::new(),
+            view_mem: crate::config::read_json("folder_views.json").unwrap_or_default(),
+            view_mem_dirty: false,
+            view_track: HashMap::new(),
+            auto_prev: HashMap::new(),
+            auto_checked: HashMap::new(),
             drives: Vec::new(),
+            trash_dirs: Vec::new(),
+            ephemeral: start_arg.is_some(),
             cut: HashSet::new(),
             clip_has_files: false,
             drag: None,
@@ -158,8 +255,25 @@ impl YileApp {
         self.ops_running += 1;
         let (tx, wake, hwnd) = (self.op_tx.clone(), self.wake.clone(), self.hwnd);
         let _ = std::thread::Builder::new().name("yile-op".into()).spawn(move || {
-            let error = platform::run_file_op(&req, hwnd).err();
-            let _ = tx.send(OpResult { request: req, error });
+            let names = |d: &std::path::Path| -> HashSet<std::ffi::OsString> { std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default() };
+            let (error, created) = if req.kind.is_yile_trash_op() {
+                match crate::files::ops::run_trash_op(&req) {
+                    Ok(v) => (None, v),
+                    Err(e) => (Some(e), Vec::new()),
+                }
+            } else {
+                let before = match (&req.dest, req.kind) {
+                    (Some(d), OpKind::Copy) => Some(names(d)),
+                    _ => None,
+                };
+                let error = platform::run_file_op(&req, hwnd).err();
+                let created = match (&req.dest, before) {
+                    (Some(d), Some(b)) if error.is_none() => names(d).difference(&b).map(|n| d.join(n)).collect(),
+                    _ => Vec::new(),
+                };
+                (error, created)
+            };
+            let _ = tx.send(OpResult { request: req, error, created });
             wake();
         });
     }
@@ -169,6 +283,9 @@ impl YileApp {
     }
 
     fn save_session(&mut self, force: bool) {
+        if self.ephemeral {
+            return;
+        }
         let json = self.snapshot().to_json();
         if force || json != self.saved_session {
             Session::save_json(&json);
@@ -205,12 +322,16 @@ impl YileApp {
             match r.error {
                 Some(e) => self.toast(e, true),
                 None => {
+                    self.record_undo(&r);
                     let n = r.request.sources.len();
                     let msg = match r.request.kind {
                         OpKind::Copy => format!("Copied {n} item(s)"),
                         OpKind::Move => format!("Moved {n} item(s)"),
                         OpKind::Trash => format!("Moved {n} item(s) to the Recycle Bin"),
                         OpKind::Delete => format!("Deleted {n} item(s)"),
+                        OpKind::Restore | OpKind::TrashRestore => format!("Restored {n} item(s)"),
+                        OpKind::YileTrash => format!("Moved {n} item(s) to the trash"),
+                        OpKind::TrashPurge => format!("Deleted {n} item(s)"),
                     };
                     self.toast(msg, false);
                 }
@@ -219,8 +340,9 @@ impl YileApp {
                 p.mark_changed(now);
             }
         }
-        while let Ok(d) = self.drives_rx.try_recv() {
+        while let Ok((d, t)) = self.drives_rx.try_recv() {
             self.drives = d;
+            self.trash_dirs = t;
             self.drives_busy = false;
         }
         if !self.drives_busy && now.duration_since(self.drives_at) > Duration::from_secs(6) {
@@ -228,10 +350,31 @@ impl YileApp {
             self.drives_at = now;
             let (tx, wake) = (self.drives_tx.clone(), self.wake.clone());
             let _ = std::thread::spawn(move || {
-                let _ = tx.send(platform::list_drives());
+                let drives = platform::list_drives();
+                let roots: Vec<PathBuf> = drives.iter().map(|d| d.path.clone()).collect();
+                let _ = tx.send((drives, trash::existing_trash_dirs(&roots)));
                 wake();
             });
         }
+        self.thumbs.poll(ctx);
+        if now.duration_since(self.templates_at) > Duration::from_secs(3) {
+            self.templates_at = now;
+            // Templates next to the program (shared) and in the user's own folder (always writable).
+            let mut v: Vec<(String, PathBuf)> = Vec::new();
+            for dir in [templates_dir(), user_templates_dir()] {
+                if let Ok(rd) = std::fs::read_dir(dir) {
+                    for e in rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if !v.iter().any(|(n, _)| *n == name) {
+                            v.push((name, e.path()));
+                        }
+                    }
+                }
+            }
+            v.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+            self.templates = v;
+        }
+        self.sync_views();
         let sc = self.scanner.clone();
         let mut timer = false;
         for p in self.ws.tab_mut().panes.iter_mut() {
@@ -276,6 +419,10 @@ impl YileApp {
     // ---- keyboard ---------------------------------------------------------------------------------------------
 
     fn keys(&mut self, ctx: &Context, cmds: &mut Vec<Cmd>) {
+        if self.ws.pane().rename.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.ws.pane_mut().rename = None;
+            return;
+        }
         if self.confirm.is_some() || ctx.wants_keyboard_input() {
             return;
         }
@@ -298,6 +445,9 @@ impl YileApp {
             } else if m.command {
                 copy = true;
             }
+        }
+        if take_key(ctx, Key::Z).is_some_and(|m| m.command && !m.shift) {
+            cmds.push(Cmd::Undo);
         }
         if take_key(ctx, Key::X).is_some_and(|m| m.command) {
             cut = true;
@@ -397,6 +547,7 @@ impl YileApp {
         }
 
         let icons = self.ws.pane().view.mode == crate::model::ViewMode::Icons;
+        let list = self.ws.pane().view.mode == crate::model::ViewMode::List;
         let nav_keys = [
             (Key::ArrowUp, Step::Up),
             (Key::ArrowDown, Step::Down),
@@ -416,7 +567,7 @@ impl YileApp {
                         Key::ArrowUp => cmds.push(Cmd::Up),
                         _ => {}
                     }
-                } else if matches!(step, Step::Prev | Step::Next) && !icons {
+                } else if matches!(step, Step::Prev | Step::Next) && !icons && !list {
                     // Left/Right only move in the icon grid.
                 } else {
                     self.ws.pane_mut().step_cursor(step, m.shift, m.command);
@@ -445,6 +596,21 @@ impl YileApp {
 
     fn process_drag(&mut self, ctx: &Context, cmds: &mut Vec<Cmd>) {
         let mods = ctx.input(|i| i.modifiers);
+        if let Some(d) = &self.drag {
+            if d.ext_pos.is_some() {
+                // Files coming from another app: the OS drives this drag, we only show where it would land.
+                let copy = match &d.hover {
+                    Some(DropTarget::Folder(dest)) => drive_key(&d.from_dir) != drive_key(dest),
+                    _ => false,
+                };
+                if let Some(DropTarget::Folder(_)) = &d.hover {
+                    platform::ext_drag_set_effect(copy);
+                }
+                dialogs::drag_ghost(ctx, d, copy);
+                ctx.request_repaint();
+                return;
+            }
+        }
         if let Some(d) = &self.drag {
             let inside = ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| i.screen_rect().contains(p)));
             if !inside && self.settings.native_drag_out && ctx.input(|i| i.pointer.primary_down()) {
@@ -475,14 +641,20 @@ impl YileApp {
             if let Some(d) = self.drag.take() {
                 match d.hover {
                     Some(DropTarget::Folder(dest)) => {
-                        let copy = self.drop_is_copy(&d.from_dir, &dest, mods);
-                        cmds.push(Cmd::DropOn { paths: d.paths, dest, copy });
-                    }
-                    Some(DropTarget::Bookmarks) => {
-                        for p in d.paths.into_iter().filter(|p| p.is_dir()) {
-                            cmds.push(Cmd::AddBookmark(p));
+                        if self.settings.ask_on_drop {
+                            let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
+                            self.drop_menu = Some(DropMenu { paths: d.paths, dest, pos, opened: ctx.cumulative_pass_nr() });
+                        } else {
+                            let copy = self.drop_is_copy(&d.from_dir, &dest, mods);
+                            cmds.push(Cmd::DropOn { paths: d.paths, dest, copy });
                         }
                     }
+                    Some(DropTarget::Section(si)) => {
+                        for p in d.paths {
+                            cmds.push(Cmd::SideAddFolder(si, p));
+                        }
+                    }
+                    Some(DropTarget::Trash) => cmds.push(Cmd::TrashPaths(d.paths)),
                     None => {}
                 }
             }
@@ -497,6 +669,63 @@ impl YileApp {
             false
         } else {
             drive_key(from) != drive_key(dest)
+        }
+    }
+
+    /// Files dragged in from other applications (Explorer, a browser...): hover feedback and the drop itself.
+    fn external_events(&mut self, ctx: &Context, cmds: &mut Vec<Cmd>) {
+        use crate::platform::ExtEvent;
+        let ppp = ctx.pixels_per_point().max(0.5);
+        for ev in platform::ext_drag_take() {
+            match ev {
+                ExtEvent::Hover(info) => {
+                    let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
+                    match self.drag.as_mut() {
+                        Some(d) if d.ext_pos.is_some() => {
+                            d.ext_pos = Some(pos);
+                            d.paths = info.paths;
+                        }
+                        None => {
+                            let from_dir = info.paths.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
+                            self.drag = Some(DragState { paths: info.paths, from_dir, ext_pos: Some(pos), hover: None });
+                        }
+                        _ => {}
+                    }
+                }
+                ExtEvent::Left => {
+                    if self.drag.as_ref().is_some_and(|d| d.ext_pos.is_some()) {
+                        self.drag = None;
+                    }
+                }
+                ExtEvent::Dropped(info, ctrl, shift) => {
+                    let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
+                    let hover = self.drag.take().and_then(|d| d.hover);
+                    let from_dir = info.paths.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
+                    match hover {
+                        Some(DropTarget::Section(si)) => {
+                            for p in info.paths {
+                                cmds.push(Cmd::SideAddFolder(si, p));
+                            }
+                        }
+                        Some(DropTarget::Trash) => cmds.push(Cmd::TrashPaths(info.paths)),
+                        other => {
+                            let dest = match other {
+                                Some(DropTarget::Folder(d)) => d,
+                                _ => {
+                                    let idx = self.pane_rects.iter().position(|r| r.contains(pos)).unwrap_or(self.ws.tab().active);
+                                    self.ws.tab().panes.get(idx).map(|p| p.dir.clone()).unwrap_or_else(|| self.ws.pane().dir.clone())
+                                }
+                            };
+                            let copy = if ctrl { true } else if shift { false } else { drive_key(&from_dir) != drive_key(&dest) };
+                            if self.settings.ask_on_drop {
+                                self.drop_menu = Some(DropMenu { paths: info.paths, dest, pos, opened: ctx.cumulative_pass_nr() });
+                            } else {
+                                cmds.push(Cmd::DropOn { paths: info.paths, dest, copy });
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -719,30 +948,47 @@ impl YileApp {
                 if paths.is_empty() {
                     return;
                 }
-                self.spawn_op(OpRequest { kind: if copy { OpKind::Copy } else { OpKind::Move }, sources: paths, dest: Some(dest) });
+                self.spawn_op(OpRequest { kind: if copy { OpKind::Copy } else { OpKind::Move }, sources: paths, dest: Some(dest), record: true });
             }
             Cmd::RunOp(req) => self.spawn_op(req),
             Cmd::Trash | Cmd::Delete => {
-                let permanent = matches!(cmd, Cmd::Delete);
                 let paths = self.ws.pane().selected_paths();
-                if paths.is_empty() {
-                    return;
+                let permanent = matches!(cmd, Cmd::Delete);
+                self.delete_paths(paths, permanent);
+            }
+            Cmd::TrashPaths(paths) => self.delete_paths(paths, false),
+            Cmd::OpenTrash => {
+                let dir = trash::trash_dir_for(&self.ws.pane().dir);
+                match std::fs::create_dir_all(&dir) {
+                    Ok(()) => self.nav(dir),
+                    Err(e) => self.toast(format!("Couldn't open the trash: {e}"), true),
                 }
-                let kind = if permanent { OpKind::Delete } else { OpKind::Trash };
-                let req = OpRequest { kind, sources: paths.clone(), dest: None };
-                if permanent || self.settings.confirm_trash {
-                    let names: Vec<String> = paths.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-                    self.confirm = Some(Confirm {
-                        title: if permanent { "Delete permanently?".into() } else { "Move to Recycle Bin?".into() },
-                        text: if permanent { format!("{} item(s) will be deleted for good. This can't be undone.", paths.len()) } else { format!("Move {} item(s) to the Recycle Bin?", paths.len()) },
-                        names,
-                        yes: if permanent { "Delete".into() } else { "Move to Recycle Bin".into() },
-                        danger: permanent,
-                        req,
-                    });
+            }
+            Cmd::TrashRestore => {
+                let paths = self.ws.pane().selected_paths();
+                if !paths.is_empty() {
+                    self.spawn_op(OpRequest { kind: OpKind::TrashRestore, sources: paths, dest: None, record: false });
+                }
+            }
+            Cmd::EmptyTrash => {
+                let pane = self.ws.pane();
+                let sources: Vec<PathBuf> = pane.listing.raw.iter().filter(|e| !e.name.starts_with(".index")).map(|e| e.path.clone()).collect();
+                if sources.is_empty() {
+                    self.toast("The trash is already empty.", false);
                 } else {
-                    self.spawn_op(req);
+                    self.confirm = Some(Confirm {
+                        title: "Empty the trash?".into(),
+                        text: format!("{} item(s) will be deleted for good. This can't be undone.", sources.len()),
+                        names: sources.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect(),
+                        yes: "Empty trash".into(),
+                        danger: true,
+                        req: OpRequest { kind: OpKind::TrashPurge, sources, dest: None, record: false },
+                    });
                 }
+            }
+            Cmd::SideAddTrash(si) => {
+                self.sidebar.add_trash(si);
+                self.sidebar_changed = true;
             }
             Cmd::Rename => {
                 if !self.ws.pane_mut().begin_rename() {
@@ -781,18 +1027,94 @@ impl YileApp {
                 self.check(r);
             }
             Cmd::AddBookmark(p) => {
-                if !self.bookmarks.iter().any(|b| b.path == p) {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
-                    self.bookmarks.push(Bookmark { name, path: p });
-                    places::save_bookmarks(&self.bookmarks);
+                if let Some(si) = self.sidebar.bookmark_target() {
+                    self.sidebar.add_folder(si, &p);
+                    self.sidebar_changed = true;
                 }
             }
-            Cmd::RemoveBookmark(i) => {
-                if i < self.bookmarks.len() {
-                    self.bookmarks.remove(i);
-                    places::save_bookmarks(&self.bookmarks);
+            Cmd::SideAddFolder(si, p) => {
+                self.sidebar.add_folder(si, &p);
+                self.sidebar_changed = true;
+            }
+            Cmd::SideNewGroup => self.prompt = Some(Prompt { title: "New sidebar group".into(), text: String::new(), kind: PromptKind::NewGroup, fresh: true }),
+            Cmd::SideRenameSection(si) => {
+                if let Some(sec) = self.sidebar.sections.get(si) {
+                    self.prompt = Some(Prompt { title: "Rename group".into(), text: sec.title.clone(), kind: PromptKind::RenameSection(si), fresh: true });
                 }
             }
+            Cmd::SideRenameItem(si, ii) => {
+                if let Some(item) = self.sidebar.sections.get(si).and_then(|s| s.items.get(ii)) {
+                    self.prompt = Some(Prompt { title: "Rename".into(), text: item.name.clone(), kind: PromptKind::RenameItem(si, ii), fresh: true });
+                }
+            }
+            Cmd::SideRemoveItem(si, ii) => {
+                self.sidebar.remove_item(si, ii);
+                self.sidebar_changed = true;
+            }
+            Cmd::SideIndent(si, ii, d) => {
+                self.sidebar.shift_indent(si, ii, d);
+                self.sidebar_changed = true;
+            }
+            Cmd::SideNewSubGroup(si, at, indent) => self.prompt = Some(Prompt { title: "New sub-group".into(), text: String::new(), kind: PromptKind::NewSubGroup(si, at, indent), fresh: true }),
+            Cmd::SideRemoveSection(si) => {
+                if self.sidebar.sections.get(si).is_some_and(|s| s.kind == SectionKind::Normal) {
+                    self.sidebar.sections.remove(si);
+                    self.sidebar_changed = true;
+                }
+            }
+            Cmd::SideAddSeparator(si, at, indent) => {
+                self.sidebar.insert_separator(si, at, indent);
+                self.sidebar_changed = true;
+            }
+            Cmd::OpenWithApp(p, app) => {
+                let r = platform::open_with_app(&p, &app);
+                self.check(r);
+            }
+            Cmd::SevenZip(action, paths) => match archive::available() {
+                Some(z) => {
+                    let r = archive::run(&z, action, &paths);
+                    self.check(r);
+                }
+                None => self.toast("7-Zip wasn't found. Set its folder in Settings.", true),
+            },
+            Cmd::OpenTemplatesFolder => {
+                let dir = user_templates_dir();
+                match std::fs::create_dir_all(&dir) {
+                    Ok(()) => self.exec(ctx, Cmd::OpenInNewTab(dir)),
+                    Err(e) => self.toast(format!("Couldn't create the Templates folder: {e}"), true),
+                }
+            }
+            Cmd::NewFromTemplate(src) => {
+                let dir = self.ws.pane().dir.clone();
+                match crate::files::ops::copy_item(&src, &dir) {
+                    Ok(target) => {
+                        let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+                        self.undo_push("New from template", Undo::Created(vec![target]));
+                        let p = self.ws.pane_mut();
+                        p.pending_select = name;
+                        p.pending_rename = true;
+                        p.reload(&self.scanner, true);
+                    }
+                    Err(e) => self.toast(format!("Couldn't create it: {e}"), true),
+                }
+            }
+            Cmd::Undo => self.undo(),
+            Cmd::ZoomIcons(f) => {
+                self.settings.icon_size = (self.settings.icon_size * f).clamp(32.0, 160.0);
+                self.settings_dirty = true;
+            }
+            Cmd::ZoomRows(f) => {
+                self.settings.row_size = (self.settings.row_size * f).clamp(14.0, 32.0);
+                self.settings_dirty = true;
+            }
+            Cmd::SetDefaultView => {
+                let v = self.ws.pane().view.clone();
+                let d = &mut self.settings.default_view;
+                (d.mode, d.sort, d.ascending, d.group, d.folders_first) = (v.mode, v.sort, v.ascending, v.group, v.folders_first);
+                self.settings_dirty = true;
+                self.toast("This view is now the default for new folders", false);
+            }
+            Cmd::DropChoice { paths, dest, copy } => self.exec(ctx, Cmd::DropOn { paths, dest, copy }),
             Cmd::SetView(m) => {
                 self.ws.pane_mut().view.mode = m;
             }
@@ -846,6 +1168,187 @@ impl YileApp {
         }
     }
 
+    /// Delete / move to trash, following the "Yile's own trash" setting and where we are.
+    fn delete_paths(&mut self, paths: Vec<PathBuf>, permanent: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        let in_trash = paths.first().and_then(|p| p.parent()).is_some_and(trash::is_trash_dir);
+        let kind = if in_trash {
+            OpKind::TrashPurge
+        } else if permanent {
+            OpKind::Delete
+        } else if self.settings.use_yile_trash {
+            OpKind::YileTrash
+        } else {
+            OpKind::Trash
+        };
+        let danger = matches!(kind, OpKind::TrashPurge | OpKind::Delete);
+        let req = OpRequest { kind, sources: paths.clone(), dest: None, record: !in_trash };
+        if danger || self.settings.confirm_trash {
+            let names: Vec<String> = paths.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+            let place = if kind == OpKind::YileTrash { "the trash" } else { "the Recycle Bin" };
+            self.confirm = Some(Confirm {
+                title: if danger { "Delete permanently?".into() } else { format!("Move to {place}?") },
+                text: if danger { format!("{} item(s) will be deleted for good. This can't be undone.", paths.len()) } else { format!("Move {} item(s) to {place}?", paths.len()) },
+                names,
+                yes: if danger { "Delete".into() } else { "Move to trash".into() },
+                danger,
+                req,
+            });
+        } else {
+            self.spawn_op(req);
+        }
+    }
+
+    fn undo_push(&mut self, label: &str, u: Undo) {
+        self.undo.push((label.to_owned(), u));
+        if self.undo.len() > 50 {
+            self.undo.remove(0);
+        }
+    }
+
+    fn record_undo(&mut self, r: &OpResult) {
+        let req = &r.request;
+        if !req.record {
+            return;
+        }
+        match (req.kind, &req.dest) {
+            (OpKind::Copy, _) if !r.created.is_empty() => self.undo_push(&format!("Copy of {} item(s)", r.created.len()), Undo::Copied(r.created.clone())),
+            (OpKind::Move, Some(d)) => {
+                let pairs: Vec<(PathBuf, PathBuf)> = req
+                    .sources
+                    .iter()
+                    .filter(|s| s.parent() != Some(d.as_path()))
+                    .filter_map(|s| s.file_name().map(|n| (d.join(n), s.clone())))
+                    .filter(|(now, _)| now.exists())
+                    .collect();
+                if !pairs.is_empty() {
+                    self.undo_push(&format!("Move of {} item(s)", pairs.len()), Undo::Moved(pairs));
+                }
+            }
+            (OpKind::YileTrash, _) if !r.created.is_empty() => self.undo_push(&format!("Trashing {} item(s)", r.created.len()), Undo::YileTrashed(r.created.clone())),
+            (OpKind::Trash, _) => self.undo_push(&format!("Recycle of {} item(s)", req.sources.len()), Undo::Trashed(req.sources.clone())),
+            _ => {}
+        }
+    }
+
+    fn undo(&mut self) {
+        let Some((label, u)) = self.undo.pop() else {
+            self.toast("Nothing to undo.", false);
+            return;
+        };
+        let op = |kind, sources: Vec<PathBuf>, dest| OpRequest { kind, sources, dest, record: false };
+        match u {
+            Undo::Rename { from, to } => {
+                if !to.exists() {
+                    self.toast("Can't undo the rename: the file has changed since.", true);
+                } else if from.exists() && !from.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy()) {
+                    self.toast("Can't undo the rename: the old name is taken now.", true);
+                } else if let Err(e) = std::fs::rename(&to, &from) {
+                    self.toast(format!("Can't undo the rename: {e}"), true);
+                } else {
+                    self.toast(format!("Undid: {label}"), false);
+                    let now = Instant::now();
+                    for p in self.ws.tab_mut().panes.iter_mut() {
+                        p.mark_changed(now);
+                    }
+                    return;
+                }
+            }
+            Undo::Created(paths) | Undo::Copied(paths) => {
+                let existing: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
+                if existing.is_empty() {
+                    self.toast("Nothing left to undo.", false);
+                } else {
+                    self.spawn_op(op(OpKind::Trash, existing, None));
+                    self.toast(format!("Undid: {label}"), false);
+                }
+            }
+            Undo::Moved(pairs) => {
+                let mut by_dir: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+                for (now, orig) in pairs {
+                    if now.exists() {
+                        if let Some(parent) = orig.parent() {
+                            by_dir.entry(parent.to_path_buf()).or_default().push(now);
+                        }
+                    }
+                }
+                if by_dir.is_empty() {
+                    self.toast("Nothing left to undo.", false);
+                }
+                for (dir, srcs) in by_dir {
+                    self.spawn_op(op(OpKind::Move, srcs, Some(dir)));
+                    self.toast(format!("Undid: {label}"), false);
+                }
+            }
+            Undo::YileTrashed(stored) => {
+                self.spawn_op(op(OpKind::TrashRestore, stored.into_iter().filter(|p| p.exists()).collect(), None));
+                self.toast(format!("Undid: {label}"), false);
+            }
+            Undo::Trashed(paths) => {
+                self.spawn_op(op(OpKind::Restore, paths, None));
+                self.toast(format!("Undid: {label}"), false);
+            }
+        }
+    }
+
+    /// Per-folder view memory and "media folders open in Icons view".
+    fn sync_views(&mut self) {
+        let remember = self.settings.remember_views;
+        let auto = self.settings.auto_media_icons;
+        let default_view = self.settings.default_view.clone();
+        for tab in self.ws.tabs.iter_mut() {
+            for pane in tab.panes.iter_mut() {
+                let key = view_key(&pane.dir);
+                let id = pane.id;
+                let hidden = pane.view.show_hidden;
+                match self.view_track.get(&id).cloned() {
+                    None => {
+                        if remember {
+                            if let Some(m) = self.view_mem.get(&key) {
+                                pane.view = m.clone();
+                                pane.view.show_hidden = hidden;
+                                pane.dirty = true;
+                            }
+                        }
+                        self.view_track.insert(id, (pane.dir.clone(), pane.view.clone()));
+                    }
+                    Some((dir, _)) if dir != pane.dir => {
+                        self.auto_checked.remove(&id);
+                        if let Some(prev) = self.auto_prev.remove(&id) {
+                            pane.view.mode = prev;
+                        }
+                        if remember {
+                            pane.view = self.view_mem.get(&key).cloned().unwrap_or_else(|| default_view.clone());
+                            pane.view.show_hidden = hidden;
+                        }
+                        pane.dirty = true;
+                        self.view_track.insert(id, (pane.dir.clone(), pane.view.clone()));
+                    }
+                    Some((dir, last)) if last != pane.view => {
+                        if remember {
+                            self.view_mem.insert(view_key(&dir), pane.view.clone());
+                            self.view_mem_dirty = true;
+                        }
+                        self.auto_prev.remove(&id);
+                        self.view_track.insert(id, (dir, pane.view.clone()));
+                    }
+                    _ => {}
+                }
+                if auto && !pane.loading && !pane.listing.raw.is_empty() && self.auto_checked.get(&id) != Some(&pane.dir) {
+                    self.auto_checked.insert(id, pane.dir.clone());
+                    let remembered = remember && self.view_mem.contains_key(&key);
+                    if !remembered && pane.view.mode != ViewMode::Icons && media_heavy(&pane.listing) {
+                        self.auto_prev.insert(id, pane.view.mode);
+                        pane.view.mode = ViewMode::Icons;
+                        self.view_track.insert(id, (pane.dir.clone(), pane.view.clone()));
+                    }
+                }
+            }
+        }
+    }
+
     fn refresh_active_tab(&mut self, now: Instant) {
         for p in self.ws.tab_mut().panes.iter_mut() {
             p.mark_changed(now);
@@ -867,7 +1370,7 @@ impl YileApp {
             platform::clipboard_clear();
             self.cut.clear();
         }
-        self.spawn_op(OpRequest { kind, sources, dest: Some(dest) });
+        self.spawn_op(OpRequest { kind, sources, dest: Some(dest), record: true });
     }
 
     fn create_item(&mut self, folder: bool) {
@@ -877,6 +1380,7 @@ impl YileApp {
         match made {
             Ok(()) => {
                 let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+                self.undo_push(if folder { "New folder" } else { "New file" }, Undo::Created(vec![target.clone()]));
                 let p = self.ws.pane_mut();
                 p.pending_select = name;
                 p.pending_rename = true;
@@ -900,12 +1404,18 @@ impl YileApp {
         let dir = self.ws.pane().dir.clone();
         let (from, to) = (dir.join(&r.original), dir.join(&new));
         if to.exists() && !r.original.eq_ignore_ascii_case(&new) {
-            self.toast(format!("\"{new}\" already exists in this folder."), true);
-            self.ws.pane_mut().rename = Some(crate::workspace::pane::Rename { original: r.original, text, fresh: true });
+            // Don't trap the user in the editor: leave it and point at the item that already has that name.
+            self.toast(format!("\"{new}\" already exists here."), true);
+            let p = self.ws.pane_mut();
+            if p.listing.by_name.contains_key(&new) {
+                p.select_only(&new);
+                p.reveal = true;
+            }
             return;
         }
         match std::fs::rename(&from, &to) {
             Ok(()) => {
+                self.undo_push("Rename", Undo::Rename { from: from.clone(), to: to.clone() });
                 let p = self.ws.pane_mut();
                 p.pending_select = Some(new);
                 p.reload(&self.scanner, true);
@@ -929,20 +1439,79 @@ impl eframe::App for YileApp {
             self.hwnd = platform::window_hwnd(frame);
         }
         self.now = ctx.input(|i| i.time);
+        if !self.ext_installed && self.hwnd != 0 {
+            self.ext_installed = true;
+            platform::ext_drag_install(self.hwnd, self.wake.clone());
+        }
         self.poll(ctx);
         let mut cmds: Vec<Cmd> = Vec::new();
+        let (mouse_back, mouse_fwd) = ctx.input(|i| (i.pointer.button_pressed(PointerButton::Extra1), i.pointer.button_pressed(PointerButton::Extra2)));
+        if mouse_back {
+            cmds.push(Cmd::Back);
+        }
+        if mouse_fwd {
+            cmds.push(Cmd::Forward);
+        }
+        self.thumbs.begin_frame();
         self.keys(ctx, &mut cmds);
         ui::draw(self, ctx, &mut cmds);
+        self.external_events(ctx, &mut cmds);
         self.process_drag(ctx, &mut cmds);
         self.external_drops(ctx, &mut cmds);
+        if let Some(m) = &self.drop_menu {
+            if let Some(choice) = dialogs::drop_menu(ctx, m) {
+                if let Some(m) = self.drop_menu.take() {
+                    if let Some(copy) = choice {
+                        cmds.push(Cmd::DropOn { paths: m.paths, dest: m.dest, copy });
+                    }
+                }
+            }
+        }
 
         if self.show_settings {
             let mut open = true;
-            if dialogs::settings_window(ctx, &mut open, &mut self.settings) {
+            let cur = self.ws.pane().dir.clone();
+            let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur);
+            if out.changed {
                 ui::theme::apply(ctx, self.settings.theme);
+                ui::util::set_ellipsis(self.settings.ellipsis);
+                archive::configure(&self.settings.sevenzip_path);
+                self.thumbs.set_on_drive(self.settings.thumb_cache_on_drive);
                 self.settings.save();
             }
+            if out.restore_sidebar {
+                self.sidebar = SidebarCfg::defaults(&self.places, &[]);
+                self.sidebar_changed = true;
+            }
+            if out.forget_views {
+                self.view_mem.clear();
+                self.view_mem_dirty = true;
+            }
             self.show_settings = open;
+        }
+        if let Some(p) = self.prompt.as_mut() {
+            if let Some(ok) = dialogs::prompt(ctx, p) {
+                if let Some(p) = self.prompt.take() {
+                    let text = p.text.trim().to_owned();
+                    if ok && !text.is_empty() {
+                        match p.kind {
+                            PromptKind::NewGroup => self.sidebar.new_section(&text),
+                            PromptKind::NewSubGroup(si, at, indent) => self.sidebar.insert_group(si, at, indent, &text),
+                            PromptKind::RenameSection(i) => {
+                                if let Some(sec) = self.sidebar.sections.get_mut(i) {
+                                    sec.title = text;
+                                }
+                            }
+                            PromptKind::RenameItem(i, j) => {
+                                if let Some(item) = self.sidebar.sections.get_mut(i).and_then(|s| s.items.get_mut(j)) {
+                                    item.name = text;
+                                }
+                            }
+                        }
+                        self.sidebar_changed = true;
+                    }
+                }
+            }
         }
         if let Some(c) = &self.confirm {
             if let Some(yes) = dialogs::confirm(ctx, c) {
@@ -960,15 +1529,29 @@ impl eframe::App for YileApp {
             self.last_settings = self.settings.clone();
         }
 
+        if self.sidebar_changed {
+            self.sidebar_changed = false;
+            self.sidebar.save();
+        }
         self.track_window(ctx);
         if self.last_session_check.elapsed() > Duration::from_secs(3) {
             self.last_session_check = Instant::now();
             self.save_session(false);
+            if self.settings_dirty {
+                self.settings_dirty = false;
+                self.settings.save();
+            }
+            if self.view_mem_dirty {
+                self.view_mem_dirty = false;
+                crate::config::write_json("folder_views.json", &self.view_mem);
+            }
         }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_session(true);
         self.settings.save();
+        self.sidebar.save();
+        crate::config::write_json("folder_views.json", &self.view_mem);
     }
 }

@@ -18,7 +18,12 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let mut x = bar.left() + 6.0;
     let h = 32.0;
-    ui.allocate_rect(Rect::from_min_size(bar.min, vec2(bar.width(), h)), Sense::hover());
+    let strip = Rect::from_min_size(bar.min, vec2(bar.width(), h));
+    ui.allocate_rect(strip, Sense::hover());
+    let empty = ui.interact(strip, ui.id().with("tabbar_bg"), Sense::click());
+    if empty.double_clicked() {
+        cmds.push(Cmd::NewTab);
+    }
     for (i, tab) in ws.tabs.iter().enumerate() {
         let r = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(tab_w - 2.0, h - 4.0));
         x += tab_w;
@@ -33,7 +38,7 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         if let (Some(d), Some(p)) = (drag.as_mut(), pointer) {
             if r.contains(p) && d.from_dir != dir {
                 d.hover = Some(DropTarget::Folder(dir.clone()));
-                ui.painter().rect_stroke(r, 5.0, Stroke::new(1.5, accent));
+                ui.painter().rect_stroke(r, 5.0, Stroke::new(1.5_f32, accent));
             }
         }
         let close_rect = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(18.0, 18.0));

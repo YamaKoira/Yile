@@ -1,4 +1,4 @@
-use super::{ClipFiles, DragOutcome, DriveInfo};
+use super::{ClipFiles, DragOutcome, DriveInfo, ExtEvent, OpenWithApp};
 use crate::files::ops::{run_portable, OpRequest};
 use std::{
     path::{Path, PathBuf},
@@ -79,3 +79,29 @@ pub fn window_hwnd(_frame: &eframe::Frame) -> isize {
 pub fn clipboard_has_files() -> bool {
     CLIPBOARD.lock().unwrap().is_some()
 }
+
+pub fn hide_path(_path: &Path) {}
+
+pub fn shell_thumbnail(_path: &Path, _px: u32) -> Option<image::RgbaImage> {
+    None
+}
+
+pub fn open_with_apps(_ext: &str) -> Vec<OpenWithApp> {
+    Vec::new()
+}
+
+pub fn open_with_app(_path: &Path, _app: &OpenWithApp) -> Result<(), String> {
+    Err("Open with is only available on Windows.".into())
+}
+
+pub fn restore_from_trash(_paths: &[PathBuf]) -> Result<(), String> {
+    Err("Restoring from the Recycle Bin is only available on Windows.".into())
+}
+
+pub fn ext_drag_install(_hwnd: isize, _wake: crate::files::scan::Wake) {}
+
+pub fn ext_drag_take() -> Vec<ExtEvent> {
+    Vec::new()
+}
+
+pub fn ext_drag_set_effect(_copy: bool) {}

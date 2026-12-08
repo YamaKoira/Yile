@@ -59,6 +59,7 @@ pub struct Pane {
     pub pending_rename: bool,
     pub layout: LayoutCache,
     pub reset_scroll: bool,
+    pub scroll_x: f32,
     pub band: Option<Band>,
     pub page_rows: usize,
     pub dirty: bool,
@@ -127,6 +128,7 @@ impl Pane {
             pending_rename: false,
             layout: LayoutCache::default(),
             reset_scroll: false,
+            scroll_x: 0.0,
             band: None,
             page_rows: 10,
             dirty: false,
@@ -429,16 +431,22 @@ impl Pane {
         if n == 0 {
             return;
         }
-        let cols = if self.view.mode == ViewMode::Icons { self.layout.cols.max(1) } else { 1 };
+        let cols = self.layout.cols.max(1);
+        // Icons: up/down jump a whole row, left/right one cell. List (columns): up/down one entry, left/right a column.
+        let (vstep, hstep) = match self.view.mode {
+            ViewMode::Icons => (cols, 1),
+            ViewMode::List => (1, cols),
+            ViewMode::Details => (1, 1),
+        };
         let cur = self.cursor.as_deref().and_then(|c| self.listing.shown_pos(c));
         let target = match (step, cur) {
             (Step::Home, _) => 0,
             (Step::End, _) => n - 1,
             (_, None) => 0,
-            (Step::Prev, Some(p)) => p.saturating_sub(1),
-            (Step::Next, Some(p)) => (p + 1).min(n - 1),
-            (Step::Up, Some(p)) => p.saturating_sub(cols),
-            (Step::Down, Some(p)) => (p + cols).min(n - 1),
+            (Step::Prev, Some(p)) => p.saturating_sub(hstep),
+            (Step::Next, Some(p)) => (p + hstep).min(n - 1),
+            (Step::Up, Some(p)) => p.saturating_sub(vstep),
+            (Step::Down, Some(p)) => (p + vstep).min(n - 1),
             (Step::PageUp, Some(p)) => p.saturating_sub(self.page_rows.max(1)),
             (Step::PageDown, Some(p)) => (p + self.page_rows.max(1)).min(n - 1),
         };
