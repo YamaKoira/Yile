@@ -20,20 +20,29 @@ pub enum OpKind {
     TrashRestore,
     /// Delete items from Yile's trash for good.
     TrashPurge,
+    /// Overwrite, then delete.
+    Shred,
+    /// Merge a folder into one with the same name (rename onto an existing folder).
+    Merge,
 }
 
 impl OpKind {
     pub fn is_yile_trash_op(self) -> bool {
-        matches!(self, OpKind::YileTrash | OpKind::TrashRestore | OpKind::TrashPurge)
+        matches!(self, OpKind::YileTrash | OpKind::TrashRestore | OpKind::TrashPurge | OpKind::Shred | OpKind::Merge)
     }
 }
 
 /// Runs one of the Yile-trash operations; returns the paths it produced (where items ended up).
-pub fn run_trash_op(req: &OpRequest) -> Result<Vec<PathBuf>, String> {
+pub fn run_trash_op(req: &OpRequest, progress: Option<&crate::progress::Progress>) -> Result<Vec<PathBuf>, String> {
     match req.kind {
         OpKind::YileTrash => crate::trash::move_to_trash(&req.sources),
         OpKind::TrashRestore => crate::trash::restore(&req.sources),
         OpKind::TrashPurge => crate::trash::purge(&req.sources).map(|_| Vec::new()),
+        OpKind::Shred => crate::shred::shred_all(&req.sources, progress).map(|_| Vec::new()),
+        OpKind::Merge => match (req.sources.first(), req.dest.as_ref()) {
+            (Some(src), Some(dst)) => merge_dirs(src, dst).map(|_| Vec::new()).map_err(|e| e.to_string()),
+            _ => Err("missing folders".into()),
+        },
         _ => Err("not a trash operation".into()),
     }
 }
@@ -48,6 +57,8 @@ impl OpKind {
             OpKind::Restore | OpKind::TrashRestore => "Restored",
             OpKind::YileTrash => "Moved to trash",
             OpKind::TrashPurge => "Deleted",
+            OpKind::Shred => "Shredded",
+            OpKind::Merge => "Merged",
         }
     }
 }
@@ -114,6 +125,25 @@ pub fn move_item(src: &Path, dest_dir: &Path) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+/// Moves everything from `src` into `dst` and removes `src`. Where both have a folder of the same name the folders are
+/// merged too; where both have a file of the same name the incoming one is kept under a free name ("name (2)").
+pub fn merge_dirs(src: &Path, dst: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if !to.exists() {
+            fs::rename(&from, &to)?;
+        } else if from.is_dir() && to.is_dir() {
+            merge_dirs(&from, &to)?;
+        } else {
+            let alt = unique_path(dst, &entry.file_name().to_string_lossy(), from.is_dir());
+            fs::rename(&from, &alt)?;
+        }
+    }
+    fs::remove_dir(src)
+}
+
 pub fn remove_any(path: &Path) -> io::Result<()> {
     let md = fs::symlink_metadata(path)?;
     if md.is_dir() {
@@ -134,7 +164,7 @@ pub fn run_portable(req: &OpRequest) -> Result<(), String> {
             (OpKind::Copy, Some(d)) => copy_item(src, d).map(|_| ()),
             (OpKind::Move, Some(d)) => move_item(src, d).map(|_| ()),
             (OpKind::Delete, _) => remove_any(src),
-            (OpKind::Restore | OpKind::YileTrash | OpKind::TrashRestore | OpKind::TrashPurge, _) => return Err("Restoring from the Recycle Bin is only available on Windows.".into()),
+            (OpKind::Restore | OpKind::YileTrash | OpKind::TrashRestore | OpKind::TrashPurge | OpKind::Shred | OpKind::Merge, _) => return Err("Restoring from the Recycle Bin is only available on Windows.".into()),
             (OpKind::Trash, _) => {
                 return Err("The Recycle Bin isn't available on this platform. Use Shift+Delete to delete permanently.".into())
             }
@@ -181,6 +211,24 @@ mod tests {
         fs::create_dir_all(root.join("a/b")).unwrap();
         assert!(copy_item(&root.join("a"), &root.join("a/b")).is_err());
         assert!(move_item(&root.join("a"), &root.join("a/b")).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn merges_folders_recursively_without_losing_files() {
+        let root = temp("merge");
+        fs::create_dir_all(root.join("a/sub")).unwrap();
+        fs::create_dir_all(root.join("b/sub")).unwrap();
+        fs::write(root.join("a/only_a.txt"), b"a").unwrap();
+        fs::write(root.join("a/same.txt"), b"from a").unwrap();
+        fs::write(root.join("a/sub/deep.txt"), b"deep").unwrap();
+        fs::write(root.join("b/same.txt"), b"from b").unwrap();
+        fs::write(root.join("b/sub/other.txt"), b"o").unwrap();
+        merge_dirs(&root.join("a"), &root.join("b")).unwrap();
+        assert!(!root.join("a").exists());
+        assert_eq!(fs::read(root.join("b/same.txt")).unwrap(), b"from b");
+        assert_eq!(fs::read(root.join("b/same (2).txt")).unwrap(), b"from a");
+        assert!(root.join("b/only_a.txt").exists() && root.join("b/sub/deep.txt").exists() && root.join("b/sub/other.txt").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 

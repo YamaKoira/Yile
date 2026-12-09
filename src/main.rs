@@ -8,13 +8,17 @@ mod files;
 mod model;
 mod nav;
 mod places;
+mod progress;
+mod props;
 mod platform;
 mod session;
 mod settings;
+mod shred;
 mod sidebar_cfg;
 mod thumbs;
 mod trash;
 mod ui;
+mod urldrop;
 mod workspace;
 
 use eframe::egui;
@@ -41,7 +45,8 @@ fn main() -> eframe::Result<()> {
     if let Some(w) = session.as_ref().and_then(|s| s.window) {
         vp = vp.with_inner_size([w.w.max(720.0), w.h.max(460.0)]);
         if w.x > -10000.0 && w.y > -10000.0 {
-            vp = vp.with_position([w.x, w.y]);
+            let off = if std::env::args_os().nth(1).is_some() { 36.0 } else { 0.0 };
+            vp = vp.with_position([w.x + off, w.y + off]);
         }
         if w.maximized {
             vp = vp.with_maximized(true);

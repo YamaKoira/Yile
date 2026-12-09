@@ -34,7 +34,7 @@ pub fn draw(app: &mut YileApp, ctx: &Context, cmds: &mut Vec<Cmd>) {
     });
 
     egui::TopBottomPanel::bottom("status").exact_height(26.0).show(ctx, |ui| {
-        status::show(ui, app.ws.pane(), &app.drives, app.ops_running);
+        status::show(ui, app.ws.pane(), &app.drives, app.ops_running, app.progress.as_deref());
     });
 
     let side = egui::SidePanel::left("sidebar").resizable(true).default_width(app.sidebar_width).width_range(160.0..=420.0).frame(Frame::none().fill(v.panel_fill)).show(ctx, |ui| {

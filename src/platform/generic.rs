@@ -105,3 +105,17 @@ pub fn ext_drag_take() -> Vec<ExtEvent> {
 }
 
 pub fn ext_drag_set_effect(_copy: bool) {}
+
+pub fn file_attrs(path: &Path) -> (bool, bool) {
+    let ro = std::fs::metadata(path).map(|m| m.permissions().readonly()).unwrap_or(false);
+    (ro, path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+}
+
+pub fn set_file_attrs(path: &Path, readonly: Option<bool>, _hidden: Option<bool>) -> Result<(), String> {
+    if let Some(ro) = readonly {
+        let mut p = std::fs::metadata(path).map_err(|e| e.to_string())?.permissions();
+        p.set_readonly(ro);
+        std::fs::set_permissions(path, p).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

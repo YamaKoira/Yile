@@ -66,7 +66,8 @@ fn row_bg(ui: &Ui, r: Rect, selected: bool, hovered: bool, drop: bool) {
 }
 
 fn file_drop(ui: &Ui, r: Rect, drag: &mut Option<DragState>, target: DropTarget) -> bool {
-    if let (Some(d), Some(p)) = (drag.as_mut(), ui.input(|i| i.pointer.latest_pos())) {
+    let ptr = drag.as_ref().and_then(|d| d.ext_pos).or_else(|| ui.input(|i| i.pointer.latest_pos()));
+    if let (Some(d), Some(p)) = (drag.as_mut(), ptr) {
         if r.contains(p) {
             d.hover = Some(target);
             return true;
@@ -266,6 +267,10 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         resp.context_menu(|ui| {
                             if is_folder && ui.button("Open in new tab").clicked() {
                                 env.cmds.push(Cmd::OpenInNewTab(path.clone()));
+                                ui.close_menu();
+                            }
+                            if is_folder && ui.button("Open in new window").clicked() {
+                                env.cmds.push(Cmd::OpenInNewWindow(path.clone()));
                                 ui.close_menu();
                             }
                             if ui.button("Rename…").clicked() {

@@ -586,9 +586,6 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             if resp.clicked() {
                 evs.push(Ev::Click(name.clone(), mods.shift, mods.command));
             }
-            if resp.double_clicked() {
-                evs.push(Ev::Open(e.path.clone()));
-            }
             if resp.middle_clicked() && e.is_dir {
                 env.cmds.push(Cmd::OpenInNewTab(e.path.clone()));
             }
@@ -643,14 +640,28 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
 
     for ev in evs {
         match ev {
-            Ev::Click(n, shift, ctrl) => pane.click(&n, shift, ctrl),
+            Ev::Click(n, shift, ctrl) => {
+                // Our own double-click detection: egui keeps counting clicks across folders, so a quick double
+                // click right after opening a folder used to count as a triple click and do nothing.
+                let now = std::time::Instant::now();
+                let double = !shift && !ctrl && pane.last_click.as_ref().is_some_and(|(prev, t)| *prev == n && now.duration_since(*t).as_millis() < 450);
+                pane.click(&n, shift, ctrl);
+                if double {
+                    pane.last_click = None;
+                    if let Some(e) = pane.listing.by_name.get(&n).map(|&i| &pane.listing.raw[i]) {
+                        env.cmds.push(Cmd::Open(e.path.clone()));
+                    }
+                } else {
+                    pane.last_click = Some((n, now));
+                }
+            }
             Ev::SelectOnly(n) => pane.select_only(&n),
             Ev::Open(p) => env.cmds.push(Cmd::Open(p)),
             Ev::DragStart(n) => {
                 if !pane.selected.contains(&n) {
                     pane.select_only(&n);
                 }
-                *env.drag = Some(DragState { paths: pane.selected_paths(), from_dir: pane.dir.clone(), ext_pos: None, hover: None });
+                *env.drag = Some(DragState { paths: pane.selected_paths(), from_dir: pane.dir.clone(), ext_pos: None, ext_keys: (false, false), url: false, hover: None });
             }
             Ev::ClearSel => pane.clear_selection(),
             Ev::ToggleGroup(label) => {

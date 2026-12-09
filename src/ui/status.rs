@@ -1,7 +1,7 @@
 use crate::{nav::drive_key, platform::DriveInfo, ui::util::format_size, workspace::pane::Pane};
 use eframe::egui::{Align, Layout, RichText, Ui};
 
-pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize) {
+pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, progress: Option<&crate::progress::Progress>) {
     ui.horizontal_centered(|ui| {
         ui.add_space(10.0);
         let l = &pane.listing;
@@ -23,7 +23,13 @@ pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize) 
         if pane.loading {
             ui.label(RichText::new("Loading…").small().weak());
         }
-        if ops_running > 0 {
+        if let Some(p) = progress {
+            let label = p.label.lock().unwrap().clone();
+            ui.add(eframe::egui::ProgressBar::new(p.fraction()).desired_width(180.0).text(format!("{label} {:.0}%", p.fraction() * 100.0)));
+            if ui.small_button("Cancel").clicked() {
+                p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        } else if ops_running > 0 {
             ui.label(RichText::new("Working…").small().weak());
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

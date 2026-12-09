@@ -157,7 +157,11 @@ pub fn type_name(ext: &str, is_dir: bool) -> String {
 // ---- opening things ----------------------------------------------------------------------------------------------
 
 fn shell_execute(verb: PCWSTR, path: &Path) -> Res<()> {
-    let r = unsafe { ShellExecuteW(HWND::default(), verb, &h(path), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    // Explorer starts a file with its own folder as the working directory; scripts rely on that.
+    let dir = if path.is_dir() { Some(path) } else { path.parent() };
+    let dir_h = dir.map(h);
+    let dir_p = dir_h.as_ref().map(|d| PCWSTR(d.as_ptr())).unwrap_or(PCWSTR::null());
+    let r = unsafe { ShellExecuteW(HWND::default(), verb, &h(path), PCWSTR::null(), dir_p, SW_SHOWNORMAL) };
     if r.0 as isize > 32 {
         Ok(())
     } else {
@@ -501,12 +505,23 @@ use windows::Win32::{
 struct Ext {
     events: Vec<ExtEvent>,
     copy: bool,
+    accept: bool,
     paths: Vec<PathBuf>,
+    is_url: bool,
 }
 
-static EXT: Mutex<Ext> = Mutex::new(Ext { events: Vec::new(), copy: false, paths: Vec::new() });
+static EXT: Mutex<Ext> = Mutex::new(Ext { events: Vec::new(), copy: false, accept: false, paths: Vec::new(), is_url: false });
 static EXT_HWND: AtomicIsize = AtomicIsize::new(0);
 static EXT_WAKE: OnceLock<crate::files::scan::Wake> = OnceLock::new();
+
+fn reg_format(name: PCWSTR) -> u16 {
+    unsafe { windows::Win32::System::DataExchange::RegisterClipboardFormatW(name) as u16 }
+}
+
+fn has_format(data: &IDataObject, cf: u16) -> bool {
+    let fmt = FORMATETC { cfFormat: cf, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    unsafe { data.QueryGetData(&fmt) }.is_ok()
+}
 
 unsafe fn hdrop_paths(data: &IDataObject) -> Vec<PathBuf> {
     let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
@@ -524,6 +539,56 @@ unsafe fn hdrop_paths(data: &IDataObject) -> Vec<PathBuf> {
     out
 }
 
+/// A web link from a browser drag (several formats are tried).
+unsafe fn url_text(data: &IDataObject) -> Option<String> {
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    let candidates: [(u16, bool); 3] = [(reg_format(w!("UniformResourceLocatorW")), true), (13, true), (reg_format(w!("UniformResourceLocator")), false)];
+    for (cf, wide_text) in candidates {
+        let fmt = FORMATETC { cfFormat: cf, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let Ok(mut stg) = data.GetData(&fmt) else { continue };
+        let hg = stg.u.hGlobal;
+        let ptr = GlobalLock(hg);
+        let mut text = None;
+        if !ptr.is_null() {
+            text = Some(if wide_text {
+                let p = ptr as *const u16;
+                let mut n = 0;
+                while *p.add(n) != 0 && n < 8192 {
+                    n += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+            } else {
+                let p = ptr as *const u8;
+                let mut n = 0;
+                while *p.add(n) != 0 && n < 8192 {
+                    n += 1;
+                }
+                String::from_utf8_lossy(std::slice::from_raw_parts(p, n)).into_owned()
+            });
+            let _ = GlobalUnlock(hg);
+        }
+        ReleaseStgMedium(&mut stg);
+        if let Some(t) = text {
+            let t = t.lines().next().unwrap_or("").trim().to_owned();
+            if t.starts_with("http://") || t.starts_with("https://") {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+/// Copies files into a private folder inside the drop callback, while the source still has them available.
+fn stage(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    let dir = std::env::temp_dir().join(format!("yile-drop-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut out = Vec::new();
+    for p in paths {
+        out.push(crate::files::ops::copy_item(p, &dir).ok()?);
+    }
+    Some(out)
+}
+
 fn wake_ui() {
     if let Some(w) = EXT_WAKE.get() {
         w();
@@ -538,18 +603,23 @@ fn client_px(pt: &POINTL) -> (f32, f32) {
     (p.x as f32, p.y as f32)
 }
 
-fn pick_effect(keys: MODIFIERKEYS_FLAGS, has_files: bool) -> DROPEFFECT {
-    if !has_files {
+fn pick_effect(keys: MODIFIERKEYS_FLAGS) -> DROPEFFECT {
+    let st = EXT.lock().unwrap();
+    if !st.accept {
         DROPEFFECT(0)
-    } else if keys.0 & MK_CONTROL.0 != 0 {
+    } else if st.is_url || keys.0 & MK_CONTROL.0 != 0 {
         DROPEFFECT_COPY
     } else if keys.0 & MK_SHIFT.0 != 0 {
         DROPEFFECT_MOVE
-    } else if EXT.lock().unwrap().copy {
+    } else if st.copy {
         DROPEFFECT_COPY
     } else {
         DROPEFFECT_MOVE
     }
+}
+
+fn info(paths: Vec<PathBuf>, pt: &POINTL, keys: MODIFIERKEYS_FLAGS, is_url: bool, staged: bool) -> ExtDragInfo {
+    ExtDragInfo { paths, client_px: client_px(pt), ctrl: keys.0 & MK_CONTROL.0 != 0, shift: keys.0 & MK_SHIFT.0 != 0, is_url, staged }
 }
 
 #[implement(IDropTarget)]
@@ -557,31 +627,41 @@ struct ExtTarget;
 
 impl IDropTarget_Impl for ExtTarget_Impl {
     fn DragEnter(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        let paths = data.map(|d| unsafe { hdrop_paths(d) }).unwrap_or_default();
-        let has = !paths.is_empty();
+        let (mut paths, mut is_url, mut accept) = (Vec::new(), false, false);
+        if let Some(d) = data {
+            let has_files = has_format(d, CF_HDROP.0);
+            // Real files (Explorer...) can be read now. Sources that only produce their files during the drop
+            // (7-Zip, browsers) are left untouched until then, because asking early makes them extract twice.
+            let real = has_format(d, reg_format(w!("Shell IDList Array")));
+            if has_files && real {
+                paths = unsafe { hdrop_paths(d) };
+            }
+            is_url = !has_files && unsafe { url_text(d) }.is_some();
+            accept = has_files || is_url;
+        }
         {
             let mut st = EXT.lock().unwrap();
             st.paths = paths.clone();
-            st.events.push(ExtEvent::Hover(ExtDragInfo { paths, client_px: client_px(pt) }));
+            st.is_url = is_url;
+            st.accept = accept;
         }
-        unsafe { *effect = pick_effect(keys, has) };
+        EXT.lock().unwrap().events.push(ExtEvent::Hover(info(paths, pt, keys, is_url, false)));
+        unsafe { *effect = pick_effect(keys) };
         wake_ui();
         Ok(())
     }
 
     fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        let has = {
+        {
             let mut st = EXT.lock().unwrap();
-            let paths = st.paths.clone();
-            let has = !paths.is_empty();
-            if let Some(ExtEvent::Hover(last)) = st.events.last_mut() {
-                last.client_px = client_px(pt);
-            } else {
-                st.events.push(ExtEvent::Hover(ExtDragInfo { paths, client_px: client_px(pt) }));
+            let (paths, is_url) = (st.paths.clone(), st.is_url);
+            let fresh = info(paths, pt, keys, is_url, false);
+            match st.events.last_mut() {
+                Some(ExtEvent::Hover(last)) => *last = fresh,
+                _ => st.events.push(ExtEvent::Hover(fresh)),
             }
-            has
-        };
-        unsafe { *effect = pick_effect(keys, has) };
+        }
+        unsafe { *effect = pick_effect(keys) };
         wake_ui();
         Ok(())
     }
@@ -589,6 +669,7 @@ impl IDropTarget_Impl for ExtTarget_Impl {
     fn DragLeave(&self) -> windows::core::Result<()> {
         let mut st = EXT.lock().unwrap();
         st.paths.clear();
+        st.accept = false;
         st.events.push(ExtEvent::Left);
         drop(st);
         wake_ui();
@@ -596,15 +677,28 @@ impl IDropTarget_Impl for ExtTarget_Impl {
     }
 
     fn Drop(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        let paths = data.map(|d| unsafe { hdrop_paths(d) }).unwrap_or_default();
-        let has = !paths.is_empty();
-        let eff = pick_effect(keys, has);
+        let mut eff = pick_effect(keys);
+        if let Some(d) = data {
+            let has_files = has_format(d, CF_HDROP.0);
+            if has_files {
+                let real = has_format(d, reg_format(w!("Shell IDList Array")));
+                let paths = unsafe { hdrop_paths(d) };
+                if !paths.is_empty() {
+                    let (paths, staged) = if real { (paths, false) } else { stage(&paths).map(|s| (s, true)).unwrap_or((paths, false)) };
+                    if staged {
+                        eff = DROPEFFECT_COPY;
+                    }
+                    EXT.lock().unwrap().events.push(ExtEvent::Dropped(info(paths, pt, keys, false, staged)));
+                }
+            } else if let Some(url) = unsafe { url_text(d) } {
+                eff = DROPEFFECT_COPY;
+                EXT.lock().unwrap().events.push(ExtEvent::DroppedUrl(info(Vec::new(), pt, keys, true, false), url));
+            }
+        }
         {
             let mut st = EXT.lock().unwrap();
             st.paths.clear();
-            if has {
-                st.events.push(ExtEvent::Dropped(ExtDragInfo { paths, client_px: client_px(pt) }, keys.0 & MK_CONTROL.0 != 0, keys.0 & MK_SHIFT.0 != 0));
-            }
+            st.accept = false;
         }
         unsafe { *effect = eff };
         wake_ui();
@@ -738,16 +832,39 @@ pub fn open_with_apps(ext: &str) -> Vec<OpenWithApp> {
     list
 }
 
+unsafe fn invoke_handler(handler: &IAssocHandler, path: &Path) -> Res<()> {
+    // Same canonical form Explorer uses: the parent folder plus the item as a child of it.
+    let pidls = parse_pidls(&[path.to_path_buf()])?;
+    let mut child = std::ptr::null_mut();
+    let _folder: IShellFolder = SHBindToParent(pidls.0[0], Some(&mut child)).map_err(err)?;
+    let parent = parse_pidls(&[path.parent().map(Path::to_path_buf).unwrap_or_default()])?;
+    let children = [child as *const windows::Win32::UI::Shell::Common::ITEMIDLIST];
+    let data: IDataObject = SHCreateDataObject(Some(parent.0[0] as *const _), Some(&children), None::<&IDataObject>).map_err(err)?;
+    let invoker = handler.CreateInvoker(&data).map_err(err)?;
+    invoker.Invoke().map_err(err)
+}
+
 pub fn open_with_app(path: &Path, app: &OpenWithApp) -> Res<()> {
     let _com = Com::new();
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let (_, handler) = handlers(&ext).into_iter().find(|(a, _)| a.id == app.id).ok_or("That app is no longer registered for this file type.")?;
-    unsafe {
-        let pidls = parse_pidls(&[path.to_path_buf()])?;
-        let abs: Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const _).collect();
-        let data: IDataObject = SHCreateDataObject(None, Some(&abs), None::<&IDataObject>).map_err(err)?;
-        let invoker = handler.CreateInvoker(&data).map_err(err)?;
-        invoker.Invoke().map_err(err)
+    let first = handlers(&ext).into_iter().find(|(a, _)| a.id == app.id);
+    let shell_err = match first {
+        Some((_, handler)) => match unsafe { invoke_handler(&handler, path) } {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        },
+        None => "That app is no longer registered for this file type.".to_owned(),
+    };
+    // Fall back to starting the program itself with the file (works for classic apps, including ones found through
+    // "App Paths"), in the file's own folder like Explorer does.
+    let dir = path.parent().map(h);
+    let dir_p = dir.as_ref().map(|d| PCWSTR(d.as_ptr())).unwrap_or(PCWSTR::null());
+    let params = HSTRING::from(format!("\"{}\"", path.display()));
+    let r = unsafe { ShellExecuteW(HWND::default(), w!("open"), &HSTRING::from(app.id.as_str()), &params, dir_p, SW_SHOWNORMAL) };
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("Couldn't open the file with {}: {shell_err}", app.name))
     }
 }
 
@@ -819,5 +936,32 @@ pub fn restore_from_trash(paths: &[PathBuf]) -> Res<()> {
         }
         CoTaskMemFree(Some(bin_pidl as *const c_void));
         result
+    }
+}
+
+// ---- file attributes (Properties window) -------------------------------------------------------------------------
+
+/// (read-only, hidden)
+pub fn file_attrs(path: &Path) -> (bool, bool) {
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
+    let a = unsafe { GetFileAttributesW(&h(path)) };
+    (a != u32::MAX && a & FILE_ATTRIBUTE_READONLY.0 != 0, a != u32::MAX && a & FILE_ATTRIBUTE_HIDDEN.0 != 0)
+}
+
+pub fn set_file_attrs(path: &Path, readonly: Option<bool>, hidden: Option<bool>) -> Result<(), String> {
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES};
+    unsafe {
+        let mut a = GetFileAttributesW(&h(path));
+        if a == u32::MAX {
+            return Err(format!("Couldn't read the attributes of {}", path.display()));
+        }
+        for (flag, want) in [(FILE_ATTRIBUTE_READONLY.0, readonly), (FILE_ATTRIBUTE_HIDDEN.0, hidden)] {
+            match want {
+                Some(true) => a |= flag,
+                Some(false) => a &= !flag,
+                None => {}
+            }
+        }
+        SetFileAttributesW(&h(path), FILE_FLAGS_AND_ATTRIBUTES(a)).map_err(err)
     }
 }

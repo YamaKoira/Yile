@@ -35,7 +35,8 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
             ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 2.0)), 0.0, accent);
         }
         let dir = tab.pane().dir.clone();
-        if let (Some(d), Some(p)) = (drag.as_mut(), pointer) {
+        let drag_ptr = drag.as_ref().and_then(|d| d.ext_pos).or(pointer);
+        if let (Some(d), Some(p)) = (drag.as_mut(), drag_ptr) {
             if r.contains(p) && d.from_dir != dir {
                 d.hover = Some(DropTarget::Folder(dir.clone()));
                 ui.painter().rect_stroke(r, 5.0, Stroke::new(1.5_f32, accent));
@@ -65,6 +66,10 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         resp.context_menu(|ui| {
             if ui.button("Duplicate tab").clicked() {
                 cmds.push(Cmd::DuplicateTab(i));
+                ui.close_menu();
+            }
+            if ui.add_enabled(n > 1, eframe::egui::Button::new("Move to new window")).clicked() {
+                cmds.push(Cmd::DetachTab(i));
                 ui.close_menu();
             }
             if ui.button("Close tab").clicked() {

@@ -130,7 +130,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         start -= 1;
     }
     let mut x = rect.left() + 8.0;
-    let ptr = ui.input(|i| i.pointer.latest_pos());
+    let ptr = drag.as_ref().and_then(|d| d.ext_pos).or_else(|| ui.input(|i| i.pointer.latest_pos()));
     if start > 0 {
         let r = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(24.0, rect.height() - 6.0));
         let resp = ui.interact(r, ui.id().with("crumb_more"), Sense::click());

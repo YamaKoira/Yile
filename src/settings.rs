@@ -73,6 +73,8 @@ pub struct Settings {
     pub ellipsis: Ellipsis,
     /// Delete moves files into Yile's own trash (`.yuva\trash`) instead of the Windows Recycle Bin.
     pub use_yile_trash: bool,
+    /// Dropping a web link downloads it (Ctrl keeps a .url shortcut).
+    pub allow_url_drops: bool,
     /// Icon size in Icons view, synced across every folder.
     pub icon_size: f32,
     /// Icon size of a row in Details/List view (text scales with it), synced across every folder.
@@ -106,6 +108,7 @@ impl Default for Settings {
             label_len: LabelLen::Medium,
             ellipsis: Ellipsis::End,
             use_yile_trash: true,
+            allow_url_drops: true,
             icon_size: 72.0,
             row_size: 18.0,
             spacing: Spacing::Medium,

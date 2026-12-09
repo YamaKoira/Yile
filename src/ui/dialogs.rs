@@ -48,11 +48,31 @@ pub fn toasts(ctx: &Context, list: &mut Vec<Toast>) {
     ctx.request_repaint_after(Duration::from_millis(400));
 }
 
+/// A dialog in its own OS window (so it can sit anywhere, even outside the main window).
+pub fn detached(ctx: &Context, id: &str, title: &str, size: [f32; 2], on_top: bool, mut add: impl FnMut(&mut egui::Ui)) -> bool {
+    let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([300.0, 140.0]);
+    if on_top {
+        builder = builder.with_always_on_top();
+    }
+    let mut close = false;
+    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id), builder, |ctx, class| {
+        if class == egui::ViewportClass::Embedded {
+            egui::Window::new(title).show(ctx, |ui| add(ui));
+        } else {
+            egui::CentralPanel::default().show(ctx, |ui| add(ui));
+            if ctx.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+        }
+    });
+    close
+}
+
 /// Returns `Some(true)` for confirm, `Some(false)` for cancel.
 pub fn confirm(ctx: &Context, c: &Confirm) -> Option<bool> {
     let mut result = None;
-    egui::Window::new(&c.title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        ui.set_max_width(440.0);
+    let height = 150.0 + 18.0 * c.names.len().min(6) as f32 + (c.text.len() as f32 / 55.0) * 18.0;
+    let closed = detached(ctx, "yile_confirm", &c.title, [480.0, height], true, |ui| {
         ui.label(&c.text);
         ui.add_space(4.0);
         for n in c.names.iter().take(6) {
@@ -72,16 +92,18 @@ pub fn confirm(ctx: &Context, c: &Confirm) -> Option<bool> {
                 result = Some(false);
             }
         });
+        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if esc {
+            result = Some(false);
+        } else if enter && !c.danger {
+            result = Some(true);
+        }
     });
-    let (enter, esc) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-    if esc {
+    if closed {
         result = Some(false);
-    } else if enter && !c.danger {
-        result = Some(true);
     }
     result
 }
-
 pub fn crumb_menu(ctx: &Context, menu: &mut Option<CrumbMenu>, cmds: &mut Vec<Cmd>) {
     let Some(m) = menu.as_ref() else { return };
     let mut nav = None;
@@ -121,8 +143,8 @@ pub struct SettingsOut {
 pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path) -> SettingsOut {
     let before = s.clone();
     let mut out = SettingsOut::default();
-    egui::Window::new("Settings").open(open).collapsible(false).resizable(false).default_width(460.0).show(ctx, |ui| {
-        egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+    let closed = detached(ctx, "yile_settings", "Yile Settings", [560.0, 720.0], false, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading("Startup");
             ui.radio_value(&mut s.startup, Startup::Restore, "Reopen the tabs and window from last time");
             ui.radio_value(&mut s.startup, Startup::Home, "Start in my home folder");
@@ -225,9 +247,14 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 out.restore_sidebar = true;
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("Yile is local-only: it never touches network drives and makes no network connections.").weak().small());
+            ui.checkbox(&mut s.allow_url_drops, "Dropping a web link from a browser downloads the file (Ctrl = keep a .url shortcut). Uses Windows' curl.exe");
+            ui.add_space(4.0);
+            ui.label(RichText::new("Yile never touches network drives. The only network use is downloading a link you drag in, and you can turn that off above.").weak().small());
         });
     });
+    if closed {
+        *open = false;
+    }
     out.changed = *s != before;
     out
 }
@@ -249,12 +276,14 @@ pub struct Prompt {
 /// A one-line text prompt. `Some(true)` = OK, `Some(false)` = cancelled.
 pub fn prompt(ctx: &Context, p: &mut Prompt) -> Option<bool> {
     let mut result = None;
-    egui::Window::new(&p.title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut p.text).desired_width(280.0));
+    let title = p.title.clone();
+    let closed = detached(ctx, "yile_prompt", &title, [380.0, 130.0], true, |ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut p.text).desired_width(340.0));
         if p.fresh {
             r.request_focus();
             p.fresh = false;
         }
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("OK").clicked() {
                 result = Some(true);
@@ -263,16 +292,18 @@ pub fn prompt(ctx: &Context, p: &mut Prompt) -> Option<bool> {
                 result = Some(false);
             }
         });
+        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if esc {
+            result = Some(false);
+        } else if enter {
+            result = Some(true);
+        }
     });
-    let (enter, esc) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-    if esc {
+    if closed {
         result = Some(false);
-    } else if enter {
-        result = Some(true);
     }
     result
 }
-
 pub struct DropMenu {
     pub paths: Vec<PathBuf>,
     pub dest: PathBuf,
@@ -310,11 +341,23 @@ pub fn drop_menu(ctx: &Context, m: &DropMenu) -> Option<Option<bool>> {
 /// The little label that follows the pointer while dragging files.
 pub fn drag_ghost(ctx: &Context, d: &DragState, copy: bool) {
     let Some(p) = d.ext_pos.or_else(|| ctx.input(|i| i.pointer.latest_pos())) else { return };
-    let items = if d.paths.len() == 1 { d.paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { format!("{} items", d.paths.len()) };
+    let items = if d.url {
+        "Web link".to_owned()
+    } else if d.paths.is_empty() {
+        "Files".to_owned()
+    } else if d.paths.len() == 1 {
+        d.paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        format!("{} items", d.paths.len())
+    };
     let action = match &d.hover {
         Some(DropTarget::Folder(f)) => {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string());
-            format!("{} to {}", if copy { "Copy" } else { "Move" }, name)
+            if d.url {
+                format!("{} {}", if copy { "Save link in" } else { "Download to" }, name)
+            } else {
+                format!("{} to {}", if copy { "Copy" } else { "Move" }, name)
+            }
         }
         Some(DropTarget::Section(_)) => "Add to sidebar".to_owned(),
         Some(DropTarget::Trash) => "Move to trash".to_owned(),
@@ -330,7 +373,86 @@ pub fn drag_ghost(ctx: &Context, d: &DragState, copy: bool) {
     });
 }
 
-#[allow(dead_code)]
-fn _keep(_: &str) -> String {
-    drive_key(std::path::Path::new("/"))
+/// Yile's own Properties window (a separate OS window). Returns what the user asked for.
+#[derive(Default)]
+pub struct PropsOut {
+    pub close: bool,
+    pub apply: bool,
+    pub native: bool,
+}
+
+pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: &[crate::platform::DriveInfo]) -> PropsOut {
+    use crate::ui::util::{format_size, format_time};
+    let mut out = PropsOut::default();
+    let title = format!("{} Properties", w.name);
+    let counts = w.counts.lock().unwrap().clone();
+    let drive = w.drive.as_ref().and_then(|d| drives.iter().find(|x| &x.path == d)).cloned();
+    let closed = detached(ctx, "yile_props", &title, [420.0, 560.0], false, |ui| {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
+            let first = w.paths.first().cloned().unwrap_or_default();
+            let kind = crate::ui::fileicon::kind_of(&first.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(), first.is_dir());
+            crate::ui::fileicon::paint(ui.painter(), r, kind, "", false);
+            ui.add(egui::Label::new(RichText::new(&w.name).heading()).truncate());
+        });
+        ui.separator();
+        egui::Grid::new("props_grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+            let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                ui.label(RichText::new(k).weak());
+                ui.add(egui::Label::new(v).wrap());
+                ui.end_row();
+            };
+            row(ui, "Type", w.kind.clone());
+            row(ui, "Location", w.location.clone());
+            let size = if counts.done { format!("{}  ({} bytes)", format_size(counts.bytes), counts.bytes) } else { format!("{}  (counting…)", format_size(counts.bytes)) };
+            row(ui, "Size", size);
+            if w.paths.iter().any(|p| p.is_dir()) || w.paths.len() > 1 {
+                row(ui, "Contains", format!("{} files, {} folders{}", counts.files, counts.dirs, if counts.done { "" } else { "…" }));
+            }
+            if w.paths.len() == 1 {
+                row(ui, "Created", format_time(w.created));
+                row(ui, "Modified", format_time(w.modified));
+                row(ui, "Accessed", format_time(w.accessed));
+            }
+        });
+        if let Some(d) = &drive {
+            ui.separator();
+            let used = d.total.saturating_sub(d.free);
+            ui.label(format!("Used: {}", format_size(used)));
+            ui.label(format!("Free: {}", format_size(d.free)));
+            ui.label(format!("Capacity: {}", format_size(d.total)));
+            if d.total > 0 {
+                ui.add(egui::ProgressBar::new(used as f32 / d.total as f32).desired_width(300.0));
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Attributes").weak());
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut w.readonly, "Read-only");
+            ui.checkbox(&mut w.hidden, "Hidden");
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                out.apply = true;
+                out.close = true;
+            }
+            if ui.button("Cancel").clicked() {
+                out.close = true;
+            }
+            if ui.add_enabled(w.changed(), egui::Button::new("Apply")).clicked() {
+                out.apply = true;
+            }
+            if ui.button("Windows properties…").on_hover_text("The native dialog: Security, Details, Previous versions").clicked() {
+                out.native = true;
+            }
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            out.close = true;
+        }
+    });
+    if closed {
+        out.close = true;
+    }
+    out
 }

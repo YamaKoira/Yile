@@ -60,6 +60,8 @@ pub struct Pane {
     pub layout: LayoutCache,
     pub reset_scroll: bool,
     pub scroll_x: f32,
+    /// For double-click detection that restarts whenever the folder changes.
+    pub last_click: Option<(String, Instant)>,
     pub band: Option<Band>,
     pub page_rows: usize,
     pub dirty: bool,
@@ -129,6 +131,7 @@ impl Pane {
             layout: LayoutCache::default(),
             reset_scroll: false,
             scroll_x: 0.0,
+            last_click: None,
             band: None,
             page_rows: 10,
             dirty: false,
@@ -168,6 +171,7 @@ impl Pane {
         self.dir = dir;
         self.filter.clear();
         self.clear_selection();
+        self.last_click = None;
         self.rename = None;
         self.error = None;
         self.reset_scroll = true;

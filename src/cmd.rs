@@ -41,6 +41,7 @@ pub enum Cmd {
     MoveToOther,
     Trash,
     Delete,
+    Shred,
     DropOn { paths: Vec<PathBuf>, dest: PathBuf, copy: bool },
     RunOp(OpRequest),
     // Creating and renaming
@@ -57,6 +58,9 @@ pub enum Cmd {
     CopyPath(Vec<PathBuf>),
     CopyName(Vec<PathBuf>),
     Properties(Vec<PathBuf>),
+    NativeProperties(Vec<PathBuf>),
+    OpenInNewWindow(PathBuf),
+    DetachTab(usize),
     NativeMenu(Vec<PathBuf>),
     TerminalHere(PathBuf),
     // Bookmarks
@@ -115,6 +119,10 @@ pub struct DragState {
     pub from_dir: PathBuf,
     /// Pointer position (egui points) when the drag comes from another application; egui itself sees no pointer then.
     pub ext_pos: Option<eframe::egui::Pos2>,
+    /// Ctrl / Shift as reported by the OS during a drag from another application.
+    pub ext_keys: (bool, bool),
+    /// The drag carries a web link.
+    pub url: bool,
     /// Set every frame by whichever widget the pointer is over.
     pub hover: Option<DropTarget>,
 }

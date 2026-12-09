@@ -4,7 +4,7 @@ A fast, **local-only** file manager for Windows, written in Rust with egui. No n
 connections, no telemetry. Inspired by Dolphin and Thunar, built around what Explorer lacks: tabs that
 come back after a restart, grouping, split view and a keyboard-first workflow.
 
-## Features (0.4.0)
+## Features (0.5.0)
 
 - **Tabs** with full session restore (tabs, folders, view settings, window size and position). Middle-click closes, Ctrl+Shift+T reopens.
 - **Split view** (F3), per tab. Drag between panes, or Copy/Move to other pane from the menu.
@@ -23,6 +23,8 @@ come back after a restart, grouping, split view and a keyboard-first workflow.
 - **Open with** from the apps Windows has registered, **7-Zip** actions when 7-Zip is installed, **Templates**: put files in a `Templates` folder next to yile.exe and they show up under New.
 - **Ctrl+Z** undoes renames, new items, copies, moves and Recycle Bin deletions. Mouse back/forward buttons work.
 - **Own trash** with a movable sidebar Trash entry; **List view** flows top-to-bottom in columns (scrolls sideways, column width follows the longest name, capped by Label length); end/middle name cutting; Minimal spacing puts names on the thumbnail.
+- **Open in new window** (folders, folder background, sidebar) and **Move tab to new window**; Yile's own **Properties** window (size and contents counted in the background, attributes, drive capacity); dialogs open as separate windows; progress bar with Cancel for shredding.
+- Links dragged from a browser download the file (Windows' curl.exe), Ctrl keeps a `.url` shortcut; files dragged from 7-Zip and similar land correctly; renaming a folder onto an existing one merges them.
 - Group by **Media type** (images, videos, documents...).
 
 ## Keys
@@ -36,7 +38,8 @@ come back after a restart, grouping, split view and a keyboard-first workflow.
 | Ctrl+L, F4 | edit path |
 | Ctrl+F | filter |
 | F2, F5 | rename, refresh |
-| Del / Shift+Del | Recycle Bin / delete permanently |
+| Del / Shift+Del | trash / delete permanently |
+| Ctrl+Shift+Del | shred (overwrite 3x, then delete; files, folders, multi-select) |
 | Ctrl+C / X / V | copy / cut / paste |
 | Ctrl+Shift+N | new folder |
 | Ctrl+Shift+C | copy path |

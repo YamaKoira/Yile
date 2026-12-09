@@ -44,6 +44,9 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         if item(ui, "Delete permanently", "Del") {
             cmds.push(Cmd::Delete);
         }
+        if item(ui, "Shred…", "Ctrl+Shift+Del") {
+            cmds.push(Cmd::Shred);
+        }
         ui.separator();
         if item(ui, "Copy path", "Ctrl+Shift+C") {
             cmds.push(Cmd::CopyPath(m.targets.clone()));
@@ -57,6 +60,9 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     if m.single_dir {
         if item(ui, "Open in new tab", "Ctrl+Enter") {
             cmds.push(Cmd::OpenInNewTab(first.clone()));
+        }
+        if item(ui, "Open in new window", "") {
+            cmds.push(Cmd::OpenInNewWindow(first.clone()));
         }
         if m.split && item(ui, "Open in other pane", "") {
             cmds.push(Cmd::OpenInOtherPane(first.clone()));
@@ -97,6 +103,9 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     }
     if item(ui, "Delete permanently", "Shift+Del") {
         cmds.push(Cmd::Delete);
+    }
+    if item(ui, "Shred…", "Ctrl+Shift+Del") {
+        cmds.push(Cmd::Shred);
     }
     ui.separator();
     if item(ui, "Copy path", "Ctrl+Shift+C") {
@@ -278,6 +287,9 @@ pub fn background_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, clip_
     ui.separator();
     if item(ui, "Refresh", "F5") {
         cmds.push(Cmd::Refresh);
+    }
+    if item(ui, "Open this folder in a new window", "") {
+        cmds.push(Cmd::OpenInNewWindow(dir.to_path_buf()));
     }
     if item(ui, "Open terminal here", "") {
         cmds.push(Cmd::TerminalHere(dir.to_path_buf()));

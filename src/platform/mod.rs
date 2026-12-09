@@ -39,13 +39,20 @@ pub struct ExtDragInfo {
     pub paths: Vec<PathBuf>,
     /// Pointer position in client pixels (divide by pixels-per-point for egui).
     pub client_px: (f32, f32),
+    pub ctrl: bool,
+    pub shift: bool,
+    /// The drag carries a web link instead of files.
+    pub is_url: bool,
+    /// The files were copied into a private staging folder because the source (7-Zip, browsers...) only makes them
+    /// available during the drop; moving them out of there is the actual copy.
+    pub staged: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum ExtEvent {
     Hover(ExtDragInfo),
-    /// The drop itself, with whether Ctrl / Shift were held.
-    Dropped(ExtDragInfo, bool, bool),
+    Dropped(ExtDragInfo),
+    DroppedUrl(ExtDragInfo, String),
     Left,
 }
 

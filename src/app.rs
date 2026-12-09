@@ -9,7 +9,9 @@ use crate::{
     },
     model::{GroupBy, SortKey},
     nav::drive_key,
-    trash,
+    progress::Progress,
+    props::PropsWin,
+    trash, urldrop,
     model::{ViewMode, ViewSettings},
     places::{self, Place},
     platform::{self, DragOutcome, DriveInfo},
@@ -54,14 +56,19 @@ fn view_key(dir: &std::path::Path) -> String {
 
 fn media_heavy(l: &crate::model::Listing) -> bool {
     use crate::ui::fileicon::{kind_of, Kind};
-    let (mut files, mut media) = (0usize, 0usize);
-    for e in l.raw.iter().filter(|e| !e.is_dir) {
-        files += 1;
-        if matches!(kind_of(&e.ext, false), Kind::Image | Kind::Video) {
-            media += 1;
+    let (mut files, mut media, mut dirs) = (0usize, 0usize, 0usize);
+    for e in l.raw.iter() {
+        if e.is_dir {
+            dirs += 1;
+        } else {
+            files += 1;
+            if matches!(kind_of(&e.ext, false), Kind::Image | Kind::Video) {
+                media += 1;
+            }
         }
     }
-    files >= 4 && media * 10 >= files * 6
+    // Icons view only when pictures/videos outnumber the folders and make up most of the files.
+    media >= 1 && media > dirs && media * 2 >= files
 }
 
 pub fn user_templates_dir() -> PathBuf {
@@ -94,6 +101,10 @@ pub struct YileApp {
     auto_checked: HashMap<u64, PathBuf>,
     pub drives: Vec<DriveInfo>,
     pub trash_dirs: Vec<PathBuf>,
+    pub progress: Option<Arc<Progress>>,
+    props: Option<PropsWin>,
+    note_tx: Sender<(String, bool, bool)>,
+    note_rx: Receiver<(String, bool, bool)>,
     ephemeral: bool,
     pub cut: HashSet<PathBuf>,
     pub clip_has_files: bool,
@@ -144,6 +155,7 @@ impl YileApp {
         let (scanner, scan_rx) = Scanner::new(wake.clone());
         let (op_tx, op_rx) = channel();
         let (drives_tx, drives_rx) = channel();
+        let (note_tx, note_rx) = channel();
         let watcher = DirWatcher::new(wake.clone());
         archive::configure(&settings.sevenzip_path);
         let arg_target = start_arg.as_ref().map(|a| {
@@ -198,6 +210,10 @@ impl YileApp {
             auto_checked: HashMap::new(),
             drives: Vec::new(),
             trash_dirs: Vec::new(),
+            progress: None,
+            props: None,
+            note_tx,
+            note_rx,
             ephemeral: start_arg.is_some(),
             cut: HashSet::new(),
             clip_has_files: false,
@@ -253,11 +269,18 @@ impl YileApp {
 
     fn spawn_op(&mut self, req: OpRequest) {
         self.ops_running += 1;
+        let progress = if req.kind == OpKind::Shred {
+            let p = Arc::new(Progress::new("Shredding"));
+            self.progress = Some(p.clone());
+            Some(p)
+        } else {
+            None
+        };
         let (tx, wake, hwnd) = (self.op_tx.clone(), self.wake.clone(), self.hwnd);
         let _ = std::thread::Builder::new().name("yile-op".into()).spawn(move || {
             let names = |d: &std::path::Path| -> HashSet<std::ffi::OsString> { std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default() };
             let (error, created) = if req.kind.is_yile_trash_op() {
-                match crate::files::ops::run_trash_op(&req) {
+                match crate::files::ops::run_trash_op(&req, progress.as_deref()) {
                     Ok(v) => (None, v),
                     Err(e) => (Some(e), Vec::new()),
                 }
@@ -317,8 +340,27 @@ impl YileApp {
                 }
             }
         }
+        while let Ok((text, is_err, done)) = self.note_rx.try_recv() {
+            if done {
+                self.ops_running = self.ops_running.saturating_sub(1);
+            }
+            self.toast(text, is_err);
+            for p in self.ws.tab_mut().panes.iter_mut() {
+                p.mark_changed(now);
+            }
+        }
         while let Ok(r) = self.op_rx.try_recv() {
             self.ops_running = self.ops_running.saturating_sub(1);
+            if r.request.kind == OpKind::Shred {
+                self.progress = None;
+            }
+            // Files that were staged out of 7-Zip / a browser drop: the staging folder is empty once moved.
+            if let Some(stage) = r.request.sources.first().and_then(|p| p.parent()).filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("yile-drop-"))) {
+                let _ = std::fs::remove_dir_all(stage);
+            }
+            if r.error.is_none() && r.request.kind == OpKind::Merge {
+                self.ws.pane_mut().pending_select = r.request.dest.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+            }
             match r.error {
                 Some(e) => self.toast(e, true),
                 None => {
@@ -332,6 +374,8 @@ impl YileApp {
                         OpKind::Restore | OpKind::TrashRestore => format!("Restored {n} item(s)"),
                         OpKind::YileTrash => format!("Moved {n} item(s) to the trash"),
                         OpKind::TrashPurge => format!("Deleted {n} item(s)"),
+                        OpKind::Shred => format!("Shredded {n} item(s)"),
+                        OpKind::Merge => "Folders merged".to_owned(),
                     };
                     self.toast(msg, false);
                 }
@@ -376,7 +420,7 @@ impl YileApp {
         }
         self.sync_views();
         let sc = self.scanner.clone();
-        let mut timer = false;
+        let mut timer = self.progress.is_some();
         for p in self.ws.tab_mut().panes.iter_mut() {
             p.tick(&sc, now);
             timer |= p.needs_timer();
@@ -522,7 +566,7 @@ impl YileApp {
             }
         }
         if let Some(m) = take_key(ctx, Key::Delete) {
-            cmds.push(if m.shift { Cmd::Delete } else { Cmd::Trash });
+            cmds.push(if m.shift && m.command { Cmd::Shred } else if m.shift { Cmd::Delete } else { Cmd::Trash });
         }
         if let Some(m) = take_key(ctx, Key::Backspace) {
             if !m.command && !m.alt {
@@ -599,12 +643,15 @@ impl YileApp {
         if let Some(d) = &self.drag {
             if d.ext_pos.is_some() {
                 // Files coming from another app: the OS drives this drag, we only show where it would land.
-                let copy = match &d.hover {
-                    Some(DropTarget::Folder(dest)) => drive_key(&d.from_dir) != drive_key(dest),
+                let (ctrl, shift) = d.ext_keys;
+                let default_copy = match &d.hover {
+                    Some(DropTarget::Folder(dest)) => d.paths.is_empty() || drive_key(&d.from_dir) != drive_key(dest),
                     _ => false,
                 };
+                // Holding Shift/Ctrl changes the action, and the label says what will really happen.
+                let copy = if ctrl { true } else if shift { false } else { default_copy };
                 if let Some(DropTarget::Folder(_)) = &d.hover {
-                    platform::ext_drag_set_effect(copy);
+                    platform::ext_drag_set_effect(default_copy);
                 }
                 dialogs::drag_ghost(ctx, d, copy);
                 ctx.request_repaint();
@@ -672,22 +719,28 @@ impl YileApp {
         }
     }
 
-    /// Files dragged in from other applications (Explorer, a browser...): hover feedback and the drop itself.
+    /// Files dragged in from other applications (Explorer, 7-Zip, a browser...): hover feedback and the drop itself.
     fn external_events(&mut self, ctx: &Context, cmds: &mut Vec<Cmd>) {
         use crate::platform::ExtEvent;
         let ppp = ctx.pixels_per_point().max(0.5);
+        let parent_of = |paths: &[PathBuf]| paths.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
         for ev in platform::ext_drag_take() {
             match ev {
                 ExtEvent::Hover(info) => {
                     let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
+                    let from_dir = parent_of(&info.paths);
                     match self.drag.as_mut() {
                         Some(d) if d.ext_pos.is_some() => {
                             d.ext_pos = Some(pos);
-                            d.paths = info.paths;
+                            d.ext_keys = (info.ctrl, info.shift);
+                            d.url = info.is_url;
+                            if !info.paths.is_empty() {
+                                d.paths = info.paths;
+                                d.from_dir = from_dir;
+                            }
                         }
                         None => {
-                            let from_dir = info.paths.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
-                            self.drag = Some(DragState { paths: info.paths, from_dir, ext_pos: Some(pos), hover: None });
+                            self.drag = Some(DragState { paths: info.paths, from_dir, ext_pos: Some(pos), ext_keys: (info.ctrl, info.shift), url: info.is_url, hover: None });
                         }
                         _ => {}
                     }
@@ -697,17 +750,17 @@ impl YileApp {
                         self.drag = None;
                     }
                 }
-                ExtEvent::Dropped(info, ctrl, shift) => {
+                ExtEvent::Dropped(info) => {
                     let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
                     let hover = self.drag.take().and_then(|d| d.hover);
-                    let from_dir = info.paths.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
+                    let from_dir = parent_of(&info.paths);
                     match hover {
-                        Some(DropTarget::Section(si)) => {
+                        Some(DropTarget::Section(si)) if !info.staged => {
                             for p in info.paths {
                                 cmds.push(Cmd::SideAddFolder(si, p));
                             }
                         }
-                        Some(DropTarget::Trash) => cmds.push(Cmd::TrashPaths(info.paths)),
+                        Some(DropTarget::Trash) if !info.staged => cmds.push(Cmd::TrashPaths(info.paths)),
                         other => {
                             let dest = match other {
                                 Some(DropTarget::Folder(d)) => d,
@@ -716,7 +769,8 @@ impl YileApp {
                                     self.ws.tab().panes.get(idx).map(|p| p.dir.clone()).unwrap_or_else(|| self.ws.pane().dir.clone())
                                 }
                             };
-                            let copy = if ctrl { true } else if shift { false } else { drive_key(&from_dir) != drive_key(&dest) };
+                            // Staged files are already our own copies: moving them out of staging is the copy.
+                            let copy = if info.staged { false } else if info.ctrl { true } else if info.shift { false } else { drive_key(&from_dir) != drive_key(&dest) };
                             if self.settings.ask_on_drop {
                                 self.drop_menu = Some(DropMenu { paths: info.paths, dest, pos, opened: ctx.cumulative_pass_nr() });
                             } else {
@@ -725,7 +779,58 @@ impl YileApp {
                         }
                     }
                 }
+                ExtEvent::DroppedUrl(info, url) => {
+                    let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
+                    let hover = self.drag.take().and_then(|d| d.hover);
+                    let dest = match hover {
+                        Some(DropTarget::Folder(d)) => d,
+                        _ => {
+                            let idx = self.pane_rects.iter().position(|r| r.contains(pos)).unwrap_or(self.ws.tab().active);
+                            self.ws.tab().panes.get(idx).map(|p| p.dir.clone()).unwrap_or_else(|| self.ws.pane().dir.clone())
+                        }
+                    };
+                    self.handle_url_drop(url, dest, info.ctrl);
+                }
             }
+        }
+    }
+
+    /// A link dropped from a browser: download it (curl.exe), or with Ctrl keep it as an internet shortcut.
+    fn handle_url_drop(&mut self, url: String, dest: PathBuf, keep_link: bool) {
+        if keep_link {
+            match urldrop::make_shortcut(&url, &dest) {
+                Ok(p) => {
+                    self.toast(format!("Saved link as {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false);
+                    let now = Instant::now();
+                    for p in self.ws.tab_mut().panes.iter_mut() {
+                        p.mark_changed(now);
+                    }
+                }
+                Err(e) => self.toast(e, true),
+            }
+            return;
+        }
+        if !self.settings.allow_url_drops {
+            self.toast("Downloading dropped links is turned off in Settings.", true);
+            return;
+        }
+        self.ops_running += 1;
+        self.toast("Downloading…", false);
+        let (tx, wake) = (self.note_tx.clone(), self.wake.clone());
+        let _ = std::thread::Builder::new().name("yile-download".into()).spawn(move || {
+            let msg = match urldrop::download(&url, &dest) {
+                Ok(p) => (format!("Downloaded {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false, true),
+                Err(e) => (format!("Download failed: {e}"), true, true),
+            };
+            let _ = tx.send(msg);
+            wake();
+        });
+    }
+
+    fn new_window(&mut self, dir: &std::path::Path) {
+        let r = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(dir).spawn());
+        if let Err(e) = r {
+            self.toast(format!("Couldn't open a new window: {e}"), true);
         }
     }
 
@@ -956,6 +1061,21 @@ impl YileApp {
                 let permanent = matches!(cmd, Cmd::Delete);
                 self.delete_paths(paths, permanent);
             }
+            Cmd::Shred => {
+                let paths = self.ws.pane().selected_paths();
+                if paths.is_empty() {
+                    return;
+                }
+                let names: Vec<String> = paths.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+                self.confirm = Some(Confirm {
+                    title: "Shred permanently?".into(),
+                    text: format!("{} item(s), including everything inside any folders, will be overwritten three times and deleted. This can't be undone, and it can take a while for big files. (On SSDs or synced folders the drive may keep copies an overwrite can't reach.)", paths.len()),
+                    names,
+                    yes: "Shred".into(),
+                    danger: true,
+                    req: OpRequest { kind: OpKind::Shred, sources: paths, dest: None, record: false },
+                });
+            }
             Cmd::TrashPaths(paths) => self.delete_paths(paths, false),
             Cmd::OpenTrash => {
                 let dir = trash::trash_dir_for(&self.ws.pane().dir);
@@ -1012,8 +1132,23 @@ impl YileApp {
             }
             Cmd::Properties(paths) => {
                 let paths = if paths.is_empty() { vec![self.ws.pane().dir.clone()] } else { paths };
+                self.props = Some(PropsWin::open(paths));
+            }
+            Cmd::NativeProperties(paths) => {
+                let paths = if paths.is_empty() { vec![self.ws.pane().dir.clone()] } else { paths };
                 let r = platform::show_properties(self.hwnd, &paths);
                 self.check(r);
+            }
+            Cmd::OpenInNewWindow(p) => self.new_window(&p),
+            Cmd::DetachTab(i) => {
+                if self.ws.tabs.len() > 1 {
+                    if let Some(dir) = self.ws.tabs.get(i).map(|t| t.pane().dir.clone()) {
+                        self.new_window(&dir);
+                        self.exec(ctx, Cmd::CloseTab(i));
+                    }
+                } else {
+                    self.toast("This is the only tab; open another one first.", false);
+                }
             }
             Cmd::NativeMenu(paths) => {
                 let paths = if paths.is_empty() { vec![self.ws.pane().dir.clone()] } else { paths };
@@ -1403,6 +1538,11 @@ impl YileApp {
         }
         let dir = self.ws.pane().dir.clone();
         let (from, to) = (dir.join(&r.original), dir.join(&new));
+        if to.exists() && !r.original.eq_ignore_ascii_case(&new) && from.is_dir() && to.is_dir() {
+            // Renaming a folder onto an existing one merges them.
+            self.spawn_op(OpRequest { kind: OpKind::Merge, sources: vec![from], dest: Some(to), record: false });
+            return;
+        }
         if to.exists() && !r.original.eq_ignore_ascii_case(&new) {
             // Don't trap the user in the editor: leave it and point at the item that already has that name.
             self.toast(format!("\"{new}\" already exists here."), true);
@@ -1511,6 +1651,38 @@ impl eframe::App for YileApp {
                         self.sidebar_changed = true;
                     }
                 }
+            }
+        }
+        let mut props_result: Option<(bool, bool, bool)> = None;
+        if let Some(w) = self.props.as_mut() {
+            let out = dialogs::properties_window(ctx, w, &self.drives);
+            let mut apply_err = None;
+            if out.apply {
+                if let Err(e) = w.apply() {
+                    apply_err = Some(e);
+                }
+            }
+            if let Some(e) = apply_err {
+                self.toast(e, true);
+            }
+            props_result = Some((out.close, out.native, out.apply));
+        }
+        if let Some((close, native, applied)) = props_result {
+            if native {
+                if let Some(w) = &self.props {
+                    let paths = w.paths.clone();
+                    let r = platform::show_properties(self.hwnd, &paths);
+                    self.check(r);
+                }
+            }
+            if applied {
+                let now = Instant::now();
+                for p in self.ws.tab_mut().panes.iter_mut() {
+                    p.mark_changed(now);
+                }
+            }
+            if close {
+                self.props = None;
             }
         }
         if let Some(c) = &self.confirm {
