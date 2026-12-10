@@ -4,7 +4,7 @@ A fast, **local-only** file manager for Windows, written in Rust with egui. No n
 connections, no telemetry. Inspired by Dolphin and Thunar, built around what Explorer lacks: tabs that
 come back after a restart, grouping, split view and a keyboard-first workflow.
 
-## Features (0.5.0)
+## Features (0.5.1)
 
 - **Tabs** with full session restore (tabs, folders, view settings, window size and position). Middle-click closes, Ctrl+Shift+T reopens.
 - **Split view** (F3), per tab. Drag between panes, or Copy/Move to other pane from the menu.

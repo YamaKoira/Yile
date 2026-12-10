@@ -45,7 +45,7 @@ fn main() -> eframe::Result<()> {
     if let Some(w) = session.as_ref().and_then(|s| s.window) {
         vp = vp.with_inner_size([w.w.max(720.0), w.h.max(460.0)]);
         if w.x > -10000.0 && w.y > -10000.0 {
-            let off = if std::env::args_os().nth(1).is_some() { 36.0 } else { 0.0 };
+            let off = if std::env::args_os().nth(1).is_some_and(|a| !a.is_empty()) { 36.0 } else { 0.0 };
             vp = vp.with_position([w.x + off, w.y + off]);
         }
         if w.maximized {
@@ -53,5 +53,5 @@ fn main() -> eframe::Result<()> {
         }
     }
     let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
-    eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, std::env::args_os().nth(1).map(std::path::PathBuf::from))))))
+    eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, std::env::args_os().nth(1).filter(|a| !a.is_empty()).map(std::path::PathBuf::from))))))
 }

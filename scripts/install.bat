@@ -51,9 +51,13 @@ reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /ve 
 reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /v Path /t REG_SZ /d "%INSTALL_DIR%" /f >nul
 
 :: "Open in Yile" in the right-click menu of folders, folder backgrounds and drives.
-call :verb "Directory\shell\Yile" "%%1"
-call :verb "Directory\Background\shell\Yile" "%%V"
-call :verb "Drive\shell\Yile" "%%1"
+call :verb "Directory\shell\Yile"
+reg add "HKLM\Software\Classes\Directory\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%1\"" /f >nul
+call :verb "Directory\Background\shell\Yile"
+reg add "HKLM\Software\Classes\Directory\Background\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%V\"" /f >nul
+call :verb "Drive\shell\Yile"
+reg add "HKLM\Software\Classes\Drive\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%1\"" /f >nul
+:: (%%1 / %%V are written directly here on purpose: passing them through "call" expands them to nothing.)
 
 :: Start Menu shortcut.
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
@@ -82,7 +86,6 @@ exit /b 0
 :verb
 reg add "HKLM\Software\Classes\%~1" /ve /t REG_SZ /d "Open in Yile" /f >nul
 reg add "HKLM\Software\Classes\%~1" /v Icon /t REG_SZ /d "%INSTALL_DIR%\yile.exe,0" /f >nul
-reg add "HKLM\Software\Classes\%~1\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%~2\"" /f >nul
 exit /b 0
 
 :failed
