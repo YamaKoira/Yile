@@ -127,3 +127,23 @@ pub fn set_file_attrs(path: &Path, readonly: Option<bool>, _hidden: Option<bool>
     }
     Ok(())
 }
+
+/// Development builds on Linux: asks zenity or kdialog, if one is installed. `Ok(None)` = cancelled.
+pub fn pick_picture(title: &str, start_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let start = start_dir.map(|d| format!("{}/", d.display())).unwrap_or_default();
+    let patterns: Vec<String> = crate::foldericons::PICTURE_EXTS.iter().map(|e| format!("*.{e}")).collect();
+    let tries: [(&str, Vec<String>); 2] = [
+        ("zenity", vec!["--file-selection".into(), format!("--title={title}"), format!("--filename={start}"), format!("--file-filter=Pictures | {}", patterns.join(" "))]),
+        ("kdialog", vec!["--getopenfilename".into(), start.clone(), patterns.join(" "), "--title".into(), title.into()]),
+    ];
+    for (program, args) in tries {
+        match std::process::Command::new(program).args(&args).output() {
+            Ok(out) => {
+                let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                return Ok((out.status.success() && !path.is_empty()).then(|| PathBuf::from(path)));
+            }
+            Err(_) => continue,
+        }
+    }
+    Err("No file chooser found (install zenity or kdialog).".into())
+}

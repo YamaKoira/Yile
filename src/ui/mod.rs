@@ -1,5 +1,6 @@
 pub mod dialogs;
 pub mod fileicon;
+pub mod foldericon_dlg;
 pub mod glyphs;
 pub mod menus;
 pub mod pane_view;

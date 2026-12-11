@@ -120,6 +120,8 @@ pub struct Settings {
     pub loose_files: bool,
     /// New tabs start with "Include subfolders" on in the filter box.
     pub search_subfolders: bool,
+    /// Where the Folder icon window keeps new icons by default.
+    pub folder_icon_storage: crate::foldericons::Storage,
     pub thumb_cache_on_drive: bool,
     pub confirm_trash: bool,
     pub native_drag_out: bool,
@@ -150,6 +152,7 @@ impl Default for Settings {
             thumbnails: true,
             loose_files: true,
             search_subfolders: false,
+            folder_icon_storage: crate::foldericons::Storage::Folder,
             thumb_cache_on_drive: true,
             confirm_trash: false,
             native_drag_out: true,

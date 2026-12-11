@@ -125,3 +125,42 @@ pub fn paint_ex(p: &Painter, rect: Rect, kind: Kind, ext: &str, dim: bool, loose
         p.text(band.center(), Align2::CENTER_CENTER, label, FontId::proportional((w * 0.17).clamp(8.0, 15.0)), m(Color32::WHITE));
     }
 }
+
+/// A small sheet of paper in the lower right corner of `rect`: "has loose files" on a custom folder icon that only
+/// has a Normal picture.
+pub fn paint_paper_badge(p: &Painter, rect: Rect, dim: bool) {
+    let a = if dim { 0.45 } else { 1.0 };
+    let m = |c: Color32| c.gamma_multiply(a);
+    let w = (rect.width() * 0.4).max(7.0);
+    let h = w * 1.25;
+    let page = Rect::from_min_size(pos2(rect.right() - w, rect.bottom() - h), vec2(w, h));
+    let fold = w * 0.32;
+    p.add(Shape::convex_polygon(
+        vec![page.left_top(), pos2(page.right() - fold, page.top()), pos2(page.right(), page.top() + fold), page.right_bottom(), page.left_bottom()],
+        m(Color32::from_gray(245)),
+        Stroke::new((w * 0.06).clamp(0.7, 1.5), m(Color32::from_gray(110))),
+    ));
+    p.add(Shape::convex_polygon(
+        vec![pos2(page.right() - fold, page.top()), pos2(page.right() - fold, page.top() + fold), pos2(page.right(), page.top() + fold)],
+        m(Color32::from_gray(195)),
+        Stroke::NONE,
+    ));
+    if w >= 12.0 {
+        for i in 0..3 {
+            let y = page.top() + h * (0.42 + 0.16 * i as f32);
+            let x2 = if i == 2 { page.left() + w * 0.55 } else { page.right() - w * 0.2 };
+            p.line_segment([pos2(page.left() + w * 0.2, y), pos2(x2, y)], Stroke::new((w * 0.05).clamp(0.6, 1.3), m(Color32::from_gray(160))));
+        }
+    }
+}
+
+/// A custom folder picture, fitted into `rect` (aspect kept), with the paper badge when asked.
+pub fn paint_custom_folder(p: &Painter, rect: Rect, look: &crate::foldericons::Look, dim: bool) {
+    let scale = (rect.width() / look.size.x).min(rect.height() / look.size.y);
+    let img = Rect::from_center_size(rect.center(), look.size * scale);
+    let tint = if dim { Color32::from_white_alpha(120) } else { Color32::WHITE };
+    p.image(look.tex, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+    if look.badge {
+        paint_paper_badge(p, rect, dim);
+    }
+}

@@ -6,6 +6,7 @@ mod cmd;
 mod config;
 mod files;
 mod fontfix;
+mod foldericons;
 mod loose;
 mod wallpaper;
 mod model;

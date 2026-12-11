@@ -104,6 +104,7 @@ pub struct YileApp {
     /// Running shreds, shown together as one indicator.
     pub shreds: Vec<Arc<Progress>>,
     props: Option<PropsWin>,
+    folder_icon: Option<crate::ui::foldericon_dlg::FolderIconDlg>,
     note_tx: Sender<(String, bool, bool)>,
     note_rx: Receiver<(String, bool, bool)>,
     ephemeral: bool,
@@ -155,6 +156,7 @@ impl YileApp {
         let ctx = cc.egui_ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
         crate::loose::set_wake(wake.clone());
+        crate::foldericons::set_wake(wake.clone());
         let (scanner, scan_rx) = Scanner::new(wake.clone());
         let (op_tx, op_rx) = channel();
         let (drives_tx, drives_rx) = channel();
@@ -215,6 +217,7 @@ impl YileApp {
             trash_dirs: Vec::new(),
             shreds: Vec::new(),
             props: None,
+            folder_icon: None,
             note_tx,
             note_rx,
             ephemeral: start_arg.is_some(),
@@ -293,6 +296,19 @@ impl YileApp {
                     _ => None,
                 };
                 let error = platform::run_file_op(&req, hwnd).err();
+                if req.kind == OpKind::Move {
+                    // Drive-managed folder icons follow folders Yile moved (even if only some of them made it).
+                    if let Some(d) = &req.dest {
+                        for src in &req.sources {
+                            if let Some(name) = src.file_name() {
+                                let to = d.join(name);
+                                if !src.exists() && to.is_dir() {
+                                    crate::foldericons::follow_move(src, &to);
+                                }
+                            }
+                        }
+                    }
+                }
                 let created = match (&req.dest, before) {
                     (Some(d), Some(b)) if error.is_none() => names(d).difference(&b).map(|n| d.join(n)).collect(),
                     _ => Vec::new(),
@@ -409,6 +425,7 @@ impl YileApp {
             });
         }
         self.thumbs.poll(ctx);
+        crate::foldericons::poll(ctx);
         if now.duration_since(self.templates_at) > Duration::from_secs(3) {
             self.templates_at = now;
             // Templates next to the program (shared) and in the user's own folder (always writable).
@@ -1358,6 +1375,11 @@ impl YileApp {
                 p.search_changed(Instant::now(), 0);
             }
             Cmd::StopSearch => self.ws.pane_mut().stop_search(),
+            Cmd::FolderIcon(dirs) => {
+                if !dirs.is_empty() {
+                    self.folder_icon = Some(crate::ui::foldericon_dlg::FolderIconDlg::new(dirs, self.settings.folder_icon_storage));
+                }
+            }
             Cmd::OpenLocation(path) => {
                 if let Some(parent) = path.parent().map(|x| x.to_path_buf()) {
                     self.nav(parent);
@@ -1448,6 +1470,9 @@ impl YileApp {
                 } else if let Err(e) = std::fs::rename(&to, &from) {
                     self.toast(format!("Can't undo the rename: {e}"), true);
                 } else {
+                    if from.is_dir() {
+                        crate::foldericons::follow_move(&to, &from);
+                    }
                     self.toast(format!("Undid: {label}"), false);
                     let now = Instant::now();
                     for p in self.ws.tab_mut().panes.iter_mut() {
@@ -1627,6 +1652,9 @@ impl YileApp {
         }
         match std::fs::rename(&from, &to) {
             Ok(()) => {
+                if to.is_dir() {
+                    crate::foldericons::follow_move(&from, &to);
+                }
                 self.undo_push("Rename", Undo::Rename { from: from.clone(), to: to.clone() });
                 let p = self.ws.pane_mut();
                 p.pending_select = Some(new_id);
@@ -1723,6 +1751,11 @@ impl eframe::App for YileApp {
                 self.sidebar = SidebarCfg::defaults(&self.places, &[]);
                 self.sidebar_changed = true;
             }
+            if out.clean_icons {
+                let roots: Vec<std::path::PathBuf> = self.drives.iter().map(|d| d.path.clone()).collect();
+                let n = crate::foldericons::clean_up(&roots);
+                self.toast(if n == 0 { "Folder icon index: nothing to clean up.".to_owned() } else { format!("Folder icon index: forgot {n} folder(s) that are gone.") }, false);
+            }
             if out.forget_views {
                 self.view_mem.clear();
                 self.view_mem_dirty = true;
@@ -1783,6 +1816,19 @@ impl eframe::App for YileApp {
             }
             if close {
                 self.props = None;
+            }
+        }
+        if let Some(d) = self.folder_icon.as_mut() {
+            if let Some(outcome) = crate::ui::foldericon_dlg::show(ctx, d) {
+                if let (crate::ui::foldericon_dlg::Outcome::Apply, Some(d)) = (outcome, self.folder_icon.as_ref()) {
+                    use crate::foldericons::Slot;
+                    let errors: Vec<String> = d.dirs.iter().filter_map(|dir| crate::foldericons::apply(dir, d.change(Slot::Normal), d.change(Slot::Loose), d.storage).err()).collect();
+                    if let Some(e) = errors.first() {
+                        let more = if errors.len() > 1 { format!(" (and {} more)", errors.len() - 1) } else { String::new() };
+                        self.toast(format!("{e}{more}"), true);
+                    }
+                }
+                self.folder_icon = None;
             }
         }
         if let Some(c) = &self.confirm {

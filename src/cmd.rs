@@ -105,6 +105,8 @@ pub enum Cmd {
     StopSearch,
     /// Go to the folder an item (a search result) is in and select it.
     OpenLocation(PathBuf),
+    /// Open the Folder icon window for these folders.
+    FolderIcon(Vec<PathBuf>),
     OpenSettings,
     OpenTrash,
     TrashRestore,

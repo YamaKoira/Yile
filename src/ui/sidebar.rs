@@ -249,7 +249,11 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 fileicon::paint(ui.painter(), Rect::from_center_size(c, vec2(18.0, 18.0)), fileicon::kind_of(&ext, false), &ext, false);
                             } else {
                                 let loose = env.loose && crate::loose::query_periodic(&path);
-                                fileicon::paint_ex(ui.painter(), Rect::from_center_size(c, vec2(18.0, 18.0)), fileicon::Kind::Folder, "", false, loose);
+                                let ir = Rect::from_center_size(c, vec2(18.0, 18.0));
+                                match crate::foldericons::look_periodic(&path, loose) {
+                                    Some(look) => fileicon::paint_custom_folder(ui.painter(), ir, &look, false),
+                                    None => fileicon::paint_ex(ui.painter(), ir, fileicon::Kind::Folder, "", false, loose),
+                                }
                             }
                             util::text_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off, &item.name, FontId::proportional(14.0), if is_folder && env.current == path { v.strong_text_color() } else { v.text_color() });
                         }

@@ -156,6 +156,7 @@ pub struct SettingsOut {
     pub changed: bool,
     pub restore_sidebar: bool,
     pub forget_views: bool,
+    pub clean_icons: bool,
 }
 
 pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path) -> SettingsOut {
@@ -255,6 +256,14 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.add_space(8.0);
             ui.heading("Folders");
             ui.checkbox(&mut s.loose_files, "Mark folders that have loose files (files directly inside, not only subfolders)");
+            ui.horizontal(|ui| {
+                ui.label("New folder icons are kept:");
+                ui.radio_value(&mut s.folder_icon_storage, crate::foldericons::Storage::Folder, "inside the folder");
+                ui.radio_value(&mut s.folder_icon_storage, crate::foldericons::Storage::Drive, "in the drive's icon index");
+            });
+            if ui.button("Clean up the icon index").on_hover_text("Forget folder icons of folders that no longer exist (moved or deleted outside Yile)").clicked() {
+                out.clean_icons = true;
+            }
             ui.checkbox(&mut s.search_subfolders, "Filter box searches subfolders too in new tabs (\"Include subfolders\")");
             ui.add_space(8.0);
             ui.heading("Thumbnails");

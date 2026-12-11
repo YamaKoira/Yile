@@ -583,7 +583,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 if thumb_rows {
                     paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
                 } else {
-                    fileicon::paint_ex(ui.painter(), icon_rect, kind, &e.ext, dimmed, folder_is_loose(env, e));
+                    paint_entry_icon(ui, env, e, icon_rect, kind, dimmed);
                 }
                 let name_x = rect.left() + name_off;
                 let name_right = if mode == ViewMode::Details { cols.name_right.min(rect.right() - 12.0) } else { rect.right() - 6.0 };
@@ -641,6 +641,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 let open_with = if targets.len() == 1 && !e.is_dir && !env.in_trash { platform::open_with_apps(&e.ext) } else { Vec::new() };
                 let archive_ext = targets.len() == 1 && crate::archive::is_archive(&e.ext);
                 let location = (e.folder.is_some() && targets.len() == 1).then(|| targets[0].clone());
+                let all_dirs = if selected { pane.listing.raw.iter().filter(|x| pane.selected.contains(&x.id)).all(|x| x.is_dir) } else { e.is_dir };
                 menus::item_menu(
                     ui,
                     env.cmds,
@@ -655,6 +656,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         sections: env.sections.to_vec(),
                         in_trash: env.in_trash,
                         location,
+                        all_dirs,
                     },
                 );
             });
@@ -731,9 +733,21 @@ fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, 
         ui.painter().image(tid, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if dimmed { Color32::from_white_alpha(120) } else { Color32::WHITE });
         img
     } else {
-        fileicon::paint_ex(ui.painter(), rect, kind, &e.ext, dimmed, folder_is_loose(env, e));
+        paint_entry_icon(ui, env, e, rect, kind, dimmed);
         rect
     }
+}
+
+/// The type icon; a folder with a custom icon gets that picture.
+fn paint_entry_icon(ui: &Ui, env: &PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool) {
+    let loose = folder_is_loose(env, e);
+    if e.is_dir && !env.in_trash {
+        if let Some(look) = crate::foldericons::look(&e.path, e.modified, loose) {
+            fileicon::paint_custom_folder(ui.painter(), rect, &look, dimmed);
+            return;
+        }
+    }
+    fileicon::paint_ex(ui.painter(), rect, kind, &e.ext, dimmed, loose);
 }
 
 /// A folder with loose files gets the paper-sheet icon (when the setting is on).

@@ -1,0 +1,665 @@
+//! Custom folder icons. A folder can have two pictures: "Normal" and "Has loose files" (used when it has files
+//! directly inside; with only Normal set, that look is Normal plus a small paper badge).
+//!
+//! Two places to keep them, chosen per set:
+//! - **In the folder** (default): `<folder>\.yuva\folder-icon.png` and `folder-icon-loose.png`. The hidden `.yuva`
+//!   folder travels with the folder when it is moved, copied or renamed, by anything.
+//! - **On the drive**: `<drive>\.yuva\icons\` holds the pictures (named by a hash of their bytes, so one picture used
+//!   on many folders is stored once) and `index.json`, which maps drive-relative folder paths to them. The system
+//!   drive and network folders use `%LOCALAPPDATA%\Yama\Yile\data\icons` with full paths instead. Yile keeps the
+//!   index up to date when it renames or moves folders itself; "Clean up" in Settings drops folders that are gone.
+//!
+//! If a folder has both, its own wins. Pictures are stored as PNG copies at most 256 px (an .ico's largest size, a
+//! GIF's first frame). Nothing is written for Explorer (no desktop.ini).
+//!
+//! Looking up and decoding happen on one background thread, like the loose-files check, so the UI never waits on the
+//! disk; it shows the built-in icon until the answer is in.
+
+use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{Component, Path, PathBuf},
+    sync::{
+        mpsc::{channel, Sender},
+        Arc, Mutex, OnceLock,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub const ICON_PX: u32 = 256;
+const OWN_NORMAL: &str = "folder-icon.png";
+const OWN_LOOSE: &str = "folder-icon-loose.png";
+const INDEX: &str = "index.json";
+/// How long a sidebar folder's answer is trusted before it is looked up again.
+const RECHECK: Duration = Duration::from_secs(30);
+
+/// The picture formats offered when choosing one.
+pub const PICTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "ico", "gif", "webp", "bmp"];
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Storage {
+    /// In a hidden `.yuva` folder inside the folder itself.
+    #[default]
+    Folder,
+    /// In the drive's (or Yile's) icon index.
+    Drive,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slot {
+    Normal,
+    Loose,
+}
+
+impl Slot {
+    fn own_name(self) -> &'static str {
+        match self {
+            Slot::Normal => OWN_NORMAL,
+            Slot::Loose => OWN_LOOSE,
+        }
+    }
+}
+
+// ---- where things are kept -----------------------------------------------------------------------------------
+
+fn local_store() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("yile-icons-test-{}", std::process::id()));
+    }
+    directories::ProjectDirs::from("", "Yama", "Yile").map(|d| d.data_local_dir().join("icons")).unwrap_or_else(|| std::env::temp_dir().join("yile-icons"))
+}
+
+fn own_dir(dir: &Path) -> PathBuf {
+    dir.join(".yuva")
+}
+
+/// Index keys: Windows paths compare without case.
+fn key_part(s: &str) -> String {
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// Where `dir`'s drive-managed icons live, and its key and stored path there.
+/// On a non-system local drive: `<drive>\.yuva\icons` with the drive-relative path. Otherwise Yile's own data
+/// folder with the full path.
+fn store_for(dir: &Path) -> (PathBuf, String, String) {
+    #[cfg(windows)]
+    if !crate::platform::is_network_path(dir) {
+        if let Some(root) = crate::thumbs::drive_root(dir) {
+            let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+            if !root.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(system.trim_end_matches('\\')) {
+                let rel: Vec<String> = dir.components().filter_map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy().into_owned()) } else { None }).collect();
+                let stored = rel.join("\\");
+                return (root.join(".yuva").join("icons"), key_part(&rel.join("/")), stored);
+            }
+        }
+    }
+    let parts: Vec<String> = dir
+        .components()
+        .filter_map(|c| match c {
+            Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().into_owned()),
+            Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    (local_store(), key_part(&parts.join("/")), dir.to_string_lossy().into_owned())
+}
+
+/// Where drive-managed icons of `dir` would go, for showing to the person.
+pub fn drive_place(dir: &Path) -> String {
+    let (store, _, _) = store_for(dir);
+    if store == local_store() {
+        format!("Yile's data folder ({})", store.display())
+    } else {
+        store.display().to_string()
+    }
+}
+
+/// The folder a drive store belongs to (`X:\` for `X:\.yuva\icons`), or None for Yile's own store (full paths).
+fn store_root(store: &Path) -> Option<PathBuf> {
+    if store == local_store() {
+        return None;
+    }
+    store.parent().and_then(Path::parent).map(Path::to_path_buf)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+struct IndexEntry {
+    /// The folder as it was spelled: drive-relative in a drive store, full in Yile's own.
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    normal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loose: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct Index {
+    version: u32,
+    folders: BTreeMap<String, IndexEntry>,
+}
+
+fn read_index(store: &Path) -> Index {
+    std::fs::read_to_string(store.join(INDEX)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Writes the index (next to it, then renamed) and deletes pictures no folder uses any more.
+fn write_index(store: &Path, index: &Index) -> Result<(), String> {
+    let fresh_yuva = store.parent().filter(|p| p.file_name().is_some_and(|n| n == ".yuva") && !p.exists()).map(Path::to_path_buf);
+    std::fs::create_dir_all(store).map_err(|e| format!("Couldn't create {}: {e}", store.display()))?;
+    if let Some(y) = fresh_yuva {
+        crate::platform::hide_path(&y);
+    }
+    let text = serde_json::to_string_pretty(&Index { version: 1, folders: index.folders.clone() }).map_err(|e| e.to_string())?;
+    let tmp = store.join(format!("{INDEX}.tmp"));
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, store.join(INDEX))).map_err(|e| format!("Couldn't save the icon index in {}: {e}", store.display()))?;
+    let used: HashSet<&String> = index.folders.values().flat_map(|e| e.normal.iter().chain(e.loose.iter())).collect();
+    if let Ok(rd) = std::fs::read_dir(store) {
+        for item in rd.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".png") && !used.contains(&name) {
+                let _ = std::fs::remove_file(item.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Index files are changed by one thing at a time.
+static INDEX_LOCK: Mutex<()> = Mutex::new(());
+
+fn fnv(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+// ---- reading what a folder has ---------------------------------------------------------------------------------
+
+/// The folder's own pictures, if it has any (then they're all that counts).
+fn own_files(dir: &Path) -> Option<[Option<PathBuf>; 2]> {
+    let own = own_dir(dir);
+    let n = own.join(OWN_NORMAL);
+    let l = own.join(OWN_LOOSE);
+    let (hn, hl) = (n.is_file(), l.is_file());
+    (hn || hl).then(|| [hn.then_some(n), hl.then_some(l)])
+}
+
+fn drive_files(index: &Index, store: &Path, key: &str) -> Option<[Option<PathBuf>; 2]> {
+    let e = index.folders.get(key)?;
+    let f = |name: Option<&String>| name.map(|n| store.join(n)).filter(|p| p.is_file());
+    let r = [f(e.normal.as_ref()), f(e.loose.as_ref())];
+    (r[0].is_some() || r[1].is_some()).then_some(r)
+}
+
+/// Where the folder's icons are now: (normal, loose, kept in). None = it has none.
+pub fn current(dir: &Path) -> Option<([Option<PathBuf>; 2], Storage)> {
+    if let Some(own) = own_files(dir) {
+        return Some((own, Storage::Folder));
+    }
+    let (store, key, _) = store_for(dir);
+    drive_files(&read_index(&store), &store, &key).map(|d| (d, Storage::Drive))
+}
+
+/// Turns any supported picture into the PNG bytes that get stored: at most 256 px, aspect kept.
+pub fn prepare_picture(src: &Path) -> Result<Vec<u8>, String> {
+    let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !PICTURE_EXTS.contains(&ext.as_str()) {
+        return Err(format!("{} isn't a picture Yile can use (png, jpg, ico, gif, webp, bmp).", src.display()));
+    }
+    // Opens by content, so a misnamed file still works; .ico gives its largest size, GIF its first frame.
+    let img = image::ImageReader::open(src)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| format!("Couldn't open {}: {e}", src.display()))?
+        .decode()
+        .map_err(|e| format!("Couldn't read {} as a picture: {e}", src.display()))?;
+    let img = if img.width() > ICON_PX || img.height() > ICON_PX { img.resize(ICON_PX, ICON_PX, image::imageops::FilterType::Lanczos3) } else { img };
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.to_rgba8().write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
+/// What to do with one slot.
+#[derive(Clone)]
+pub enum Change {
+    Keep,
+    Clear,
+    Set(Arc<Vec<u8>>),
+}
+
+/// Gives `dir` these icons, kept in `storage`; whatever it had elsewhere is removed, so there is one set.
+/// `Keep` keeps the slot's current picture (moved over if the storage changes).
+pub fn apply(dir: &Path, normal: &Change, loose: &Change, storage: Storage) -> Result<(), String> {
+    let now = current(dir);
+    let resolve = |c: &Change, i: usize| -> Result<Option<Arc<Vec<u8>>>, String> {
+        Ok(match c {
+            Change::Clear => None,
+            Change::Set(b) => Some(b.clone()),
+            Change::Keep => match now.as_ref().and_then(|(f, _)| f[i].as_ref()) {
+                Some(p) => Some(Arc::new(std::fs::read(p).map_err(|e| format!("Couldn't read {}: {e}", p.display()))?)),
+                None => None,
+            },
+        })
+    };
+    let want = [resolve(normal, 0)?, resolve(loose, 1)?];
+    match storage {
+        Storage::Folder => {
+            write_own(dir, &want)?;
+            set_drive_entry(dir, &[None, None])?;
+        }
+        Storage::Drive => {
+            set_drive_entry(dir, &want)?;
+            write_own(dir, &[None, None])?;
+        }
+    }
+    forget(dir);
+    Ok(())
+}
+
+fn write_own(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), String> {
+    let own = own_dir(dir);
+    for (slot, bytes) in [Slot::Normal, Slot::Loose].into_iter().zip(want) {
+        let file = own.join(slot.own_name());
+        match bytes {
+            Some(b) => {
+                if !own.exists() {
+                    std::fs::create_dir_all(&own).map_err(|e| format!("Couldn't create {}: {e}", own.display()))?;
+                    crate::platform::hide_path(&own);
+                }
+                std::fs::write(&file, b.as_slice()).map_err(|e| format!("Couldn't save {}: {e}", file.display()))?;
+            }
+            None => {
+                if file.exists() {
+                    std::fs::remove_file(&file).map_err(|e| format!("Couldn't remove {}: {e}", file.display()))?;
+                }
+            }
+        }
+    }
+    // Leave no empty `.yuva` behind (it may hold other things, like a converted wallpaper).
+    if own.is_dir() && std::fs::read_dir(&own).map(|mut r| r.next().is_none()).unwrap_or(false) {
+        let _ = std::fs::remove_dir(&own);
+    }
+    Ok(())
+}
+
+fn set_drive_entry(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), String> {
+    let (store, key, stored) = store_for(dir);
+    let _g = INDEX_LOCK.lock().unwrap();
+    let mut index = read_index(&store);
+    if want.iter().all(Option::is_none) {
+        if index.folders.remove(&key).is_some() {
+            write_index(&store, &index)?;
+        }
+        return Ok(());
+    }
+    std::fs::create_dir_all(&store).map_err(|e| format!("Couldn't create {}: {e}", store.display()))?;
+    let mut names: [Option<String>; 2] = [None, None];
+    for (i, bytes) in want.iter().enumerate() {
+        if let Some(b) = bytes {
+            let name = format!("{}.png", fnv(b));
+            let file = store.join(&name);
+            if !file.exists() {
+                std::fs::write(&file, b.as_slice()).map_err(|e| format!("Couldn't save {}: {e}", file.display()))?;
+            }
+            names[i] = Some(name);
+        }
+    }
+    let [normal, loose] = names;
+    index.folders.insert(key, IndexEntry { path: stored, normal, loose });
+    write_index(&store, &index)
+}
+
+/// Yile moved or renamed a folder: entries for it and everything inside follow it in the drive index (into the
+/// other drive's index when it changed drives). Folder-managed icons need nothing; they moved with it.
+pub fn follow_move(from: &Path, to: &Path) {
+    let (s_from, k_from, _) = store_for(from);
+    let (s_to, _, _) = store_for(to);
+    let _g = INDEX_LOCK.lock().unwrap();
+    let mut idx_from = read_index(&s_from);
+    if idx_from.folders.is_empty() {
+        return;
+    }
+    let prefix = format!("{k_from}/");
+    let moving: Vec<String> = idx_from.folders.keys().filter(|k| **k == k_from || k.starts_with(&prefix)).cloned().collect();
+    if moving.is_empty() {
+        return;
+    }
+    let same = s_from == s_to;
+    let mut idx_to = if same { Index::default() } else { read_index(&s_to) };
+    let mut changed: Vec<PathBuf> = Vec::new();
+    for k in moving {
+        let Some(entry) = idx_from.folders.remove(&k) else { continue };
+        // The part below the moved folder, spelled as stored.
+        let old_full = match store_root(&s_from) {
+            Some(root) => root.join(&entry.path),
+            None => PathBuf::from(&entry.path),
+        };
+        let Ok(tail) = old_full.strip_prefix(from).map(Path::to_path_buf) else { continue };
+        let new_dir = if tail.as_os_str().is_empty() { to.to_path_buf() } else { to.join(&tail) };
+        let (_, new_key, new_stored) = store_for(&new_dir);
+        if !same {
+            for name in entry.normal.iter().chain(entry.loose.iter()) {
+                let dst = s_to.join(name);
+                if !dst.exists() {
+                    let _ = std::fs::create_dir_all(&s_to);
+                    let _ = std::fs::copy(s_from.join(name), &dst);
+                }
+            }
+        }
+        let moved = IndexEntry { path: new_stored, ..entry };
+        if same {
+            idx_from.folders.insert(new_key, moved);
+        } else {
+            idx_to.folders.insert(new_key, moved);
+        }
+        changed.push(old_full);
+        changed.push(new_dir);
+    }
+    let _ = write_index(&s_from, &idx_from);
+    if !same {
+        let _ = write_index(&s_to, &idx_to);
+    }
+    drop(_g);
+    for d in changed {
+        forget(&d);
+    }
+}
+
+/// Drops index entries whose folders are gone, in Yile's own store and on the given drives. Returns how many.
+pub fn clean_up(drive_roots: &[PathBuf]) -> usize {
+    let mut stores = vec![local_store()];
+    stores.extend(drive_roots.iter().map(|r| r.join(".yuva").join("icons")).filter(|s| s.join(INDEX).is_file()));
+    let _g = INDEX_LOCK.lock().unwrap();
+    let mut removed = 0;
+    for store in stores {
+        let mut index = read_index(&store);
+        let root = store_root(&store);
+        let before = index.folders.len();
+        index.folders.retain(|_, e| {
+            let p = match &root {
+                Some(r) => r.join(&e.path),
+                None => PathBuf::from(&e.path),
+            };
+            p.is_dir()
+        });
+        if index.folders.len() != before {
+            removed += before - index.folders.len();
+            let _ = write_index(&store, &index);
+        }
+    }
+    removed
+}
+
+// ---- showing them ----------------------------------------------------------------------------------------------
+
+/// A picture file and its (mtime, length) stamp, so a replaced picture is loaded again.
+type IconRef = (PathBuf, (u64, u64));
+
+fn stamp_of(p: &Path) -> Option<(u64, u64)> {
+    let m = std::fs::metadata(p).ok()?;
+    let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    Some((t, m.len()))
+}
+
+#[derive(Clone)]
+struct Found {
+    icons: [Option<IconRef>; 2],
+    /// The folder's modified time when it was looked up.
+    mtime: Option<SystemTime>,
+    checked: Instant,
+}
+
+struct State {
+    known: Mutex<HashMap<PathBuf, Found>>,
+    pending: Mutex<HashSet<PathBuf>>,
+    decoded: Mutex<Vec<(IconRef, Option<ColorImage>)>>,
+    tex: Mutex<HashMap<IconRef, Option<TextureHandle>>>,
+    tx: Sender<PathBuf>,
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+fn decode(p: &Path) -> Option<ColorImage> {
+    let img = image::load_from_memory(&std::fs::read(p).ok()?).ok()?.to_rgba8();
+    Some(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
+}
+
+fn state() -> &'static State {
+    static STATE: OnceLock<State> = OnceLock::new();
+    STATE.get_or_init(|| {
+        let (tx, rx) = channel::<PathBuf>();
+        let _ = std::thread::Builder::new().name("yile-foldericons".into()).spawn(move || {
+            // Drive indexes, kept until their file changes.
+            let mut indexes: HashMap<PathBuf, (Option<SystemTime>, Index)> = HashMap::new();
+            while let Ok(dir) = rx.recv() {
+                let mtime = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
+                let files = own_files(&dir).or_else(|| {
+                    let (store, key, _) = store_for(&dir);
+                    let index_time = std::fs::metadata(store.join(INDEX)).and_then(|m| m.modified()).ok();
+                    index_time?;
+                    let cached = indexes.get(&store).filter(|(t, _)| *t == index_time).is_some();
+                    if !cached {
+                        indexes.insert(store.clone(), (index_time, read_index(&store)));
+                    }
+                    drive_files(&indexes[&store].1, &store, &key)
+                });
+                let icons: [Option<IconRef>; 2] = match files {
+                    Some([n, l]) => [n.and_then(|p| stamp_of(&p).map(|s| (p, s))), l.and_then(|p| stamp_of(&p).map(|s| (p, s)))],
+                    None => [None, None],
+                };
+                let s = state();
+                for r in icons.iter().flatten() {
+                    let need = !s.tex.lock().unwrap().contains_key(r);
+                    if need {
+                        s.tex.lock().unwrap().insert(r.clone(), None);
+                        let img = decode(&r.0);
+                        s.decoded.lock().unwrap().push((r.clone(), img));
+                    }
+                }
+                s.known.lock().unwrap().insert(dir.clone(), Found { icons, mtime, checked: Instant::now() });
+                s.pending.lock().unwrap().remove(&dir);
+                if let Some(wake) = s.wake.lock().unwrap().as_ref() {
+                    wake();
+                }
+            }
+        });
+        State {
+            known: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashSet::new()),
+            decoded: Mutex::new(Vec::new()),
+            tex: Mutex::new(HashMap::new()),
+            tx,
+            wake: Mutex::new(None),
+        }
+    })
+}
+
+/// Repaint when answers come in.
+pub fn set_wake(wake: Arc<dyn Fn() + Send + Sync>) {
+    *state().wake.lock().unwrap() = Some(wake);
+}
+
+/// Uploads pictures the worker decoded. Call once per frame.
+pub fn poll(ctx: &Context) {
+    let s = state();
+    let done: Vec<_> = std::mem::take(&mut *s.decoded.lock().unwrap());
+    if done.is_empty() {
+        return;
+    }
+    let mut tex = s.tex.lock().unwrap();
+    for (r, img) in done {
+        // Mipmaps: a 256 px picture shown at 16 px in Details stays smooth.
+        let opts = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
+        let handle = img.map(|img| ctx.load_texture(format!("foldericon:{}", r.0.display()), img, opts));
+        if handle.is_none() {
+            // Unreadable picture: don't try again until the file changes (its stamp does).
+            tex.insert(r, None);
+        } else {
+            tex.insert(r, handle);
+        }
+    }
+    ctx.request_repaint();
+}
+
+fn ask(dir: &Path) {
+    let s = state();
+    if s.pending.lock().unwrap().insert(dir.to_path_buf()) {
+        let _ = s.tx.send(dir.to_path_buf());
+    }
+}
+
+/// Look up `dir` again (its icons were just changed).
+pub fn forget(dir: &Path) {
+    state().known.lock().unwrap().remove(dir);
+}
+
+/// What to draw for a folder with a custom icon.
+pub struct Look {
+    pub tex: TextureId,
+    pub size: Vec2,
+    /// Draw the small paper badge (has loose files, but only a Normal icon is set).
+    pub badge: bool,
+}
+
+fn look_of(found: &Found, loose: bool) -> Option<Look> {
+    let tex = state().tex.lock().unwrap();
+    let get = |r: &Option<IconRef>| r.as_ref().and_then(|r| tex.get(r)).and_then(|t| t.as_ref()).map(|t| (t.id(), t.size_vec2()));
+    if loose {
+        if let Some((tex, size)) = get(&found.icons[1]) {
+            return Some(Look { tex, size, badge: false });
+        }
+        return get(&found.icons[0]).map(|(tex, size)| Look { tex, size, badge: true });
+    }
+    get(&found.icons[0]).map(|(tex, size)| Look { tex, size, badge: false })
+}
+
+/// For a folder in the file list (its modified time is known; looked up again when that changes).
+pub fn look(dir: &Path, mtime: Option<SystemTime>, loose: bool) -> Option<Look> {
+    if crate::platform::is_network_path(dir) {
+        return None;
+    }
+    let found = state().known.lock().unwrap().get(dir).cloned();
+    match found {
+        Some(f) => {
+            if mtime.is_some() && f.mtime != mtime {
+                ask(dir);
+            }
+            look_of(&f, loose)
+        }
+        None => {
+            ask(dir);
+            None
+        }
+    }
+}
+
+/// For a sidebar folder (looked up again every half a minute).
+pub fn look_periodic(dir: &Path, loose: bool) -> Option<Look> {
+    if crate::platform::is_network_path(dir) {
+        return None;
+    }
+    let found = state().known.lock().unwrap().get(dir).cloned();
+    match found {
+        Some(f) => {
+            if f.checked.elapsed() > RECHECK {
+                ask(dir);
+            }
+            look_of(&f, loose)
+        }
+        None => {
+            ask(dir);
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(color: [u8; 4], w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(color));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn base(name: &str) -> PathBuf {
+        let b = std::env::temp_dir().join(format!("yile-fi-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&b);
+        std::fs::create_dir_all(&b).unwrap();
+        b
+    }
+
+    #[test]
+    fn shrinks_big_pictures() {
+        let b = base("shrink");
+        std::fs::write(b.join("big.png"), png([1, 2, 3, 255], 1000, 500)).unwrap();
+        let out = prepare_picture(&b.join("big.png")).unwrap();
+        let img = image::load_from_memory(&out).unwrap();
+        assert_eq!((img.width(), img.height()), (256, 128));
+        assert!(prepare_picture(&b.join("nope.txt")).is_err());
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn folder_storage_and_switching_to_drive() {
+        let b = base("store");
+        let dir = b.join("Pics");
+        std::fs::create_dir_all(&dir).unwrap();
+        let red = Arc::new(png([255, 0, 0, 255], 8, 8));
+        apply(&dir, &Change::Set(red.clone()), &Change::Clear, Storage::Folder).unwrap();
+        let (files, st) = current(&dir).unwrap();
+        assert_eq!(st, Storage::Folder);
+        assert!(files[0].is_some() && files[1].is_none());
+
+        // Keep moves the picture to the other storage; the folder's own copy goes (and its empty .yuva).
+        apply(&dir, &Change::Keep, &Change::Keep, Storage::Drive).unwrap();
+        assert!(!dir.join(".yuva").exists());
+        let (files, st) = current(&dir).unwrap();
+        assert_eq!(st, Storage::Drive);
+        assert_eq!(std::fs::read(files[0].as_ref().unwrap()).unwrap(), *red);
+
+        // A rename follows in the index, children included.
+        let child = dir.join("Sub");
+        std::fs::create_dir_all(&child).unwrap();
+        apply(&child, &Change::Clear, &Change::Set(red.clone()), Storage::Drive).unwrap();
+        let moved = b.join("Photos");
+        std::fs::rename(&dir, &moved).unwrap();
+        follow_move(&dir, &moved);
+        assert!(current(&dir).is_none());
+        assert_eq!(current(&moved).unwrap().1, Storage::Drive);
+        assert!(current(&moved.join("Sub")).unwrap().0[1].is_some());
+
+        // Clearing everything removes the entries; clean-up drops folders that are gone.
+        apply(&moved, &Change::Clear, &Change::Clear, Storage::Drive).unwrap();
+        assert!(current(&moved).is_none());
+        std::fs::remove_dir_all(&moved).unwrap();
+        assert!(clean_up(&[]) >= 1);
+        let (store, key, _) = store_for(&moved.join("Sub"));
+        assert!(!read_index(&store).folders.contains_key(&key));
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn own_icons_win() {
+        let b = base("win");
+        let dir = b.join("A");
+        std::fs::create_dir_all(&dir).unwrap();
+        let blue = Arc::new(png([0, 0, 255, 255], 4, 4));
+        set_drive_entry(&dir, &[Some(blue.clone()), None]).unwrap();
+        write_own(&dir, &[None, Some(blue)]).unwrap();
+        let (files, st) = current(&dir).unwrap();
+        assert_eq!(st, Storage::Folder);
+        assert!(files[0].is_none() && files[1].is_some());
+        apply(&dir, &Change::Clear, &Change::Clear, Storage::Folder).unwrap();
+        assert!(current(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&b);
+    }
+}

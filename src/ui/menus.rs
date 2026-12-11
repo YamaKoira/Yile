@@ -19,6 +19,8 @@ pub struct ItemMenu {
     pub in_trash: bool,
     /// A search result: offer "Open file location" (go to its folder and select it).
     pub location: Option<PathBuf>,
+    /// Every target is a folder: offer "Folder icon…".
+    pub all_dirs: bool,
 }
 
 fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
@@ -132,6 +134,9 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     }
     if m.single_dir && item_enabled(ui, m.clip_has_files, "Paste into folder", "") {
         cmds.push(Cmd::PasteInto(first.clone()));
+    }
+    if m.all_dirs && item(ui, "Folder icon…", "") {
+        cmds.push(Cmd::FolderIcon(m.targets.clone()));
     }
     ui.separator();
     if item_enabled(ui, count == 1, "Rename", "F2") {

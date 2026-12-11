@@ -397,6 +397,94 @@ pub fn adopt_dialog(title: &str) -> bool {
     true
 }
 
+// ---- choosing a picture -----------------------------------------------------------------------------------------
+
+/// The standard Open window, filtered to pictures. Blocks until closed, so call it from a worker thread; it is owned
+/// by Yile's window (which it keeps disabled meanwhile). `Ok(None)` = cancelled.
+pub fn pick_picture(title: &str, start_dir: Option<&Path>) -> Res<Option<PathBuf>> {
+    #[repr(C)]
+    struct OpenFileNameW {
+        struct_size: u32,
+        owner: isize,
+        instance: isize,
+        filter: *const u16,
+        custom_filter: *mut u16,
+        max_custom_filter: u32,
+        filter_index: u32,
+        file: *mut u16,
+        max_file: u32,
+        file_title: *mut u16,
+        max_file_title: u32,
+        initial_dir: *const u16,
+        title: *const u16,
+        flags: u32,
+        file_offset: u16,
+        file_extension: u16,
+        def_ext: *const u16,
+        cust_data: isize,
+        hook: *mut c_void,
+        template_name: *const u16,
+        reserved_ptr: *mut c_void,
+        reserved: u32,
+        flags_ex: u32,
+    }
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+        fn CommDlgExtendedError() -> u32;
+    }
+    const OFN_HIDEREADONLY: u32 = 0x4;
+    const OFN_NOCHANGEDIR: u32 = 0x8;
+    const OFN_PATHMUSTEXIST: u32 = 0x800;
+    const OFN_FILEMUSTEXIST: u32 = 0x1000;
+    const OFN_EXPLORER: u32 = 0x80000;
+
+    // "name\0pattern\0name\0pattern\0\0"
+    let patterns: Vec<String> = crate::foldericons::PICTURE_EXTS.iter().map(|e| format!("*.{e}")).collect();
+    let filter_text = format!("Pictures ({})\0{}\0All files\0*.*\0\0", patterns.join(", "), patterns.join(";"));
+    let filter: Vec<u16> = filter_text.encode_utf16().collect();
+    let title_w = wide(title);
+    let start = start_dir.map(|d| wide(&d.to_string_lossy()));
+    let mut file = vec![0u16; 32_768];
+    let mut ofn = OpenFileNameW {
+        struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        owner: OUR_HWND.load(Ordering::Relaxed),
+        instance: 0,
+        filter: filter.as_ptr(),
+        custom_filter: std::ptr::null_mut(),
+        max_custom_filter: 0,
+        filter_index: 1,
+        file: file.as_mut_ptr(),
+        max_file: file.len() as u32,
+        file_title: std::ptr::null_mut(),
+        max_file_title: 0,
+        initial_dir: start.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+        title: title_w.as_ptr(),
+        flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
+        file_offset: 0,
+        file_extension: 0,
+        def_ext: std::ptr::null(),
+        cust_data: 0,
+        hook: std::ptr::null_mut(),
+        template_name: std::ptr::null(),
+        reserved_ptr: std::ptr::null_mut(),
+        reserved: 0,
+        flags_ex: 0,
+    };
+    let _com = Com::new();
+    // SAFETY: every pointer in `ofn` points at a buffer that lives until the call returns.
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok != 0 {
+        let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+        return Ok(Some(PathBuf::from(String::from_utf16_lossy(&file[..len]))));
+    }
+    // Zero from CommDlgExtendedError means the person cancelled.
+    match unsafe { CommDlgExtendedError() } {
+        0 => Ok(None),
+        code => Err(format!("Windows couldn't show the Open window (error 0x{code:04X}).")),
+    }
+}
+
 // ---- fonts -------------------------------------------------------------------------------------------------------
 
 /// Use Segoe UI (what Explorer uses) plus system fallbacks for CJK, so file names in any script render.
