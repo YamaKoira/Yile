@@ -474,6 +474,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         if bg.drag_stopped() {
             pane.band = None;
         }
+        let mut band_from_item: Option<Band> = None;
         // The folder menu is open (from empty space): the selection is drawn greyer, as it isn't what the menu is about.
         let mut bg_menu_shown = false;
         if crate::ui::widgets::context_menu(&bg, |ui| {
@@ -586,6 +587,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             // empty space (worked out only when right-clicked).
             let mut hit = rect;
             let right_clicked = resp.secondary_clicked();
+            let drag_starting = resp.drag_started_by(PointerButton::Primary);
             if mode == ViewMode::Icons {
                 let top = if m.minimal { 5.0 } else { 8.0 };
                 // Minimal tiles take the folder's shape (wide for screenshots, tall for portraits).
@@ -612,7 +614,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 } else {
                     util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(13.0), text_color);
                 }
-                if right_clicked {
+                if right_clicked || drag_starting {
                     hit = if m.minimal {
                         drawn.expand(2.0)
                     } else {
@@ -633,7 +635,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 }
                 let name_x = rect.left() + name_off;
                 let name_right = if mode == ViewMode::Details { cols.name_right.min(rect.right() - 12.0) } else { rect.right() - 6.0 };
-                if right_clicked {
+                if right_clicked || drag_starting {
                     let tw = ui.painter().layout_no_wrap(name.clone(), text_font.clone(), text_color).size().x;
                     hit = Rect::from_min_max(rect.min, pos2((name_x + tw + 6.0).min(name_right + 6.0), rect.bottom()));
                 }
@@ -691,8 +693,18 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 }
             }
             let as_bg = ui.data(|d| d.get_temp::<bool>(ctx_key)).unwrap_or(false);
-            if resp.drag_started_by(PointerButton::Primary) {
-                evs.push(Ev::DragStart(id.clone()));
+            if drag_starting {
+                // From empty space beside a file (not on its picture or name): a selection box, as from the
+                // empty area. A selected file still drags, like its right-click still gives its own menu.
+                let press = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos());
+                let on_item = press.is_none_or(|p| hit.contains(p));
+                match press {
+                    Some(p) if !selected && !on_item && env.drag.is_none() => {
+                        let base_sel = if mods.command || mods.shift { pane.selected.clone() } else { HashSet::new() };
+                        band_from_item = Some(Band { start: p - origin.to_vec2(), base: base_sel });
+                    }
+                    _ => evs.push(Ev::DragStart(id.clone())),
+                }
             }
             if as_bg {
                 if crate::ui::widgets::context_menu(&resp, |ui| {
@@ -762,6 +774,13 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             }
         }
 
+        if band_from_item.is_some() {
+            pane.band = band_from_item;
+        }
+        // The box started on a file ends when the button comes up (it isn't the background's drag).
+        if pane.band.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+            pane.band = None;
+        }
         // Rubber-band selection.
         if let (Some(band), Some(p)) = (pane.band.as_ref(), ptr) {
             let cur = p - origin.to_vec2();
