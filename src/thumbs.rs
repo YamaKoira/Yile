@@ -59,7 +59,12 @@ struct Entry {
     tex: TextureHandle,
     stamp: (u64, u64),
     last_used: u64,
+    /// When it arrived, for the fade-in.
+    born: std::time::Instant,
 }
+
+/// Fresh thumbnails fade in over this long instead of popping in.
+const FADE: f32 = 0.15;
 
 pub struct Thumbs {
     shared: Arc<(Mutex<Shared>, Condvar)>,
@@ -119,7 +124,7 @@ impl Thumbs {
                 Some((w, h, rgba)) => {
                     let image = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
                     let tex = ctx.load_texture(format!("thumb:{}", d.path.display()), image, TextureOptions::LINEAR);
-                    self.tex.insert(d.path, Entry { tex, stamp: d.stamp, last_used: self.frame });
+                    self.tex.insert(d.path, Entry { tex, stamp: d.stamp, last_used: self.frame, born: std::time::Instant::now() });
                 }
                 None => {
                     self.failed.insert(d.path, d.stamp);
@@ -139,13 +144,15 @@ impl Thumbs {
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
     }
 
-    pub fn get(&mut self, e: &FileEntry) -> Option<(TextureId, Vec2)> {
+    /// The thumbnail, its size and how opaque to draw it (fading in when it just arrived).
+    pub fn get(&mut self, e: &FileEntry) -> Option<(TextureId, Vec2, f32)> {
         let source = source_of(&e.ext)?;
         let stamp = (e.modified.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0), e.size);
         if let Some(ent) = self.tex.get_mut(&e.path) {
             if ent.stamp == stamp {
                 ent.last_used = self.frame;
-                return Some((ent.tex.id(), ent.tex.size_vec2()));
+                let alpha = (ent.born.elapsed().as_secs_f32() / FADE).min(1.0);
+                return Some((ent.tex.id(), ent.tex.size_vec2(), alpha));
             }
         }
         if self.failed.get(&e.path) == Some(&stamp) {

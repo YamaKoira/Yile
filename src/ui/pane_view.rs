@@ -418,9 +418,13 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
 
     let horizontal = mode == ViewMode::List;
     let avail_h = (ui.available_height() - if horizontal { 14.0 } else { 0.0 }).max(60.0);
-    let key = LayoutKey { gen: pane.listing.gen, w: width as u32, h: if horizontal { avail_h as u32 } else { 0 }, mode: mode as u8, row: m.row_size.to_bits(), icon: m.icon_size.to_bits(), step: m.step.to_bits(), label: m.label_chars as u32, minimal: m.minimal, tile: pane.tile_aspect.to_bits() };
+    // Tiles glide to their new shape when the folder's shape is decided (a new id per folder, so arriving in a
+    // folder doesn't animate from the last one's shape).
+    let tile_shown = if pane.tile_aspect > 0.0 { pane.tile_aspect } else { 1.0 };
+    let tile_shown = ui.ctx().animate_value_with_time(egui::Id::new(("yile_tile", pane.id, &pane.dir)), tile_shown, 0.2);
+    let key = LayoutKey { gen: pane.listing.gen, w: width as u32, h: if horizontal { avail_h as u32 } else { 0 }, mode: mode as u8, row: m.row_size.to_bits(), icon: m.icon_size.to_bits(), step: m.step.to_bits(), label: m.label_chars as u32, minimal: m.minimal, tile: tile_shown.to_bits() };
     if pane.layout.key != key {
-        pane.layout = build_layout(&pane.listing, &pane.view, width, avail_h, m, pane.tile_aspect);
+        pane.layout = build_layout(&pane.listing, &pane.view, width, avail_h, m, tile_shown);
         pane.layout.key = key;
     }
 
@@ -472,7 +476,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         }
         // The folder menu is open (from empty space): the selection is drawn greyer, as it isn't what the menu is about.
         let mut bg_menu_shown = false;
-        if bg.context_menu(|ui| {
+        if crate::ui::widgets::context_menu(&bg, |ui| {
             menus::background_menu(ui, env.cmds, &pane.view, env.clip_has_files, &pane.dir, env.templates, env.in_trash);
         }).is_some() {
             bg_menu_shown = true;
@@ -512,7 +516,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             if resp.double_clicked() {
                 evs.push(Ev::SelectGroup(gi));
             }
-            resp.context_menu(|ui| {
+            crate::ui::widgets::context_menu(&resp, |ui| {
                 if ui.button("Select all in group").clicked() {
                     evs.push(Ev::SelectGroup(gi));
                     ui.close();
@@ -549,11 +553,15 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let hovered = resp.hovered() && env.drag.is_none();
             let rounding = if mode == ViewMode::Icons { 8.0 } else { 3.0 };
             let inner = if mode == ViewMode::Icons { rect.shrink(2.0) } else { rect.shrink2(vec2(2.0, 0.5)) };
-            if selected {
+            // Hover and selection fade in and out (briefly: clicks still feel immediate).
+            let hover_t = ui.ctx().animate_bool_with_time(base.with(("hover", id)), (hovered || drop_target) && !selected, 0.10);
+            let select_t = ui.ctx().animate_bool_with_time(base.with(("select", id)), selected, 0.08);
+            if hover_t > 0.0 {
+                ui.painter().rect_filled(inner, rounding, theme::hover_fill(&visuals).gamma_multiply(hover_t));
+            }
+            if select_t > 0.0 {
                 let fill = if pane.bg_menu_open { theme::select_fill_inactive(&visuals) } else { theme::select_fill(&visuals) };
-                ui.painter().rect_filled(inner, rounding, fill);
-            } else if hovered || drop_target {
-                ui.painter().rect_filled(inner, rounding, theme::hover_fill(&visuals));
+                ui.painter().rect_filled(inner, rounding, fill.gamma_multiply(select_t));
             }
             if drop_target {
                 ui.painter().rect_stroke(inner, rounding, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
@@ -581,7 +589,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             if mode == ViewMode::Icons {
                 let top = if m.minimal { 5.0 } else { 8.0 };
                 // Minimal tiles take the folder's shape (wide for screenshots, tall for portraits).
-                let bsz = if m.minimal { tile_box(isz, pane.tile_aspect) } else { vec2(isz, isz) };
+                let bsz = if m.minimal { tile_box(isz, tile_shown) } else { vec2(isz, isz) };
                 let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + top + bsz.y / 2.0), bsz);
                 let (drawn, thumb_size) = paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
                 if let Some(t) = thumb_size {
@@ -685,12 +693,12 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 evs.push(Ev::DragStart(id.clone()));
             }
             if as_bg {
-                if resp.context_menu(|ui| {
+                if crate::ui::widgets::context_menu(&resp, |ui| {
                     menus::background_menu(ui, env.cmds, &pane.view, env.clip_has_files, &pane.dir, env.templates, env.in_trash);
                 }).is_some() {
                     bg_menu_shown = true;
                 }
-            } else { resp.context_menu(|ui| {
+            } else { crate::ui::widgets::context_menu(&resp, |ui| {
                 let targets = if selected { selected_paths(&pane.listing, &pane.selected) } else { vec![e.path.clone()] };
                 let single_dir = targets.len() == 1 && e.is_dir;
                 let open_with = if targets.len() == 1 && !e.is_dir && !env.in_trash { platform::open_with_apps(&e.ext) } else { Vec::new() };
@@ -801,11 +809,15 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
 /// went and the thumbnail's size (if it was one). Icons stay square inside a non-square box.
 fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool, allow_thumb: bool) -> (Rect, Option<egui::Vec2>) {
     let thumb = if allow_thumb { env.thumbs.as_mut().and_then(|t| t.get(e)) } else { None };
-    if let Some((tid, tsize)) = thumb {
+    if let Some((tid, tsize, alpha)) = thumb {
         let scale = (rect.width() / tsize.x).min(rect.height() / tsize.y);
         let img = Rect::from_center_size(rect.center(), tsize * scale);
-        ui.painter().rect_filled(img.expand(1.0), 3.0, Color32::from_black_alpha(40));
-        ui.painter().image(tid, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if dimmed { Color32::from_white_alpha(120) } else { Color32::WHITE });
+        if alpha < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        ui.painter().rect_filled(img.expand(1.0), 3.0, Color32::from_black_alpha((40.0 * alpha) as u8));
+        let tint = if dimmed { Color32::from_white_alpha(120) } else { Color32::WHITE };
+        ui.painter().image(tid, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint.gamma_multiply(alpha));
         (img, Some(tsize))
     } else {
         let side = rect.width().min(rect.height());

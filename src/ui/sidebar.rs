@@ -124,7 +124,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
             if hresp.drag_started_by(eframe::egui::PointerButton::Primary) {
                 start_drag = Some(SideDrag::Section(si));
             }
-            hresp.context_menu(|ui| {
+            crate::ui::widgets::context_menu(&hresp, |ui| {
                 if normal {
                     if ui.button("Rename group…").clicked() {
                         env.cmds.push(Cmd::SideRenameSection(si));
@@ -181,7 +181,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             if resp.drag_started_by(eframe::egui::PointerButton::Primary) {
                                 start_drag = Some(SideDrag::Item { sec: si, idx: ii });
                             }
-                            resp.context_menu(|ui| {
+                            crate::ui::widgets::context_menu(&resp, |ui| {
                                 if ui.button("Remove separator").clicked() {
                                     env.cmds.push(Cmd::SideRemoveItem(si, ii));
                                     ui.close();
@@ -203,7 +203,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             if resp.drag_started_by(eframe::egui::PointerButton::Primary) {
                                 start_drag = Some(SideDrag::Item { sec: si, idx: ii });
                             }
-                            resp.context_menu(|ui| {
+                            crate::ui::widgets::context_menu(&resp, |ui| {
                                 if ui.button("Open trash").clicked() {
                                     env.cmds.push(Cmd::OpenTrash);
                                     ui.close();
@@ -271,7 +271,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         if resp.drag_started_by(eframe::egui::PointerButton::Primary) {
                             start_drag = Some(SideDrag::Item { sec: si, idx: ii });
                         }
-                        resp.context_menu(|ui| {
+                        crate::ui::widgets::context_menu(&resp, |ui| {
                             if is_folder && ui.button("Open in new tab").clicked() {
                                 env.cmds.push(Cmd::OpenInNewTab(path.clone()));
                                 ui.close();
@@ -340,7 +340,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         if resp.drag_started_by(eframe::egui::PointerButton::Primary) {
                             start_drag = Some(SideDrag::Drive(di));
                         }
-                        resp.context_menu(|ui| {
+                        crate::ui::widgets::context_menu(&resp, |ui| {
                             if ui.button("Open in new tab").clicked() {
                                 env.cmds.push(Cmd::OpenInNewTab(dr.path.clone()));
                                 ui.close();

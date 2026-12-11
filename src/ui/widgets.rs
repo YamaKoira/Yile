@@ -35,3 +35,23 @@ fn paint_icon_button(ui: &mut Ui, rect: eframe::egui::Rect, resp: Response, g: G
         resp.on_hover_text(tip)
     }
 }
+
+/// A right-click menu that reopens where you right-click again. egui closes a menu on any click if the menu was
+/// showing the frame before, so a second right-click on the same widget (a row, the empty area) opened it and closed
+/// it again at once. Instead: close it on that click, and open it again on the next frame (the pointer is still at
+/// the click), when it no longer counts as "was showing".
+pub fn context_menu(resp: &Response, add: impl FnOnce(&mut Ui)) -> Option<egui::InnerResponse<()>> {
+    let ctx = resp.ctx.clone();
+    let id = egui::Popup::default_response_id(resp);
+    let reopen = id.with("yile_reopen");
+    if resp.secondary_clicked() && egui::Popup::is_id_open(&ctx, id) {
+        egui::Popup::close_id(&ctx, id);
+        ctx.data_mut(|d| d.insert_temp(reopen, true));
+        ctx.request_repaint();
+        return None;
+    }
+    if ctx.data_mut(|d| d.remove_temp::<bool>(reopen)).unwrap_or(false) {
+        return egui::Popup::context_menu(resp).open_memory(Some(egui::SetOpenCommand::Bool(true))).show(add);
+    }
+    resp.context_menu(add)
+}

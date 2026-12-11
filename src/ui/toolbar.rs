@@ -65,7 +65,9 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
 
         // What fits on the right decides how wide the path bar can be.
         let filter_open = filter_is_open(ui, pane, *st.filter_focus);
-        let filter_w = if filter_open { FILTER_W } else { BTN };
+        // The field slides open (and snaps back to the magnifier when closed).
+        let slide = ui.ctx().animate_bool_with_time(filter_open_id(pane).with("slide"), filter_open, 0.14);
+        let filter_w = if filter_open { BTN + (FILTER_W - BTN) * slide } else { BTN };
         let label = pane.view.mode.label();
         let label_w = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(14.0), Color32::WHITE).size().x;
         let views_full = 8.0 + 18.0 + 6.0 + label_w + 6.0 + 12.0 + 8.0;
@@ -85,7 +87,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         pathbar(ui, path_w, pane, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag);
         ui.add_space(6.0);
 
-        filter_box(ui, pane, st.filter_focus, cmds, filter_open);
+        filter_box(ui, pane, st.filter_focus, cmds, filter_open, filter_w);
         ui.add_space(4.0);
         if let Some(w) = views_w {
             views_button(ui, pane, cmds, w, w >= views_full);
@@ -118,7 +120,7 @@ fn filter_is_open(ui: &Ui, pane: &Pane, focus_asked: bool) -> bool {
     focus_asked || !pane.filter.is_empty() || ui.data(|d| d.get_temp::<bool>(filter_open_id(pane))).unwrap_or(false)
 }
 
-fn filter_box(ui: &mut Ui, pane: &mut Pane, filter_focus: &mut bool, cmds: &mut Vec<Cmd>, open: bool) {
+fn filter_box(ui: &mut Ui, pane: &mut Pane, filter_focus: &mut bool, cmds: &mut Vec<Cmd>, open: bool, width: f32) {
     let open_id = filter_open_id(pane);
     if !open {
         let tip = if pane.recursive { "Filter (Ctrl+F)\nIncludes subfolders" } else { "Filter (Ctrl+F)" };
@@ -129,7 +131,7 @@ fn filter_box(ui: &mut Ui, pane: &mut Pane, filter_focus: &mut bool, cmds: &mut 
         return;
     }
     let v = ui.visuals().clone();
-    let (rect, _) = ui.allocate_exact_size(vec2(FILTER_W, 30.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
     let filter_id = egui::Id::new("yile_filter");
     let focused = ui.memory(|m| m.has_focus(filter_id));
     ui.painter().rect_filled(rect, 6.0, v.extreme_bg_color);
@@ -139,7 +141,9 @@ fn filter_box(ui: &mut Ui, pane: &mut Pane, filter_focus: &mut bool, cmds: &mut 
 
     // The subfolder toggle lives inside the field, at its right edge.
     let toggle_rect = Rect::from_min_size(pos2(rect.right() - BTN - 1.0, rect.top() + 1.0), vec2(BTN, 28.0));
-    let edit_rect = Rect::from_min_max(pos2(rect.left() + 26.0, rect.center().y - 10.0), pos2(toggle_rect.left() - 2.0, rect.center().y + 10.0));
+    // Mid-slide the field is narrow: never let the text area's width go below zero.
+    let edit_right = (toggle_rect.left() - 2.0).max(rect.left() + 27.0);
+    let edit_rect = Rect::from_min_max(pos2(rect.left() + 26.0, rect.center().y - 10.0), pos2(edit_right, rect.center().y + 10.0));
     let edit = egui::TextEdit::singleline(&mut pane.filter).id(filter_id).frame(egui::Frame::NONE).hint_text("Filter  (Ctrl+F)").margin(Margin::symmetric(2, 2)).desired_width(edit_rect.width());
     let resp = ui.put(edit_rect, edit);
     if *filter_focus {

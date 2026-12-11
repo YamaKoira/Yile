@@ -67,7 +67,7 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         drag_out(ui, &resp, strip, &tab.title(), i, n, tab_w, bar.left() + 6.0, cmds);
         let full = dir.to_string_lossy().into_owned();
         resp.clone().on_hover_text(full);
-        resp.context_menu(|ui| {
+        crate::ui::widgets::context_menu(&resp, |ui| {
             if ui.button("Duplicate tab").clicked() {
                 cmds.push(Cmd::DuplicateTab(i));
                 ui.close();
