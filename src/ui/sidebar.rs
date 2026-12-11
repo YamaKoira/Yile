@@ -54,6 +54,18 @@ const DRIVE_H: f32 = 54.0;
 const SEP_H: f32 = 12.0;
 
 /// Highlight for the row under the pointer / the current folder / a file-drop target.
+/// Allocates a sidebar row shown at `factor` of its height (1 normally, less while its
+/// group slides open or shut), clipped to that part. Returns the full-height rect to draw
+/// in, so the row slides out from under the one above instead of squashing.
+fn alloc_row(ui: &mut Ui, base_clip: Rect, w: f32, h: f32, factor: f32, sense: Sense) -> (Rect, Response) {
+    let shown_h = (h * factor).round();
+    let top_left = ui.cursor().min;
+    ui.set_clip_rect(base_clip.intersect(Rect::from_min_size(top_left, vec2(w, shown_h))));
+    let (shown, resp) = ui.allocate_exact_size(vec2(w, shown_h), sense);
+    let full = Rect::from_min_size(shown.min - vec2(0.0, h - shown_h), vec2(w, h));
+    (full, resp)
+}
+
 fn row_bg(ui: &Ui, r: Rect, selected: bool, hovered: bool, drop: bool) {
     let v = ui.visuals();
     let inner = r.shrink2(vec2(6.0, 1.0));
@@ -93,10 +105,12 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(4.0);
         let w = ui.available_width();
+        // Rows of a collapsing / expanding group are clipped to the part still showing.
+        let base_clip = ui.clip_rect();
         for si in 0..env.cfg.sections.len() {
             let sec = &env.cfg.sections[si];
             // ---- header ----
-            let (hr, hresp) = ui.allocate_exact_size(vec2(w, HEADER_H), Sense::click_and_drag());
+            let (hr, hresp) = alloc_row(ui, base_clip, w, HEADER_H, 1.0, Sense::click_and_drag());
             if hresp.hovered() && !dragging_side {
                 ui.painter().rect_filled(hr.shrink2(vec2(6.0, 2.0)), 6.0, theme::hover_fill(&v));
             }
@@ -156,27 +170,32 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                 }
             });
             rows.push(RowInfo { rect: hr, sec: si, idx: 0, kind: Rk::Header, span: 1 });
-            if sec.collapsed {
+            // Opening and closing slide (150 ms): every row below shows at this share of its height.
+            let sec_open = ui.ctx().animate_bool_with_time(eframe::egui::Id::new(("yile_side_section", sec.id)), !sec.collapsed, 0.15);
+            if sec_open <= 0.0 {
                 continue;
             }
 
             match sec.kind {
                 SectionKind::Normal => {
-                    let mut skip_deeper: Option<u8> = None;
+                    // The groups this item is inside: (indent, how open each one is).
+                    let mut parents: Vec<(u8, f32)> = Vec::new();
                     for (ii, item) in sec.items.iter().enumerate() {
-                        if let Some(lvl) = skip_deeper {
-                            if item.indent > lvl {
-                                continue;
-                            }
-                            skip_deeper = None;
+                        while parents.last().is_some_and(|(lvl, _)| *lvl >= item.indent) {
+                            parents.pop();
+                        }
+                        let factor = sec_open * parents.iter().map(|(_, open)| *open).product::<f32>();
+                        if item.group {
+                            let open = ui.ctx().animate_bool_with_time(eframe::egui::Id::new(("yile_side_group", sec.id, ii, &item.name)), !item.collapsed, 0.15);
+                            parents.push((item.indent, open));
+                        }
+                        if factor <= 0.0 {
+                            continue;
                         }
                         let off = item.indent as f32 * 14.0;
                         let span = if item.group && item.collapsed { env.cfg.block_len(si, ii) } else { 1 };
-                        if item.group && item.collapsed {
-                            skip_deeper = Some(item.indent);
-                        }
                         if item.separator {
-                            let (r, resp) = ui.allocate_exact_size(vec2(w, SEP_H), Sense::click_and_drag());
+                            let (r, resp) = alloc_row(ui, base_clip, w, SEP_H, factor, Sense::click_and_drag());
                             ui.painter().line_segment([pos2(r.left() + 14.0 + off, r.center().y), pos2(r.right() - 14.0, r.center().y)], Stroke::new(1.0_f32, theme::border(&v)));
                             if resp.drag_started_by(eframe::egui::PointerButton::Primary) {
                                 start_drag = Some(SideDrag::Item { sec: si, idx: ii });
@@ -191,7 +210,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             continue;
                         }
                         if item.trash {
-                            let (r, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click_and_drag());
+                            let (r, resp) = alloc_row(ui, base_clip, w, ROW_H, factor, Sense::click_and_drag());
                             let drop = file_drop(ui, r, env.drag, DropTarget::Trash);
                             let here = crate::trash::is_trash_dir(env.current);
                             row_bg(ui, r, here, resp.hovered() && env.drag.is_none() && !dragging_side, drop);
@@ -232,7 +251,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             continue;
                         }
                         let path = PathBuf::from(&item.path);
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click_and_drag());
+                        let (r, resp) = alloc_row(ui, base_clip, w, ROW_H, factor, Sense::click_and_drag());
                         let is_folder = !item.file && !item.group;
                         let drop = is_folder && file_drop(ui, r, env.drag, DropTarget::Folder(path.clone()));
                         row_bg(ui, r, is_folder && env.current == path, resp.hovered() && env.drag.is_none() && !dragging_side, drop);
@@ -314,13 +333,13 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span });
                     }
                     if sec.items.is_empty() {
-                        let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                        let (r, _) = alloc_row(ui, base_clip, w, 24.0, sec_open, Sense::hover());
                         ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, "Drag folders or files here", FontId::proportional(12.5), dim);
                     }
                 }
                 SectionKind::Drives => {
                     for (di, dr) in ordered.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, DRIVE_H), Sense::click_and_drag());
+                        let (r, resp) = alloc_row(ui, base_clip, w, DRIVE_H, sec_open, Sense::click_and_drag());
                         let drop = file_drop(ui, r, env.drag, DropTarget::Folder(dr.path.clone()));
                         let here = drive_key(env.current) == drive_key(&dr.path);
                         row_bg(ui, r, here, resp.hovered() && env.drag.is_none() && !dragging_side, drop);
@@ -355,6 +374,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                 }
             }
         }
+        ui.set_clip_rect(base_clip);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
