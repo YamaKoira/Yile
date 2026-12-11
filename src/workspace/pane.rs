@@ -27,6 +27,26 @@ pub struct Search {
     pub stopped: bool,
 }
 
+/// Tile shapes the Minimal Icons view can take (width / height).
+pub const TILE_SHAPES: [f32; 6] = [1.0, 4.0 / 3.0, 1.6, 16.0 / 9.0, 0.75, 2.0 / 3.0];
+
+/// The tile shape for a folder from the shapes of its first thumbnails: the common shape most of them are closest
+/// to, if at least 60% agree; square otherwise (a mixed folder looks as it always did).
+pub fn pick_tile_shape(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 1.0;
+    }
+    let mut counts = [0usize; TILE_SHAPES.len()];
+    for &a in samples {
+        let nearest = (0..TILE_SHAPES.len())
+            .min_by(|&i, &j| (a.ln() - TILE_SHAPES[i].ln()).abs().total_cmp(&(a.ln() - TILE_SHAPES[j].ln()).abs()))
+            .unwrap_or(0);
+        counts[nearest] += 1;
+    }
+    let (best, n) = counts.iter().enumerate().max_by_key(|(_, n)| **n).map(|(i, n)| (i, *n)).unwrap_or((0, 0));
+    if n * 10 >= samples.len() * 6 { TILE_SHAPES[best] } else { 1.0 }
+}
+
 pub struct Rename {
     /// The entry being renamed (see `FileEntry::id`).
     pub id: String,
@@ -66,6 +86,15 @@ pub struct Pane {
     pub search: Option<Search>,
     search_due: Option<Instant>,
     prune_at: Option<Instant>,
+    /// Minimal Icons view: the folder's tile shape (width / height); 0 = not decided yet (square meanwhile).
+    pub tile_aspect: f32,
+    tile_samples: Vec<f32>,
+    tile_seen: HashSet<PathBuf>,
+    tile_first: Option<Instant>,
+    /// (listing generation, how many items can have a thumbnail).
+    tile_total: (u64, usize),
+    /// Just decided: the app remembers it for this folder.
+    pub tile_decided: Option<f32>,
     pub listing: Listing,
     pub collapsed: HashSet<String>,
     pub selected: HashSet<String>,
@@ -144,6 +173,12 @@ impl Pane {
             search: None,
             search_due: None,
             prune_at: None,
+            tile_aspect: 0.0,
+            tile_samples: Vec::new(),
+            tile_seen: HashSet::new(),
+            tile_first: None,
+            tile_total: (u64::MAX, 0),
+            tile_decided: None,
             listing: Listing::default(),
             collapsed: HashSet::new(),
             selected: HashSet::new(),
@@ -201,6 +236,7 @@ impl Pane {
         self.dir = dir;
         self.filter.clear();
         self.end_search_state();
+        self.reset_tile_shape();
         self.clear_selection();
         self.last_click = None;
         self.rename = None;
@@ -277,6 +313,50 @@ impl Pane {
         }
         if self.refresh_at.is_none() {
             self.refresh_at = Some(now + Duration::from_millis(250));
+        }
+    }
+
+    // ---- tile shape (Minimal Icons view) ----------------------------------------------------------------------
+
+    pub fn reset_tile_shape(&mut self) {
+        self.tile_aspect = 0.0;
+        self.tile_samples.clear();
+        self.tile_seen.clear();
+        self.tile_first = None;
+        self.tile_total = (u64::MAX, 0);
+    }
+
+    /// Wants thumbnail shapes: the folder's tile shape isn't decided yet.
+    pub fn wants_tile_samples(&self) -> bool {
+        self.tile_aspect == 0.0
+    }
+
+    /// A thumbnail was drawn: its shape counts towards the folder's tile shape.
+    pub fn note_thumb_shape(&mut self, path: &Path, w: f32, h: f32) {
+        if self.tile_aspect != 0.0 || w <= 0.0 || h <= 0.0 || !self.tile_seen.insert(path.to_path_buf()) {
+            return;
+        }
+        self.tile_first.get_or_insert_with(Instant::now);
+        self.tile_samples.push(w / h);
+    }
+
+    /// Decides once enough thumbnails were seen: a dozen, or all the folder has; or after a few seconds with at
+    /// least four (some files never make a thumbnail).
+    pub fn decide_tile_shape(&mut self) {
+        if self.tile_aspect != 0.0 || self.tile_samples.is_empty() {
+            return;
+        }
+        if self.tile_total.0 != self.listing.gen {
+            let n = self.listing.raw.iter().filter(|e| !e.is_dir && crate::thumbs::Thumbs::wants_thumb(&e.ext)).count();
+            self.tile_total = (self.listing.gen, n);
+        }
+        let need = self.tile_total.1.clamp(1, 12);
+        let waited = self.tile_first.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) && self.tile_samples.len() >= 4;
+        if self.tile_samples.len() >= need || waited {
+            let a = pick_tile_shape(&self.tile_samples);
+            self.tile_aspect = a;
+            self.tile_decided = Some(a);
+            self.layout = LayoutCache::default();
         }
     }
 
@@ -729,6 +809,22 @@ mod tests {
         assert_eq!(p.dir, root.join("child"));
         assert!(p.go(root.join("nope"), &sc, true).is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tile_shape_follows_the_majority() {
+        let wide = vec![16.0 / 9.0; 10];
+        assert_eq!(pick_tile_shape(&wide), 16.0 / 9.0);
+        // 1920x1200 and 1920x1080 screenshots mixed: close enough shapes still pick one of them.
+        let mut mix = vec![1.6; 3];
+        mix.extend([16.0 / 9.0; 9]);
+        assert_eq!(pick_tile_shape(&mix), 16.0 / 9.0);
+        let phone = vec![0.75; 8];
+        assert_eq!(pick_tile_shape(&phone), 0.75);
+        // No clear majority: square, as before.
+        let mixed = [16.0 / 9.0, 16.0 / 9.0, 0.75, 0.75, 1.0, 2.0 / 3.0];
+        assert_eq!(pick_tile_shape(&mixed), 1.0);
+        assert_eq!(pick_tile_shape(&[]), 1.0);
     }
 
     #[test]

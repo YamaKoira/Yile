@@ -56,6 +56,7 @@ pub struct LayoutKey {
     step: u32,
     label: u32,
     minimal: bool,
+    tile: u32,
 }
 
 #[derive(Default)]
@@ -99,7 +100,14 @@ impl Metrics {
 
 const COL_GAP: f32 = 6.0;
 
-fn build_layout(listing: &Listing, view: &ViewSettings, width: f32, height: f32, m: Metrics) -> LayoutCache {
+/// The picture box of a Minimal Icons tile: the icon size on the long side, the folder's tile shape (width /
+/// height; 0 = not decided, square).
+pub fn tile_box(icon_size: f32, tile: f32) -> egui::Vec2 {
+    let a = if tile > 0.0 { tile } else { 1.0 };
+    if a >= 1.0 { vec2(icon_size, (icon_size / a).round()) } else { vec2((icon_size * a).round(), icon_size) }
+}
+
+fn build_layout(listing: &Listing, view: &ViewSettings, width: f32, height: f32, m: Metrics, tile: f32) -> LayoutCache {
     let mut c = LayoutCache::default();
     match view.mode {
         ViewMode::Details => {
@@ -108,7 +116,8 @@ fn build_layout(listing: &Listing, view: &ViewSettings, width: f32, height: f32,
             c.cell_w = width;
         }
         ViewMode::Icons => {
-            let (min_w, h) = if m.minimal { (m.icon_size + 10.0, m.icon_size + 10.0) } else { (m.icon_size + 16.0 + 12.0 * m.step, m.icon_size + 34.0 + 8.0 * m.step) };
+            let b = tile_box(m.icon_size, tile);
+            let (min_w, h) = if m.minimal { (b.x + 10.0, b.y + 10.0) } else { (m.icon_size + 16.0 + 12.0 * m.step, m.icon_size + 34.0 + 8.0 * m.step) };
             c.cols = (((width - 8.0) / min_w).floor() as usize).max(1);
             // Spread the leftover width over the cells instead of leaving a gap on the right.
             c.cell_w = (width - 8.0) / c.cols as f32;
@@ -409,13 +418,15 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
 
     let horizontal = mode == ViewMode::List;
     let avail_h = (ui.available_height() - if horizontal { 14.0 } else { 0.0 }).max(60.0);
-    let key = LayoutKey { gen: pane.listing.gen, w: width as u32, h: if horizontal { avail_h as u32 } else { 0 }, mode: mode as u8, row: m.row_size.to_bits(), icon: m.icon_size.to_bits(), step: m.step.to_bits(), label: m.label_chars as u32, minimal: m.minimal };
+    let key = LayoutKey { gen: pane.listing.gen, w: width as u32, h: if horizontal { avail_h as u32 } else { 0 }, mode: mode as u8, row: m.row_size.to_bits(), icon: m.icon_size.to_bits(), step: m.step.to_bits(), label: m.label_chars as u32, minimal: m.minimal, tile: pane.tile_aspect.to_bits() };
     if pane.layout.key != key {
-        pane.layout = build_layout(&pane.listing, &pane.view, width, avail_h, m);
+        pane.layout = build_layout(&pane.listing, &pane.view, width, avail_h, m, pane.tile_aspect);
         pane.layout.key = key;
     }
 
     let mut evs: Vec<Ev> = Vec::new();
+    // Thumbnail shapes seen this frame (for the folder's tile shape), taken in after drawing.
+    let mut tile_notes: Vec<(PathBuf, egui::Vec2)> = Vec::new();
     let mods = ui.input(|i| i.modifiers);
     let base = ui.id().with(("pane", pane.id));
     let mut sa = if horizontal { egui::ScrollArea::horizontal() } else { egui::ScrollArea::vertical() };
@@ -560,8 +571,15 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
 
             if mode == ViewMode::Icons {
                 let top = if m.minimal { 5.0 } else { 8.0 };
-                let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + top + isz / 2.0), vec2(isz, isz));
-                let drawn = paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
+                // Minimal tiles take the folder's shape (wide for screenshots, tall for portraits).
+                let bsz = if m.minimal { tile_box(isz, pane.tile_aspect) } else { vec2(isz, isz) };
+                let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + top + bsz.y / 2.0), bsz);
+                let (drawn, thumb_size) = paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
+                if let Some(t) = thumb_size {
+                    if m.minimal && pane.wants_tile_samples() {
+                        tile_notes.push((e.path.clone(), t));
+                    }
+                }
                 if m.minimal && !renaming {
                     // Name on a dark strip over the lower edge of the picture.
                     let strip = Rect::from_min_max(pos2(drawn.left(), drawn.bottom() - 19.0), drawn.right_bottom());
@@ -581,7 +599,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             } else {
                 let icon_rect = Rect::from_center_size(pos2(rect.left() + 12.0 + row_icon / 2.0, rect.center().y), vec2(row_icon, row_icon));
                 if thumb_rows {
-                    paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
+                    let _ = paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
                 } else {
                     paint_entry_icon(ui, env, e, icon_rect, kind, dimmed);
                 }
@@ -688,6 +706,16 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         }
     });
     pane.scroll_x = out_area.state.offset.x;
+    for (path, size) in tile_notes {
+        pane.note_thumb_shape(&path, size.x, size.y);
+    }
+    if m.minimal && mode == ViewMode::Icons {
+        pane.decide_tile_shape();
+        if pane.wants_tile_samples() {
+            // Keep looking until it decides (thumbnails arrive between frames).
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
     pane.page_rows = if horizontal { pane.layout.cols.max(1) } else { ((out_area.inner_rect.height() / pane.layout.item_h.max(1.0)) as usize).max(1) * pane.layout.cols.max(1) };
 
     for ev in evs {
@@ -731,18 +759,21 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     out
 }
 
-/// Draws the file-type icon, or its thumbnail (fitted, with a faint backdrop) when one is ready.
-fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool, allow_thumb: bool) -> Rect {
+/// Draws the file-type icon, or its thumbnail (fitted, with a faint backdrop) when one is ready. Returns where it
+/// went and the thumbnail's size (if it was one). Icons stay square inside a non-square box.
+fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool, allow_thumb: bool) -> (Rect, Option<egui::Vec2>) {
     let thumb = if allow_thumb { env.thumbs.as_mut().and_then(|t| t.get(e)) } else { None };
     if let Some((tid, tsize)) = thumb {
         let scale = (rect.width() / tsize.x).min(rect.height() / tsize.y);
         let img = Rect::from_center_size(rect.center(), tsize * scale);
         ui.painter().rect_filled(img.expand(1.0), 3.0, Color32::from_black_alpha(40));
         ui.painter().image(tid, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if dimmed { Color32::from_white_alpha(120) } else { Color32::WHITE });
-        img
+        (img, Some(tsize))
     } else {
-        paint_entry_icon(ui, env, e, rect, kind, dimmed);
-        rect
+        let side = rect.width().min(rect.height());
+        let square = Rect::from_center_size(rect.center(), vec2(side, side));
+        paint_entry_icon(ui, env, e, square, kind, dimmed);
+        (square, None)
     }
 }
 

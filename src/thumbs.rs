@@ -15,7 +15,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-pub const THUMB_PX: u32 = 192;
+pub const THUMB_PX: u32 = 256;
 const MAX_TEXTURES: usize = 700;
 const WORKERS: usize = 3;
 

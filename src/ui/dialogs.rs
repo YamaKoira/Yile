@@ -207,7 +207,7 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             });
             ui.horizontal(|ui| {
                 ui.label("Icon size (Icons view)");
-                ui.add(egui::Slider::new(&mut s.icon_size, 32.0..=160.0).suffix(" px"));
+                ui.add(egui::Slider::new(&mut s.icon_size, 32.0..=256.0).suffix(" px"));
             });
             ui.horizontal(|ui| {
                 ui.label("Row size (Details and List)");

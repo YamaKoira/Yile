@@ -95,6 +95,8 @@ pub struct YileApp {
     ext_installed: bool,
     undo: Vec<(String, Undo)>,
     view_mem: HashMap<String, ViewSettings>,
+    /// Minimal Icons view: each folder's tile shape (width / height), decided from its thumbnails.
+    tile_mem: HashMap<String, f32>,
     view_mem_dirty: bool,
     view_track: HashMap<u64, (PathBuf, ViewSettings)>,
     auto_prev: HashMap<u64, ViewMode>,
@@ -209,6 +211,7 @@ impl YileApp {
             ext_installed: false,
             undo: Vec::new(),
             view_mem: crate::config::read_json("folder_views.json").unwrap_or_default(),
+            tile_mem: crate::config::read_json("tile_shapes.json").unwrap_or_default(),
             view_mem_dirty: false,
             view_track: HashMap::new(),
             auto_prev: HashMap::new(),
@@ -1311,7 +1314,7 @@ impl YileApp {
             }
             Cmd::Undo => self.undo(),
             Cmd::ZoomIcons(f) => {
-                self.settings.icon_size = (self.settings.icon_size * f).clamp(32.0, 160.0);
+                self.settings.icon_size = (self.settings.icon_size * f).clamp(32.0, 256.0);
                 self.settings_dirty = true;
             }
             Cmd::ZoomRows(f) => {
@@ -1536,6 +1539,18 @@ impl YileApp {
                 let key = view_key(&pane.dir);
                 let id = pane.id;
                 let hidden = pane.view.show_hidden;
+                // Tile shapes are kept apart from the view: deciding one mustn't make Yile remember the whole view.
+                if let Some(a) = pane.tile_decided.take() {
+                    self.tile_mem.insert(key.clone(), a);
+                    crate::config::write_json("tile_shapes.json", &self.tile_mem);
+                }
+                let known_dir = self.view_track.get(&id).is_some_and(|(d, _)| *d == pane.dir);
+                if !known_dir {
+                    pane.reset_tile_shape();
+                    if let Some(&a) = self.tile_mem.get(&key) {
+                        pane.tile_aspect = a;
+                    }
+                }
                 match self.view_track.get(&id).cloned() {
                     None => {
                         if remember {
@@ -1770,6 +1785,14 @@ impl eframe::App for YileApp {
             if out.forget_views {
                 self.view_mem.clear();
                 self.view_mem_dirty = true;
+                self.tile_mem.clear();
+                crate::config::write_json("tile_shapes.json", &self.tile_mem);
+                for tab in self.ws.tabs.iter_mut() {
+                    for pane in tab.panes.iter_mut() {
+                        pane.reset_tile_shape();
+                        pane.layout = Default::default();
+                    }
+                }
             }
             self.show_settings = open;
         }
