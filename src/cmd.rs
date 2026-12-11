@@ -86,6 +86,8 @@ pub enum Cmd {
     OpenWithApp(PathBuf, crate::platform::OpenWithApp),
     /// Sound files to Yuva's Music mode: play now (false) or add to the queue (true).
     Yuva(Vec<PathBuf>, bool),
+    /// Text and script files to the text editor (Settings > Text editor).
+    Edit(Vec<PathBuf>),
     SevenZip(crate::archive::ArchiveAction, Vec<PathBuf>),
     NewFromTemplate(PathBuf),
     OpenTemplatesFolder,

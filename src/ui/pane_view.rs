@@ -715,6 +715,12 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                     } else {
                         !e.is_dir && crate::yuva::is_audio(&e.path)
                     };
+                let all_text = !env.in_trash
+                    && if selected {
+                        pane.listing.raw.iter().filter(|x| pane.selected.contains(&x.id)).all(|x| !x.is_dir && crate::edit::is_text(&x.path))
+                    } else {
+                        !e.is_dir && crate::edit::is_text(&e.path)
+                    };
                 let all_audio = all_audio
                     || (!env.in_trash && all_dirs && {
                         let ctx = ui.ctx().clone();
@@ -742,6 +748,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         location,
                         all_dirs,
                         all_audio,
+                        all_text,
                     },
                 );
             }); }

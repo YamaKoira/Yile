@@ -128,6 +128,8 @@ pub struct Settings {
     pub sevenzip_path: String,
     /// yuva.exe for "Play in Yuva" / "Add to queue" (blank: C:\Program Files\Yuva, then PATH).
     pub yuva_path: String,
+    /// Program for "Edit" on text and script files (blank: Notepad; Linux: $VISUAL or the default app).
+    pub text_editor: String,
     pub default_view: ViewSettings,
 }
 
@@ -160,6 +162,7 @@ impl Default for Settings {
             native_drag_out: true,
             sevenzip_path: String::new(),
             yuva_path: String::new(),
+            text_editor: String::new(),
             default_view: ViewSettings::default(),
         }
     }

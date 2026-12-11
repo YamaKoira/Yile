@@ -309,6 +309,13 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 None => ui.label(RichText::new("Yuva not found; \"Play in Yuva\" will say so.").weak().small()),
             };
             ui.add_space(8.0);
+            ui.heading("Text editor");
+            ui.horizontal(|ui| {
+                ui.label("Program (blank = Notepad)");
+                ui.add(egui::TextEdit::singleline(&mut s.text_editor).desired_width(250.0).hint_text("notepad.exe"));
+            });
+            ui.label(RichText::new(format!("Used by \"Edit\" on text and script files (.bat, .txt, .ini…). Now: {}", crate::edit::editor(&s.text_editor).display())).weak().small());
+            ui.add_space(8.0);
             ui.heading("Sidebar");
             if ui.button("Restore the default sidebar").clicked() {
                 out.restore_sidebar = true;

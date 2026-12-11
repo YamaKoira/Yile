@@ -1290,6 +1290,10 @@ impl YileApp {
                 let r = platform::open_with_app(&p, &app);
                 self.check(r);
             }
+            Cmd::Edit(paths) => {
+                let r = crate::edit::open(&self.settings.text_editor, &paths);
+                self.check(r);
+            }
             Cmd::Yuva(paths, queue) => {
                 let r = crate::yuva::send(&self.settings.yuva_path, &paths, queue);
                 self.check(r);

@@ -10,6 +10,7 @@ mod foldericons;
 mod loose;
 mod wallpaper;
 mod yuva;
+mod edit;
 mod model;
 mod nav;
 mod places;

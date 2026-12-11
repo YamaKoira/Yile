@@ -23,6 +23,8 @@ pub struct ItemMenu {
     pub all_dirs: bool,
     /// Every target is a sound file: offer "Play in Yuva" / "Add to queue".
     pub all_audio: bool,
+    /// Every target is a text or script file: offer "Edit".
+    pub all_text: bool,
 }
 
 fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
@@ -121,6 +123,9 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         if cfg!(windows) && !m.in_trash && crate::wallpaper::is_picture(&first) {
             wallpaper_menu(ui, cmds, &first);
         }
+    }
+    if m.all_text && item(ui, "Edit", "") {
+        cmds.push(Cmd::Edit(m.targets.clone()));
     }
     if m.all_audio {
         if item(ui, "Play in Yuva", "") {
