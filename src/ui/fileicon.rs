@@ -77,15 +77,16 @@ pub fn paint_ex(p: &Painter, rect: Rect, kind: Kind, ext: &str, dim: bool, loose
         let base = color(kind);
         let r = rect.shrink2(vec2(w * 0.04, h * 0.1));
         let round = CornerRadius::same((w * 0.09).round().clamp(0.0, 255.0) as u8);
-        let tab = Rect::from_min_size(r.min, vec2(r.width() * 0.42, r.height() * 0.3));
-        // Only the tab's top corners are round: its bottom runs straight into the back, so the left edge is one clean
-        // line (rounded bottom corners left little notches where the two meet).
+        // The tab ends exactly where the back starts (they don't overlap), and the back's top-left corner is square,
+        // so the left edge is one straight line and a dimmed (see-through) folder shows no lighter band.
+        let back_top = r.top() + r.height() * 0.14;
+        let tab = Rect::from_min_max(r.min, pos2(r.left() + r.width() * 0.42, back_top));
         // The darker back, fully opaque: tab and back overlap, and a see-through shade showed a lighter band there.
         let back_color = Color32::from_rgb((base.r() as f32 * 0.72) as u8, (base.g() as f32 * 0.72) as u8, (base.b() as f32 * 0.72) as u8);
         let tab_round = CornerRadius { nw: round.nw, ne: round.ne, sw: 0, se: 0 };
         p.rect_filled(tab, tab_round, m(back_color));
-        let back = Rect::from_min_max(pos2(r.left(), r.top() + r.height() * 0.14), r.max);
-        p.rect_filled(back, round, m(back_color));
+        let back = Rect::from_min_max(pos2(r.left(), back_top), r.max);
+        p.rect_filled(back, CornerRadius { nw: 0, ..round }, m(back_color));
         if loose {
             // A sheet of paper between the back and the front, tilted a little and sticking out over the top.
             let (l, rr) = (r.left() + r.width() * 0.2, r.right() - r.width() * 0.16);

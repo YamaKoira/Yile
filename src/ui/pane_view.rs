@@ -599,8 +599,10 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 }
                 if m.minimal && !renaming {
                     // Name on a dark strip over the lower edge of the picture.
+                    // Square corners like the picture under it: rounded ones let tiny slivers of the picture show at
+                    // the bottom corners.
                     let strip = Rect::from_min_max(pos2(drawn.left(), drawn.bottom() - 19.0), drawn.right_bottom());
-                    ui.painter().rect_filled(strip, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, Color32::from_black_alpha(185));
+                    ui.painter().rect_filled(strip, CornerRadius::ZERO, Color32::from_black_alpha(185));
                     util::name_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), Color32::WHITE);
                 } else if renaming {
                     if let Some(r) = pane.rename.as_mut() {
