@@ -1,5 +1,4 @@
+target/
 *.tmp
 .history/
-target/
-
-
+scripts\yile.exe

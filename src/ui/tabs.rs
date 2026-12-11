@@ -29,7 +29,8 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         x += tab_w;
         let resp = ui.interact(r, ui.id().with(("tab", tab.id)), Sense::click_and_drag());
         let active = i == ws.active;
-        let fill = if active { v.extreme_bg_color } else if resp.hovered() { theme::hover_fill(&v) } else { Color32::TRANSPARENT };
+        let over_tab = pointer.is_some_and(|p| r.contains(p));
+        let fill = if active { v.extreme_bg_color } else if over_tab { theme::hover_fill(&v) } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(r, eframe::egui::Rounding { nw: 7.0, ne: 7.0, sw: 0.0, se: 0.0 }, fill);
         if active {
             ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 2.0)), 0.0, accent);
@@ -43,7 +44,9 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
             }
         }
         let close_rect = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(18.0, 18.0));
-        let show_close = active || resp.hovered();
+        // Whether the pointer is over the tab at all: once it's on the X, the X has the hover, not the tab, and asking
+        // `resp.hovered()` made the X vanish before it could be clicked on inactive tabs.
+        let show_close = active || pointer.is_some_and(|p| r.contains(p));
         util::text_elided(ui.painter(), pos2(r.left() + 12.0, r.center().y + 1.0), r.width() - if show_close { 40.0 } else { 22.0 }, &tab.title(), FontId::proportional(13.5), if active { v.text_color() } else { v.weak_text_color() });
         if show_close {
             let cr = ui.interact(close_rect, ui.id().with(("tabclose", tab.id)), Sense::click());

@@ -192,12 +192,50 @@ fn make(req: &Req, on_drive: bool) -> Option<RgbaImage> {
     Some(img)
 }
 
+/// Pictures bigger than this get no thumbnail at all (refused from the header, before anything is decoded).
+const MAX_PIXELS: u64 = 500_000_000;
+/// From this size up a picture counts as huge: only one is decoded at a time, so a folder full of them can't take
+/// several GB at once. Normal thumbnails keep flowing on the other workers.
+const HUGE_PIXELS: u64 = 60_000_000;
+static HUGE: Mutex<()> = Mutex::new(());
+
+fn open_picture(path: &Path) -> Option<image::ImageReader<std::io::BufReader<std::fs::File>>> {
+    image::ImageReader::open(path).ok()?.with_guessed_format().ok()
+}
+
+fn picture_thumbnail(path: &Path) -> Option<RgbaImage> {
+    let (w, h) = open_picture(path)?.into_dimensions().ok()?;
+    let pixels = w as u64 * h as u64;
+    if pixels > MAX_PIXELS {
+        return None;
+    }
+    let huge = pixels >= HUGE_PIXELS;
+    if huge {
+        // Windows' own thumbnailer shrinks JPEGs while reading them: much faster and lighter than decoding it all.
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "jpe") {
+            if let Some(t) = crate::platform::shell_thumbnail(path, THUMB_PX) {
+                return Some(if t.width() > THUMB_PX || t.height() > THUMB_PX {
+                    DynamicImage::ImageRgba8(t).thumbnail(THUMB_PX, THUMB_PX).to_rgba8()
+                } else {
+                    t
+                });
+            }
+        }
+    }
+    let _one_at_a_time = huge.then(|| HUGE.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut reader = open_picture(path)?;
+    // The image crate refuses anything over 512 MB by default (a 20000x20000 picture is 1.2-1.6 GB): allow what the
+    // cap above lets through, plus room for the decoder's own buffers.
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(pixels * 4 + (256 << 20));
+    reader.limits(limits);
+    Some(reader.decode().ok()?.thumbnail(THUMB_PX, THUMB_PX).to_rgba8())
+}
+
 fn generate(req: &Req) -> Option<RgbaImage> {
     match req.source {
-        Source::Image => {
-            let reader = image::ImageReader::open(&req.path).ok()?.with_guessed_format().ok()?;
-            Some(reader.decode().ok()?.thumbnail(THUMB_PX, THUMB_PX).to_rgba8())
-        }
+        Source::Image => picture_thumbnail(&req.path),
         Source::Video => ffmpeg_frame(&req.path),
         Source::Shell => crate::platform::shell_thumbnail(&req.path, 128),
     }
@@ -316,6 +354,46 @@ mod tests {
         assert_eq!(a, cache_key(Path::new("/pics/cat.jpg"), (5, 10)));
         assert_ne!(a, cache_key(Path::new("/pics/cat.jpg"), (6, 10)));
         assert_eq!(a.len(), 16);
+    }
+
+    #[test]
+    fn huge_pictures_get_thumbnails_and_absurd_ones_are_refused() {
+        let dir = std::env::temp_dir().join(format!("yile-huge-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 12000x6000 = 72 MP: over the "huge" line, and over the image crate's default limit as RGBA.
+        let big = dir.join("big.png");
+        RgbaImage::from_pixel(12000, 6000, image::Rgba([200, 30, 30, 255])).save(&big).unwrap();
+        let t = picture_thumbnail(&big).expect("huge picture gets a thumbnail");
+        assert_eq!((t.width(), t.height()), (THUMB_PX, THUMB_PX / 2));
+        // A PNG header claiming 30000x30000 (900 MP) is refused without reading any pixels.
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        png.extend_from_slice(&30000u32.to_be_bytes());
+        png.extend_from_slice(&30000u32.to_be_bytes());
+        png.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let crc = crc32(&png[12..]);
+        png.extend_from_slice(&crc.to_be_bytes());
+        // An empty image-data chunk and the end marker, so the reader gets as far as the size.
+        for name in [b"IDAT", b"IEND"] {
+            png.extend_from_slice(&0u32.to_be_bytes());
+            png.extend_from_slice(name);
+            png.extend_from_slice(&crc32(name).to_be_bytes());
+        }
+        let absurd = dir.join("absurd.png");
+        std::fs::write(&absurd, &png).unwrap();
+        assert_eq!(open_picture(&absurd).unwrap().into_dimensions().unwrap(), (30000, 30000));
+        assert!(picture_thumbnail(&absurd).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
     }
 
     #[test]

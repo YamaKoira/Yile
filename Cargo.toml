@@ -1,6 +1,6 @@
 [package]
 name = "yile"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 description = "A fast, local-only file manager for Windows"
 license = "MIT"
@@ -43,6 +43,11 @@ windows = { version = "0.58", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Image decoding and egui are painfully slow unoptimised; optimise the libraries even in development builds
+# (Yile's own code stays quick to compile).
+[profile.dev.package."*"]
+opt-level = 3
 
 [profile.release]
 opt-level = 3
