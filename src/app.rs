@@ -496,6 +496,12 @@ impl YileApp {
     // ---- keyboard ---------------------------------------------------------------------------------------------
 
     fn keys(&mut self, ctx: &Context, cmds: &mut Vec<Cmd>) {
+        // Esc closes an open menu first (and does nothing else). Yile's own Esc handling used to take the key, so the
+        // menu stayed open, the selection was cleared instead, and the next right-click only closed the menu.
+        if egui::Popup::is_any_open(ctx) && take_key(ctx, Key::Escape).is_some() {
+            egui::Popup::close_all(ctx);
+            return;
+        }
         if self.ws.pane().rename.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.ws.pane_mut().rename = None;
             return;

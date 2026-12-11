@@ -7,7 +7,7 @@ use crate::{
         dialogs::CrumbMenu,
         glyphs::Glyph,
         menus, theme,
-        widgets::icon_button,
+        widgets::{icon_button, icon_button_id},
     },
     workspace::pane::Pane,
 };
@@ -19,8 +19,27 @@ pub struct BarState<'a> {
     pub filter_focus: &'a mut bool,
     pub crumb_menu: &'a mut Option<CrumbMenu>,
     pub split: bool,
+    pub templates: &'a [(String, std::path::PathBuf)],
+    pub in_trash: bool,
 }
 
+/// Width of the filter field when open.
+const FILTER_W: f32 = 240.0;
+/// The path bar never gets narrower than this; past it, buttons move into the "…" menu.
+const MIN_PATH: f32 = 120.0;
+const BTN: f32 = 30.0;
+
+fn view_glyph(m: ViewMode) -> Glyph {
+    match m {
+        ViewMode::Details => Glyph::Details,
+        ViewMode::List => Glyph::List,
+        ViewMode::Icons => Glyph::Icons,
+    }
+}
+
+/// Back, Forward, Up, Refresh, + | path bar | filter, view | split, settings. When the window is narrow the view
+/// button drops its label first; then it and the split button move into a "…" menu, so nothing hides behind the
+/// edge.
 pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, drag: &mut Option<DragState>) {
     ui.horizontal_centered(|ui| {
         ui.add_space(6.0);
@@ -37,47 +56,140 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         if icon_button(ui, Glyph::Refresh, "Refresh (F5)", true, false).clicked() {
             cmds.push(Cmd::Refresh);
         }
+        let plus = icon_button(ui, Glyph::Plus, "New folder or file", !st.in_trash, false);
+        egui::Popup::menu(&plus).show(|ui| {
+            ui.set_min_width(200.0);
+            menus::new_items(ui, cmds, st.templates);
+        });
         ui.add_space(4.0);
-        let right_w = 476.0;
-        let path_w = (ui.available_width() - right_w).max(180.0);
+
+        // What fits on the right decides how wide the path bar can be.
+        let filter_open = filter_is_open(ui, pane, *st.filter_focus);
+        let filter_w = if filter_open { FILTER_W } else { BTN };
+        let label = pane.view.mode.label();
+        let label_w = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(14.0), Color32::WHITE).size().x;
+        let views_full = 8.0 + 18.0 + 6.0 + label_w + 6.0 + 12.0 + 8.0;
+        let views_small = 8.0 + 18.0 + 4.0 + 12.0 + 6.0;
+        let gaps = 6.0 + 4.0 + 4.0 + 4.0 + 10.0;
+        let avail = ui.available_width();
+        let need = |views: f32| filter_w + views + BTN * 2.0 + gaps;
+        let (views_w, overflow) = if avail - need(views_full) >= MIN_PATH {
+            (Some(views_full), false)
+        } else if avail - need(views_small) >= MIN_PATH {
+            (Some(views_small), false)
+        } else {
+            (None, true)
+        };
+        let right_w = if overflow { filter_w + BTN * 2.0 + gaps } else { need(views_w.unwrap_or(0.0)) };
+        let path_w = (avail - right_w).max(MIN_PATH);
         pathbar(ui, path_w, pane, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag);
         ui.add_space(6.0);
 
-        let filter_id = egui::Id::new("yile_filter");
-        let resp = ui.add(egui::TextEdit::singleline(&mut pane.filter).id(filter_id).hint_text("Filter  (Ctrl+F)").desired_width(150.0).margin(Margin::symmetric(8, 5)));
-        if *st.filter_focus {
-            resp.request_focus();
-            *st.filter_focus = false;
-        }
-        if resp.changed() {
-            pane.dirty = true;
-            // Typing restarts the wait; the search begins once the text stops changing for a moment.
-            pane.search_changed(std::time::Instant::now(), 300);
-        }
-        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            pane.filter.clear();
-            pane.dirty = true;
-            pane.search_changed(std::time::Instant::now(), 0);
-            resp.surrender_focus();
-        }
-        let tip = if pane.recursive { "Include subfolders: on\nThe filter searches every folder below this one" } else { "Include subfolders: off\nThe filter only looks in this folder" };
-        if icon_button(ui, Glyph::Subfolders, tip, true, pane.recursive).clicked() {
-            cmds.push(Cmd::ToggleRecursive);
-        }
+        filter_box(ui, pane, st.filter_focus, cmds, filter_open);
         ui.add_space(4.0);
-        for (m, g) in [(ViewMode::Details, Glyph::Details), (ViewMode::List, Glyph::List), (ViewMode::Icons, Glyph::Icons)] {
-            if icon_button(ui, g, m.label(), true, pane.view.mode == m).clicked() {
-                cmds.push(Cmd::SetView(m));
-            }
+        if let Some(w) = views_w {
+            views_button(ui, pane, cmds, w, w >= views_full);
         }
-        ui.menu_button("View", |ui| menus::view_menu(ui, cmds, &pane.view));
-        if icon_button(ui, Glyph::Split, "Split view (F3)", true, st.split).clicked() {
+
+        // Split and Settings sit in the far right corner.
+        let tail = BTN * 2.0 + 4.0 + 6.0;
+        let pad = ui.available_width() - tail;
+        if pad > 0.0 {
+            ui.add_space(pad);
+        }
+        if overflow {
+            let more = icon_button_id(ui, egui::Id::new("yile_tb_more"), Glyph::More, "View, sorting and split view", true, false);
+            egui::Popup::menu(&more).show(|ui| menus::view_menu(ui, cmds, &pane.view, Some(st.split)));
+        } else if icon_button_id(ui, egui::Id::new("yile_tb_split"), Glyph::Split, "Split view (F3)", true, st.split).clicked() {
             cmds.push(Cmd::ToggleSplit);
         }
-        if icon_button(ui, Glyph::Gear, "Settings", true, false).clicked() {
+        if icon_button_id(ui, egui::Id::new("yile_tb_gear"), Glyph::Gear, "Settings", true, false).clicked() {
             cmds.push(Cmd::OpenSettings);
         }
     });
+}
+
+fn filter_open_id(pane: &Pane) -> egui::Id {
+    egui::Id::new(("yile_filter_open", pane.id))
+}
+
+/// The filter shows as a magnifier until it's used; with text in it, it stays open.
+fn filter_is_open(ui: &Ui, pane: &Pane, focus_asked: bool) -> bool {
+    focus_asked || !pane.filter.is_empty() || ui.data(|d| d.get_temp::<bool>(filter_open_id(pane))).unwrap_or(false)
+}
+
+fn filter_box(ui: &mut Ui, pane: &mut Pane, filter_focus: &mut bool, cmds: &mut Vec<Cmd>, open: bool) {
+    let open_id = filter_open_id(pane);
+    if !open {
+        let tip = if pane.recursive { "Filter (Ctrl+F)\nIncludes subfolders" } else { "Filter (Ctrl+F)" };
+        if icon_button_id(ui, egui::Id::new("yile_tb_filter"), Glyph::Search, tip, true, false).clicked() {
+            ui.data_mut(|d| d.insert_temp(open_id, true));
+            *filter_focus = true;
+        }
+        return;
+    }
+    let v = ui.visuals().clone();
+    let (rect, _) = ui.allocate_exact_size(vec2(FILTER_W, 30.0), Sense::hover());
+    let filter_id = egui::Id::new("yile_filter");
+    let focused = ui.memory(|m| m.has_focus(filter_id));
+    ui.painter().rect_filled(rect, 6.0, v.extreme_bg_color);
+    let border = if focused { theme::accent(v.dark_mode) } else { theme::border(&v) };
+    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, border), eframe::egui::StrokeKind::Middle);
+    crate::ui::glyphs::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(18.0, 18.0)), Glyph::Search, v.weak_text_color());
+
+    // The subfolder toggle lives inside the field, at its right edge.
+    let toggle_rect = Rect::from_min_size(pos2(rect.right() - BTN - 1.0, rect.top() + 1.0), vec2(BTN, 28.0));
+    let edit_rect = Rect::from_min_max(pos2(rect.left() + 26.0, rect.center().y - 10.0), pos2(toggle_rect.left() - 2.0, rect.center().y + 10.0));
+    let edit = egui::TextEdit::singleline(&mut pane.filter).id(filter_id).frame(egui::Frame::NONE).hint_text("Filter  (Ctrl+F)").margin(Margin::symmetric(2, 2)).desired_width(edit_rect.width());
+    let resp = ui.put(edit_rect, edit);
+    if *filter_focus {
+        resp.request_focus();
+        *filter_focus = false;
+    }
+    if resp.changed() {
+        pane.dirty = true;
+        // Typing restarts the wait; the search begins once the text stops changing for a moment.
+        pane.search_changed(std::time::Instant::now(), 300);
+    }
+    let mut escaped = false;
+    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        pane.filter.clear();
+        pane.dirty = true;
+        pane.search_changed(std::time::Instant::now(), 0);
+        resp.surrender_focus();
+        escaped = true;
+    }
+    let tip = if pane.recursive { "Include subfolders: on\nThe filter searches every folder below this one" } else { "Include subfolders: off\nThe filter only looks in this folder" };
+    let toggled = ui.scope_builder(egui::UiBuilder::new().max_rect(toggle_rect), |ui| icon_button_id(ui, egui::Id::new("yile_tb_subfolders"), Glyph::Subfolders, tip, true, pane.recursive)).inner;
+    if toggled.clicked() {
+        cmds.push(Cmd::ToggleRecursive);
+    }
+    // Empty and clicked away from: back to the magnifier.
+    let clicked_outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
+    let still_open = !escaped && (!pane.filter.is_empty() || resp.has_focus() || !(clicked_outside || resp.lost_focus() && !ui.rect_contains_pointer(rect)));
+    ui.data_mut(|d| d.insert_temp(open_id, still_open));
+}
+
+/// Shows the current view (icon and name) and opens the view menu.
+fn views_button(ui: &mut Ui, pane: &Pane, cmds: &mut Vec<Cmd>, width: f32, with_label: bool) {
+    let v = ui.visuals().clone();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    let resp = ui.interact(rect, egui::Id::new("yile_tb_views"), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    if open {
+        ui.painter().rect_filled(rect, 5.0, theme::select_fill(&v));
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 5.0, theme::hover_fill(&v));
+    }
+    let color = v.text_color();
+    let icon = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 9.0), vec2(18.0, 18.0));
+    crate::ui::glyphs::paint(ui.painter(), icon.shrink(1.0), view_glyph(pane.view.mode), color);
+    if with_label {
+        ui.painter().text(pos2(icon.right() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, pane.view.mode.label(), FontId::proportional(14.0), color);
+    }
+    crate::ui::glyphs::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 13.0, rect.center().y), vec2(12.0, 12.0)), Glyph::ChevronDown, v.weak_text_color());
+    let resp = resp.on_hover_text("View, sorting and grouping\nCtrl+1 / 2 / 3 switch views");
+    egui::Popup::menu(&resp).show(|ui| menus::view_menu(ui, cmds, &pane.view, None));
 }
 
 #[allow(clippy::too_many_arguments)]

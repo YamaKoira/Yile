@@ -22,6 +22,10 @@ pub enum Glyph {
     Trash,
     /// A little folder tree: "include subfolders".
     Subfolders,
+    /// Magnifier: the filter.
+    Search,
+    /// Three dots: more (things that didn't fit).
+    More,
 }
 
 pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
@@ -124,6 +128,20 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
         }
         Glyph::SortDown => {
             line(vec![v(-0.18, -0.08), v(0.0, 0.1), v(0.18, -0.08)]);
+        }
+        Glyph::Search => {
+            let (cx, cy, r) = (-0.06, -0.06, 0.2);
+            let ring: Vec<_> = (0..=20).map(|i| {
+                let t = i as f32 / 20.0 * std::f32::consts::TAU;
+                v(cx + r * t.cos(), cy + r * t.sin())
+            }).collect();
+            line(ring);
+            line(vec![v(cx + r * 0.72, cy + r * 0.72), v(0.32, 0.32)]);
+        }
+        Glyph::More => {
+            for x in [-0.24, 0.0, 0.24] {
+                line(vec![v(x - 0.02, 0.0), v(x + 0.02, 0.0)]);
+            }
         }
         Glyph::Subfolders => {
             // Parent box at the top left, a trunk going down, two branches to child boxes.

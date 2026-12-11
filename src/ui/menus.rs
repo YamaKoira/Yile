@@ -251,25 +251,22 @@ pub fn group_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
 
 pub fn mode_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
     for (i, m) in ViewMode::ALL.into_iter().enumerate() {
-        let label = format!("{}    Ctrl+{}", m.label(), i + 1);
-        if ui.selectable_label(v.mode == m, label).clicked() {
+        let button = egui::Button::selectable(v.mode == m, m.label()).shortcut_text(format!("Ctrl+{}", i + 1));
+        if ui.add(button).clicked() {
             cmds.push(Cmd::SetView(m));
             ui.close();
         }
     }
 }
 
-/// The toolbar's "View" menu: everything about how a folder is shown, in one place.
-pub fn view_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
-    ui.set_min_width(190.0);
-    ui.label(egui::RichText::new("View").weak().small());
+/// The toolbar's view menu: the views, then Sort by / Group by as submenus. `split`: also offer the split view
+/// toggle (when the window is too narrow for its own button).
+pub fn view_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, split: Option<bool>) {
+    ui.set_min_width(200.0);
     mode_items(ui, cmds, v);
     ui.separator();
-    ui.label(egui::RichText::new("Sort by").weak().small());
-    sort_items(ui, cmds, v);
-    ui.separator();
-    ui.label(egui::RichText::new("Group by").weak().small());
-    group_items(ui, cmds, v);
+    ui.menu_button(format!("Sort by: {}", v.sort.label()), |ui| sort_items(ui, cmds, v));
+    ui.menu_button(format!("Group by: {}", v.group.label()), |ui| group_items(ui, cmds, v));
     ui.separator();
     if ui.selectable_label(v.show_hidden, "Show hidden files").clicked() {
         cmds.push(Cmd::ToggleHidden);
@@ -283,6 +280,32 @@ pub fn view_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
     if ui.button("Use this view for new folders").clicked() {
         cmds.push(Cmd::SetDefaultView);
         ui.close();
+    }
+    if let Some(on) = split {
+        ui.separator();
+        if ui.add(egui::Button::selectable(on, "Split view").shortcut_text("F3")).clicked() {
+            cmds.push(Cmd::ToggleSplit);
+            ui.close();
+        }
+    }
+}
+
+/// New > Folder, Text document, the templates. Used by the folder's right-click menu and the toolbar's + button.
+pub fn new_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, templates: &[(String, PathBuf)]) {
+    if item(ui, "Folder", "Ctrl+Shift+N") {
+        cmds.push(Cmd::NewFolder);
+    }
+    if item(ui, "Text document", "") {
+        cmds.push(Cmd::NewFile);
+    }
+    ui.separator();
+    for (name, path) in templates {
+        if item(ui, name, "") {
+            cmds.push(Cmd::NewFromTemplate(path.clone()));
+        }
+    }
+    if item(ui, "Open Templates folder", "") {
+        cmds.push(Cmd::OpenTemplatesFolder);
     }
 }
 
@@ -300,23 +323,7 @@ pub fn background_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, clip_
         }
         return;
     }
-    ui.menu_button("New", |ui| {
-        if item(ui, "Folder", "Ctrl+Shift+N") {
-            cmds.push(Cmd::NewFolder);
-        }
-        if item(ui, "Text document", "") {
-            cmds.push(Cmd::NewFile);
-        }
-        ui.separator();
-        for (name, path) in templates {
-            if item(ui, name, "") {
-                cmds.push(Cmd::NewFromTemplate(path.clone()));
-            }
-        }
-        if item(ui, "Open Templates folder", "") {
-            cmds.push(Cmd::OpenTemplatesFolder);
-        }
-    });
+    ui.menu_button("New", |ui| new_items(ui, cmds, templates));
     if item_enabled(ui, clip_has_files, "Paste", "Ctrl+V") {
         cmds.push(Cmd::Paste);
     }

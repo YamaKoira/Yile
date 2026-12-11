@@ -470,9 +470,13 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         if bg.drag_stopped() {
             pane.band = None;
         }
-        bg.context_menu(|ui| {
+        // The folder menu is open (from empty space): the selection is drawn greyer, as it isn't what the menu is about.
+        let mut bg_menu_shown = false;
+        if bg.context_menu(|ui| {
             menus::background_menu(ui, env.cmds, &pane.view, env.clip_has_files, &pane.dir, env.templates, env.in_trash);
-        });
+        }).is_some() {
+            bg_menu_shown = true;
+        }
 
         if pane.listing.shown.is_empty() && pane.is_searching() {
             ui.painter().text(pos2(clip.center().x.min(content.center().x), content.top() + 70.0), Align2::CENTER_CENTER, "Searching…", FontId::proportional(15.0), dim);
@@ -546,7 +550,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let rounding = if mode == ViewMode::Icons { 8.0 } else { 3.0 };
             let inner = if mode == ViewMode::Icons { rect.shrink(2.0) } else { rect.shrink2(vec2(2.0, 0.5)) };
             if selected {
-                ui.painter().rect_filled(inner, rounding, theme::select_fill(&visuals));
+                let fill = if pane.bg_menu_open { theme::select_fill_inactive(&visuals) } else { theme::select_fill(&visuals) };
+                ui.painter().rect_filled(inner, rounding, fill);
             } else if hovered || drop_target {
                 ui.painter().rect_filled(inner, rounding, theme::hover_fill(&visuals));
             }
@@ -569,6 +574,10 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 None => name.clone(),
             };
 
+            // What counts as "the file" for a right-click: its picture and its name. The rest of the tile or row is
+            // empty space (worked out only when right-clicked).
+            let mut hit = rect;
+            let right_clicked = resp.secondary_clicked();
             if mode == ViewMode::Icons {
                 let top = if m.minimal { 5.0 } else { 8.0 };
                 // Minimal tiles take the folder's shape (wide for screenshots, tall for portraits).
@@ -593,6 +602,15 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 } else {
                     util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(13.0), text_color);
                 }
+                if right_clicked {
+                    hit = if m.minimal {
+                        drawn.expand(2.0)
+                    } else {
+                        let tw = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(13.0), text_color).size().x.min(rect.width() - 10.0);
+                        let label = Rect::from_center_size(pos2(rect.center().x, icon_rect.bottom() + 13.0), vec2(tw + 8.0, 20.0));
+                        drawn.union(label).expand(2.0)
+                    };
+                }
                 if !renaming {
                     resp.clone().on_hover_text(&tip);
                 }
@@ -605,6 +623,10 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 }
                 let name_x = rect.left() + name_off;
                 let name_right = if mode == ViewMode::Details { cols.name_right.min(rect.right() - 12.0) } else { rect.right() - 6.0 };
+                if right_clicked {
+                    let tw = ui.painter().layout_no_wrap(name.clone(), text_font.clone(), text_color).size().x;
+                    hit = Rect::from_min_max(rect.min, pos2((name_x + tw + 6.0).min(name_right + 6.0), rect.bottom()));
+                }
                 if renaming {
                     if let Some(r) = pane.rename.as_mut() {
                         let er = Rect::from_min_max(pos2(name_x - 4.0, rect.top() + 1.0), pos2(name_right.max(name_x + 120.0), rect.bottom() - 1.0));
@@ -647,13 +669,28 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             if resp.middle_clicked() && e.is_dir {
                 env.cmds.push(Cmd::OpenInNewTab(e.path.clone()));
             }
-            if resp.secondary_clicked() && !selected {
-                evs.push(Ev::SelectOnly(id.clone()));
+            // Right-click: on the picture or name -> the file's menu. On empty space beside it -> the folder's menu,
+            // unless the file is selected (then it's still the file's menu).
+            let ctx_key = base.with(("ctx_bg", id));
+            if right_clicked {
+                let on_item = resp.interact_pointer_pos().is_none_or(|p| hit.contains(p));
+                let as_bg = !selected && !on_item;
+                ui.data_mut(|d| d.insert_temp(ctx_key, as_bg));
+                if !as_bg && !selected {
+                    evs.push(Ev::SelectOnly(id.clone()));
+                }
             }
+            let as_bg = ui.data(|d| d.get_temp::<bool>(ctx_key)).unwrap_or(false);
             if resp.drag_started_by(PointerButton::Primary) {
                 evs.push(Ev::DragStart(id.clone()));
             }
-            resp.context_menu(|ui| {
+            if as_bg {
+                if resp.context_menu(|ui| {
+                    menus::background_menu(ui, env.cmds, &pane.view, env.clip_has_files, &pane.dir, env.templates, env.in_trash);
+                }).is_some() {
+                    bg_menu_shown = true;
+                }
+            } else { resp.context_menu(|ui| {
                 let targets = if selected { selected_paths(&pane.listing, &pane.selected) } else { vec![e.path.clone()] };
                 let single_dir = targets.len() == 1 && e.is_dir;
                 let open_with = if targets.len() == 1 && !e.is_dir && !env.in_trash { platform::open_with_apps(&e.ext) } else { Vec::new() };
@@ -677,7 +714,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         all_dirs,
                     },
                 );
-            });
+            }); }
         }
 
         // The pane itself is where a drop would land (not a folder in it): outline it, so with two panes it's
@@ -704,6 +741,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 ui.scroll_to_rect(r.translate(shift), None);
             }
         }
+        pane.bg_menu_open = bg_menu_shown;
     });
     pane.scroll_x = out_area.state.offset.x;
     for (path, size) in tile_notes {

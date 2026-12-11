@@ -14,6 +14,11 @@ pub fn select_fill(v: &Visuals) -> Color32 {
     Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), if v.dark_mode { 70 } else { 50 })
 }
 
+/// The selection while a menu that isn't about it is open: a greyer blue.
+pub fn select_fill_inactive(v: &Visuals) -> Color32 {
+    if v.dark_mode { Color32::from_rgba_unmultiplied(120, 135, 160, 60) } else { Color32::from_rgba_unmultiplied(110, 125, 150, 45) }
+}
+
 pub fn hover_fill(v: &Visuals) -> Color32 {
     if v.dark_mode {
         Color32::from_rgba_unmultiplied(255, 255, 255, 12)

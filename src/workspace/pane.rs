@@ -95,6 +95,8 @@ pub struct Pane {
     tile_total: (u64, usize),
     /// Just decided: the app remembers it for this folder.
     pub tile_decided: Option<f32>,
+    /// The folder's right-click menu was open last frame (the selection is drawn greyer meanwhile).
+    pub bg_menu_open: bool,
     pub listing: Listing,
     pub collapsed: HashSet<String>,
     pub selected: HashSet<String>,
@@ -179,6 +181,7 @@ impl Pane {
             tile_first: None,
             tile_total: (u64::MAX, 0),
             tile_decided: None,
+            bg_menu_open: false,
             listing: Listing::default(),
             collapsed: HashSet::new(),
             selected: HashSet::new(),

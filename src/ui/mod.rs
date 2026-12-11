@@ -32,7 +32,8 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
 
     egui::Panel::top("toolbar").exact_size(46.0).show(root, |ui| {
         let split = app.ws.tab().panes.len() > 1;
-        let st = toolbar::BarState { path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split };
+        let in_trash = crate::trash::is_trash_dir(&app.ws.pane().dir);
+        let st = toolbar::BarState { path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash };
         toolbar::show(ui, app.ws.pane_mut(), st, cmds, &mut app.drag);
     });
 
