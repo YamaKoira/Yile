@@ -65,9 +65,10 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
 
         // What fits on the right decides how wide the path bar can be.
         let filter_open = filter_is_open(ui, pane, *st.filter_focus);
-        // The field slides open (and snaps back to the magnifier when closed).
+        // The field slides open, and slides shut again when it closes empty.
         let slide = ui.ctx().animate_bool_with_time(filter_open_id(pane).with("slide"), filter_open, 0.14);
-        let filter_w = if filter_open { BTN + (FILTER_W - BTN) * slide } else { BTN };
+        let filter_w = BTN + (FILTER_W - BTN) * slide;
+        let filter_closing = !filter_open && slide > 0.0;
         let label = pane.view.mode.label();
         let label_w = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(14.0), Color32::WHITE).size().x;
         let views_full = 8.0 + 18.0 + 6.0 + label_w + 6.0 + 12.0 + 8.0;
@@ -87,7 +88,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         pathbar(ui, path_w, pane, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag);
         ui.add_space(6.0);
 
-        filter_box(ui, pane, st.filter_focus, cmds, filter_open, filter_w);
+        filter_box(ui, pane, st.filter_focus, cmds, filter_open, filter_closing, filter_w);
         ui.add_space(4.0);
         if let Some(w) = views_w {
             views_button(ui, pane, cmds, w, w >= views_full);
@@ -120,8 +121,21 @@ fn filter_is_open(ui: &Ui, pane: &Pane, focus_asked: bool) -> bool {
     focus_asked || !pane.filter.is_empty() || ui.data(|d| d.get_temp::<bool>(filter_open_id(pane))).unwrap_or(false)
 }
 
-fn filter_box(ui: &mut Ui, pane: &mut Pane, filter_focus: &mut bool, cmds: &mut Vec<Cmd>, open: bool, width: f32) {
+fn filter_box(ui: &mut Ui, pane: &mut Pane, filter_focus: &mut bool, cmds: &mut Vec<Cmd>, open: bool, closing: bool, width: f32) {
     let open_id = filter_open_id(pane);
+    if closing {
+        // Sliding shut: just the empty field shrinking back to the magnifier (a click opens it again).
+        let v = ui.visuals().clone();
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+        ui.painter().rect_filled(rect, 6.0, v.extreme_bg_color);
+        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, theme::border(&v)), eframe::egui::StrokeKind::Middle);
+        crate::ui::glyphs::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(18.0, 18.0)), Glyph::Search, v.weak_text_color());
+        if resp.clicked() {
+            ui.data_mut(|d| d.insert_temp(open_id, true));
+            *filter_focus = true;
+        }
+        return;
+    }
     if !open {
         let tip = if pane.recursive { "Filter (Ctrl+F)\nIncludes subfolders" } else { "Filter (Ctrl+F)" };
         if icon_button_id(ui, egui::Id::new("yile_tb_filter"), Glyph::Search, tip, true, false).clicked() {
