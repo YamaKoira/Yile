@@ -157,6 +157,7 @@ pub struct SettingsOut {
     pub restore_sidebar: bool,
     pub forget_views: bool,
     pub clean_icons: bool,
+    pub default_icons: bool,
 }
 
 pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path) -> SettingsOut {
@@ -261,6 +262,9 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 ui.radio_value(&mut s.folder_icon_storage, crate::foldericons::Storage::Folder, "inside the folder");
                 ui.radio_value(&mut s.folder_icon_storage, crate::foldericons::Storage::Drive, "in the drive's icon index");
             });
+            if ui.button("Default folder icons…").on_hover_text("Pictures for every folder that has none of its own (Normal and Has loose files)").clicked() {
+                out.default_icons = true;
+            }
             if ui.button("Clean up the icon index").on_hover_text("Forget folder icons of folders that no longer exist (moved or deleted outside Yile)").clicked() {
                 out.clean_icons = true;
             }

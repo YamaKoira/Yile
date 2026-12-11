@@ -63,6 +63,9 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             };
             app.pane_rects.push(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+            // Each pane is clipped to its own half. Without this both panes' clip rects covered the whole area, so in
+            // split view the right pane claimed every drop (files from 7-Zip landed there wherever they were aimed).
+            child.set_clip_rect(rect.intersect(ui.clip_rect()));
             let mut env = pane_view::PaneEnv { cmds: &mut *cmds, drag: &mut app.drag, cut: &app.cut, clip_has_files: app.clip_has_files, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, loose: app.settings.loose_files, thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: i == active, split: n > 1 };
             let pane = &mut app.ws.tab_mut().panes[i];
             env.in_trash = crate::trash::is_trash_dir(&pane.dir);

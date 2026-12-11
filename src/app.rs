@@ -670,6 +670,10 @@ impl YileApp {
 
     fn process_drag(&mut self, ctx: &Context, cmds: &mut Vec<Cmd>) {
         let mods = ctx.input(|i| i.modifiers);
+        // An internal drag can't survive Yile losing focus: another window took the mouse (and its release).
+        if self.drag.as_ref().is_some_and(|d| d.ext_pos.is_none()) && ctx.input(|i| i.viewport().focused == Some(false)) {
+            self.drag = None;
+        }
         if let Some(d) = &self.drag {
             if d.ext_pos.is_some() {
                 // Files coming from another app: the OS drives this drag, we only show where it would land.
@@ -770,10 +774,13 @@ impl YileApp {
                                 d.from_dir = from_dir;
                             }
                         }
-                        None => {
+                        // No drag yet, or a leftover internal one: an internal drag can be stuck "in progress" when another
+                        // program took the mouse release (double-clicking an archive opens 7-Zip on top of Yile). Its
+                        // pointer is frozen where the mouse last was inside Yile, so an outside drag must replace it, or
+                        // the drop would land in that pane instead of where it is aimed.
+                        _ => {
                             self.drag = Some(DragState { paths: info.paths, from_dir, ext_pos: Some(pos), ext_keys: (info.ctrl, info.shift), url: info.is_url, hover: None, flipped: false });
                         }
-                        _ => {}
                     }
                 }
                 ExtEvent::Left => {
@@ -783,7 +790,8 @@ impl YileApp {
                 }
                 ExtEvent::Dropped(info) => {
                     let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
-                    let hover = self.drag.take().and_then(|d| d.hover);
+                    // Only a target worked out from this outside drag's own position counts.
+                    let hover = self.drag.take().filter(|d| d.ext_pos.is_some()).and_then(|d| d.hover);
                     let from_dir = parent_of(&info.paths);
                     match hover {
                         Some(DropTarget::Section(si)) if !info.staged => {
@@ -812,7 +820,7 @@ impl YileApp {
                 }
                 ExtEvent::DroppedUrl(info, url) => {
                     let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
-                    let hover = self.drag.take().and_then(|d| d.hover);
+                    let hover = self.drag.take().filter(|d| d.ext_pos.is_some()).and_then(|d| d.hover);
                     let dest = match hover {
                         Some(DropTarget::Folder(d)) => d,
                         _ => {
@@ -1751,6 +1759,9 @@ impl eframe::App for YileApp {
                 self.sidebar = SidebarCfg::defaults(&self.places, &[]);
                 self.sidebar_changed = true;
             }
+            if out.default_icons {
+                self.folder_icon = Some(crate::ui::foldericon_dlg::FolderIconDlg::for_defaults());
+            }
             if out.clean_icons {
                 let roots: Vec<std::path::PathBuf> = self.drives.iter().map(|d| d.path.clone()).collect();
                 let n = crate::foldericons::clean_up(&roots);
@@ -1822,7 +1833,11 @@ impl eframe::App for YileApp {
             if let Some(outcome) = crate::ui::foldericon_dlg::show(ctx, d) {
                 if let (crate::ui::foldericon_dlg::Outcome::Apply, Some(d)) = (outcome, self.folder_icon.as_ref()) {
                     use crate::foldericons::Slot;
-                    let errors: Vec<String> = d.dirs.iter().filter_map(|dir| crate::foldericons::apply(dir, d.change(Slot::Normal), d.change(Slot::Loose), d.storage).err()).collect();
+                    let errors: Vec<String> = if d.is_defaults() {
+                        crate::foldericons::set_defaults(d.change(Slot::Normal), d.change(Slot::Loose)).err().into_iter().collect()
+                    } else {
+                        d.dirs.iter().filter_map(|dir| crate::foldericons::apply(dir, d.change(Slot::Normal), d.change(Slot::Loose), d.storage).err()).collect()
+                    };
                     if let Some(e) = errors.first() {
                         let more = if errors.len() > 1 { format!(" (and {} more)", errors.len() - 1) } else { String::new() };
                         self.toast(format!("{e}{more}"), true);

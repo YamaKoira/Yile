@@ -662,6 +662,14 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             });
         }
 
+        // The pane itself is where a drop would land (not a folder in it): outline it, so with two panes it's
+        // clear which one gets the files.
+        if let (Some(d), Some(p)) = (env.drag.as_ref(), ptr) {
+            if clip.contains(p) && d.hover.as_ref() == Some(&DropTarget::Folder(pane.dir.clone())) {
+                ui.painter().rect_stroke(clip.shrink(2.0), 6.0, Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
+            }
+        }
+
         // Rubber-band selection.
         if let (Some(band), Some(p)) = (pane.band.as_ref(), ptr) {
             let cur = p - origin.to_vec2();

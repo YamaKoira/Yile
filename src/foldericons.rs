@@ -109,6 +109,40 @@ fn store_for(dir: &Path) -> (PathBuf, String, String) {
     (local_store(), key_part(&parts.join("/")), dir.to_string_lossy().into_owned())
 }
 
+// ---- default icons (every folder without its own) -----------------------------------------------------------
+
+fn defaults_dir() -> PathBuf {
+    local_store().join("defaults")
+}
+
+/// The default pictures (Settings > Default folder icons): used by folders that have none of their own.
+pub fn default_files() -> [Option<PathBuf>; 2] {
+    let d = defaults_dir();
+    [Slot::Normal, Slot::Loose].map(|s| Some(d.join(s.own_name())).filter(|p| p.is_file()))
+}
+
+/// Sets or clears the default pictures (`Keep` leaves a slot alone).
+pub fn set_defaults(normal: &Change, loose: &Change) -> Result<(), String> {
+    let d = defaults_dir();
+    for (slot, change) in [(Slot::Normal, normal), (Slot::Loose, loose)] {
+        let file = d.join(slot.own_name());
+        match change {
+            Change::Keep => {}
+            Change::Clear => {
+                if file.exists() {
+                    std::fs::remove_file(&file).map_err(|e| format!("Couldn't remove {}: {e}", file.display()))?;
+                }
+            }
+            Change::Set(b) => {
+                std::fs::create_dir_all(&d).map_err(|e| format!("Couldn't create {}: {e}", d.display()))?;
+                std::fs::write(&file, b.as_slice()).map_err(|e| format!("Couldn't save {}: {e}", file.display()))?;
+            }
+        }
+    }
+    reload_defaults();
+    Ok(())
+}
+
 /// Where drive-managed icons of `dir` would go, for showing to the person.
 pub fn drive_place(dir: &Path) -> String {
     let (store, _, _) = store_for(dir);
@@ -421,8 +455,31 @@ struct State {
     pending: Mutex<HashSet<PathBuf>>,
     decoded: Mutex<Vec<(IconRef, Option<ColorImage>)>>,
     tex: Mutex<HashMap<IconRef, Option<TextureHandle>>>,
-    tx: Sender<PathBuf>,
+    defaults: Mutex<[Option<IconRef>; 2]>,
+    tx: Sender<Job>,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+enum Job {
+    Lookup(PathBuf),
+    Defaults,
+}
+
+fn refs_of(files: [Option<PathBuf>; 2]) -> [Option<IconRef>; 2] {
+    files.map(|f| f.and_then(|p| stamp_of(&p).map(|s| (p, s))))
+}
+
+/// Makes sure these pictures are (being) decoded.
+fn want_decoded(refs: &[Option<IconRef>; 2]) {
+    let s = state();
+    for r in refs.iter().flatten() {
+        let need = !s.tex.lock().unwrap().contains_key(r);
+        if need {
+            s.tex.lock().unwrap().insert(r.clone(), None);
+            let img = decode(&r.0);
+            s.decoded.lock().unwrap().push((r.clone(), img));
+        }
+    }
 }
 
 fn decode(p: &Path) -> Option<ColorImage> {
@@ -433,11 +490,23 @@ fn decode(p: &Path) -> Option<ColorImage> {
 fn state() -> &'static State {
     static STATE: OnceLock<State> = OnceLock::new();
     STATE.get_or_init(|| {
-        let (tx, rx) = channel::<PathBuf>();
+        let (tx, rx) = channel::<Job>();
         let _ = std::thread::Builder::new().name("yile-foldericons".into()).spawn(move || {
             // Drive indexes, kept until their file changes.
             let mut indexes: HashMap<PathBuf, (Option<SystemTime>, Index)> = HashMap::new();
-            while let Ok(dir) = rx.recv() {
+            while let Ok(job) = rx.recv() {
+                let dir = match job {
+                    Job::Lookup(dir) => dir,
+                    Job::Defaults => {
+                        let refs = refs_of(default_files());
+                        want_decoded(&refs);
+                        *state().defaults.lock().unwrap() = refs;
+                        if let Some(wake) = state().wake.lock().unwrap().as_ref() {
+                            wake();
+                        }
+                        continue;
+                    }
+                };
                 let mtime = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
                 let files = own_files(&dir).or_else(|| {
                     let (store, key, _) = store_for(&dir);
@@ -449,19 +518,9 @@ fn state() -> &'static State {
                     }
                     drive_files(&indexes[&store].1, &store, &key)
                 });
-                let icons: [Option<IconRef>; 2] = match files {
-                    Some([n, l]) => [n.and_then(|p| stamp_of(&p).map(|s| (p, s))), l.and_then(|p| stamp_of(&p).map(|s| (p, s)))],
-                    None => [None, None],
-                };
+                let icons = refs_of(files.unwrap_or([None, None]));
+                want_decoded(&icons);
                 let s = state();
-                for r in icons.iter().flatten() {
-                    let need = !s.tex.lock().unwrap().contains_key(r);
-                    if need {
-                        s.tex.lock().unwrap().insert(r.clone(), None);
-                        let img = decode(&r.0);
-                        s.decoded.lock().unwrap().push((r.clone(), img));
-                    }
-                }
                 s.known.lock().unwrap().insert(dir.clone(), Found { icons, mtime, checked: Instant::now() });
                 s.pending.lock().unwrap().remove(&dir);
                 if let Some(wake) = s.wake.lock().unwrap().as_ref() {
@@ -474,15 +533,21 @@ fn state() -> &'static State {
             pending: Mutex::new(HashSet::new()),
             decoded: Mutex::new(Vec::new()),
             tex: Mutex::new(HashMap::new()),
+            defaults: Mutex::new([None, None]),
             tx,
             wake: Mutex::new(None),
         }
     })
 }
 
-/// Repaint when answers come in.
+/// Repaint when answers come in. Also loads the default pictures.
 pub fn set_wake(wake: Arc<dyn Fn() + Send + Sync>) {
     *state().wake.lock().unwrap() = Some(wake);
+    reload_defaults();
+}
+
+fn reload_defaults() {
+    let _ = state().tx.send(Job::Defaults);
 }
 
 /// Uploads pictures the worker decoded. Call once per frame.
@@ -510,7 +575,7 @@ pub fn poll(ctx: &Context) {
 fn ask(dir: &Path) {
     let s = state();
     if s.pending.lock().unwrap().insert(dir.to_path_buf()) {
-        let _ = s.tx.send(dir.to_path_buf());
+        let _ = s.tx.send(Job::Lookup(dir.to_path_buf()));
     }
 }
 
@@ -527,7 +592,18 @@ pub struct Look {
     pub badge: bool,
 }
 
+/// Picks what to draw. A folder's own pictures win; a folder with only a "loose" picture of its own falls back to
+/// the default Normal; a folder with none of its own uses the defaults.
+fn resolve(own: &[Option<IconRef>; 2], defaults: &[Option<IconRef>; 2]) -> [Option<IconRef>; 2] {
+    match own {
+        [None, None] => defaults.clone(),
+        [n, l] => [n.clone().or(defaults[0].clone()), l.clone()],
+    }
+}
+
 fn look_of(found: &Found, loose: bool) -> Option<Look> {
+    let defaults = state().defaults.lock().unwrap().clone();
+    let found = &Found { icons: resolve(&found.icons, &defaults), ..found.clone() };
     let tex = state().tex.lock().unwrap();
     let get = |r: &Option<IconRef>| r.as_ref().and_then(|r| tex.get(r)).and_then(|t| t.as_ref()).map(|t| (t.id(), t.size_vec2()));
     if loose {
@@ -645,6 +721,26 @@ mod tests {
         let (store, key, _) = store_for(&moved.join("Sub"));
         assert!(!read_index(&store).folders.contains_key(&key));
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn default_icons_fill_in() {
+        let green = Arc::new(png([0, 255, 0, 255], 4, 4));
+        set_defaults(&Change::Set(green.clone()), &Change::Keep).unwrap();
+        let [n, l] = default_files();
+        assert_eq!(std::fs::read(n.unwrap()).unwrap(), *green);
+        assert!(l.is_none());
+        // Folder with nothing of its own -> defaults; with only a loose picture -> default Normal + its own loose.
+        let d = Some((PathBuf::from("/d.png"), (1, 1)));
+        let dl = Some((PathBuf::from("/dl.png"), (1, 1)));
+        let own = Some((PathBuf::from("/own.png"), (1, 1)));
+        let defaults = [d.clone(), dl.clone()];
+        assert_eq!(resolve(&[None, None], &defaults), [d.clone(), dl]);
+        assert_eq!(resolve(&[None, own.clone()], &defaults), [d, own.clone()]);
+        // Its own Normal wins and the default loose picture isn't mixed in (it gets the paper badge instead).
+        assert_eq!(resolve(&[own.clone(), None], &defaults), [own, None]);
+        set_defaults(&Change::Clear, &Change::Clear).unwrap();
+        assert_eq!(default_files(), [None, None]);
     }
 
     #[test]
