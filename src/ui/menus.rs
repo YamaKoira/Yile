@@ -21,6 +21,8 @@ pub struct ItemMenu {
     pub location: Option<PathBuf>,
     /// Every target is a folder: offer "Folder icon…".
     pub all_dirs: bool,
+    /// Every target is a sound file: offer "Play in Yuva" / "Add to queue".
+    pub all_audio: bool,
 }
 
 fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
@@ -118,6 +120,14 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         });
         if cfg!(windows) && !m.in_trash && crate::wallpaper::is_picture(&first) {
             wallpaper_menu(ui, cmds, &first);
+        }
+    }
+    if m.all_audio {
+        if item(ui, "Play in Yuva", "") {
+            cmds.push(Cmd::Yuva(m.targets.clone(), false));
+        }
+        if item(ui, "Add to queue", "") {
+            cmds.push(Cmd::Yuva(m.targets.clone(), true));
         }
     }
     if let Some(p) = &m.location {

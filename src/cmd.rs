@@ -84,6 +84,8 @@ pub enum Cmd {
     SideIndent(usize, usize, i8),
     // Open with, archives, templates, undo
     OpenWithApp(PathBuf, crate::platform::OpenWithApp),
+    /// Sound files to Yuva's Music mode: play now (false) or add to the queue (true).
+    Yuva(Vec<PathBuf>, bool),
     SevenZip(crate::archive::ArchiveAction, Vec<PathBuf>),
     NewFromTemplate(PathBuf),
     OpenTemplatesFolder,

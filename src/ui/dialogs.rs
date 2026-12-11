@@ -299,6 +299,16 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 None => ui.label(RichText::new("7-Zip not found; its menu entries are hidden.").weak().small()),
             };
             ui.add_space(8.0);
+            ui.heading("Yuva");
+            ui.horizontal(|ui| {
+                ui.label("yuva.exe (blank = auto)");
+                ui.add(egui::TextEdit::singleline(&mut s.yuva_path).desired_width(250.0).hint_text("C:\\Program Files\\Yuva\\yuva.exe"));
+            });
+            match crate::yuva::find(&s.yuva_path) {
+                Some(exe) => ui.label(RichText::new(format!("Found: {}. Sound files get \"Play in Yuva\" and \"Add to queue\" in their right-click menu.", exe.display())).weak().small()),
+                None => ui.label(RichText::new("Yuva not found; \"Play in Yuva\" will say so.").weak().small()),
+            };
+            ui.add_space(8.0);
             ui.heading("Sidebar");
             if ui.button("Restore the default sidebar").clicked() {
                 out.restore_sidebar = true;

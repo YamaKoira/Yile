@@ -9,6 +9,7 @@ mod fontfix;
 mod foldericons;
 mod loose;
 mod wallpaper;
+mod yuva;
 mod model;
 mod nav;
 mod places;

@@ -707,6 +707,25 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 let archive_ext = targets.len() == 1 && crate::archive::is_archive(&e.ext);
                 let location = (e.folder.is_some() && targets.len() == 1).then(|| targets[0].clone());
                 let all_dirs = if selected { pane.listing.raw.iter().filter(|x| pane.selected.contains(&x.id)).all(|x| x.is_dir) } else { e.is_dir };
+                // Sound files, or folders with songs somewhere inside (looked for in the background; the entries
+                // appear once a song is found, and never on folders without any).
+                let all_audio = !env.in_trash
+                    && if selected {
+                        pane.listing.raw.iter().filter(|x| pane.selected.contains(&x.id)).all(|x| !x.is_dir && crate::yuva::is_audio(&x.path))
+                    } else {
+                        !e.is_dir && crate::yuva::is_audio(&e.path)
+                    };
+                let all_audio = all_audio
+                    || (!env.in_trash && all_dirs && {
+                        let ctx = ui.ctx().clone();
+                        let mut any = false;
+                        for t in &targets {
+                            if crate::yuva::folder_has_audio(t, &ctx) == Some(true) {
+                                any = true;
+                            }
+                        }
+                        any
+                    });
                 menus::item_menu(
                     ui,
                     env.cmds,
@@ -722,6 +741,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         in_trash: env.in_trash,
                         location,
                         all_dirs,
+                        all_audio,
                     },
                 );
             }); }

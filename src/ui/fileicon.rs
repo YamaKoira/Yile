@@ -26,7 +26,7 @@ pub fn kind_of(ext: &str, is_dir: bool) -> Kind {
     match ext {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tif" | "tiff" | "avif" | "heic" | "raw" | "psd" => Kind::Image,
         "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" => Kind::Video,
-        "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "mid" => Kind::Audio,
+        "mp3" | "flac" | "wav" | "ogg" | "oga" | "opus" | "m4a" | "aac" | "wma" | "aiff" | "aif" | "ape" | "wv" | "mka" | "mid" => Kind::Audio,
         "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "cab" => Kind::Archive,
         "doc" | "docx" | "odt" | "rtf" => Kind::Document,
         "xls" | "xlsx" | "ods" | "csv" => Kind::Sheet,

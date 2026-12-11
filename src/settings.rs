@@ -126,6 +126,8 @@ pub struct Settings {
     pub confirm_trash: bool,
     pub native_drag_out: bool,
     pub sevenzip_path: String,
+    /// yuva.exe for "Play in Yuva" / "Add to queue" (blank: C:\Program Files\Yuva, then PATH).
+    pub yuva_path: String,
     pub default_view: ViewSettings,
 }
 
@@ -157,6 +159,7 @@ impl Default for Settings {
             confirm_trash: false,
             native_drag_out: true,
             sevenzip_path: String::new(),
+            yuva_path: String::new(),
             default_view: ViewSettings::default(),
         }
     }
