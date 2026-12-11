@@ -63,7 +63,7 @@ fn row_bg(ui: &Ui, r: Rect, selected: bool, hovered: bool, drop: bool) {
         ui.painter().rect_filled(inner, 6.0, theme::hover_fill(v));
     }
     if drop {
-        ui.painter().rect_stroke(inner, 6.0, Stroke::new(1.5_f32, theme::accent(v.dark_mode)));
+        ui.painter().rect_stroke(inner, 6.0, Stroke::new(1.5_f32, theme::accent(v.dark_mode)), eframe::egui::StrokeKind::Middle);
     }
 }
 
@@ -105,7 +105,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
             ui.painter().text(pos2(hr.left() + 30.0, hr.center().y), Align2::LEFT_CENTER, sec.title.to_uppercase(), FontId::proportional(11.5), dim);
             let normal = sec.kind == SectionKind::Normal;
             if normal && file_drop(ui, hr, env.drag, DropTarget::Section(si)) {
-                ui.painter().rect_stroke(hr.shrink2(vec2(6.0, 2.0)), 6.0, Stroke::new(1.5_f32, accent));
+                ui.painter().rect_stroke(hr.shrink2(vec2(6.0, 2.0)), 6.0, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
             }
             if normal {
                 let plus = Rect::from_center_size(pos2(hr.right() - 20.0, hr.center().y), vec2(20.0, 20.0));
@@ -128,30 +128,30 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                 if normal {
                     if ui.button("Rename group…").clicked() {
                         env.cmds.push(Cmd::SideRenameSection(si));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("New sub-group…").clicked() {
                         env.cmds.push(Cmd::SideNewSubGroup(si, sec.items.len(), 0));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Add Trash can here").clicked() {
                         env.cmds.push(Cmd::SideAddTrash(si));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Add separator").clicked() {
                         env.cmds.push(Cmd::SideAddSeparator(si, sec.items.len(), 0));
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
                 if ui.button("New group…").clicked() {
                     env.cmds.push(Cmd::SideNewGroup);
-                    ui.close_menu();
+                    ui.close();
                 }
                 if normal {
                     ui.separator();
                     if ui.button("Remove group").clicked() {
                         env.cmds.push(Cmd::SideRemoveSection(si));
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             });
@@ -184,7 +184,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             resp.context_menu(|ui| {
                                 if ui.button("Remove separator").clicked() {
                                     env.cmds.push(Cmd::SideRemoveItem(si, ii));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                             rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span });
@@ -206,26 +206,26 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             resp.context_menu(|ui| {
                                 if ui.button("Open trash").clicked() {
                                     env.cmds.push(Cmd::OpenTrash);
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 for d in env.trash_dirs {
                                     if ui.button(format!("Open {}", d.display())).clicked() {
                                         env.cmds.push(Cmd::OpenInNewTab(d.clone()));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 }
                                 ui.separator();
                                 if ui.button("Indent (into the group above)").clicked() {
                                     env.cmds.push(Cmd::SideIndent(si, ii, 1));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Outdent").clicked() {
                                     env.cmds.push(Cmd::SideIndent(si, ii, -1));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui.button("Remove from sidebar").clicked() {
                                     env.cmds.push(Cmd::SideRemoveItem(si, ii));
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                             rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span });
@@ -270,41 +270,41 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         resp.context_menu(|ui| {
                             if is_folder && ui.button("Open in new tab").clicked() {
                                 env.cmds.push(Cmd::OpenInNewTab(path.clone()));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if is_folder && ui.button("Open in new window").clicked() {
                                 env.cmds.push(Cmd::OpenInNewWindow(path.clone()));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("Rename…").clicked() {
                                 env.cmds.push(Cmd::SideRenameItem(si, ii));
-                                ui.close_menu();
+                                ui.close();
                             }
                             ui.separator();
                             if item.group && ui.button("New sub-group inside…").clicked() {
                                 env.cmds.push(Cmd::SideNewSubGroup(si, ii + env.cfg.block_len(si, ii), item.indent + 1));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("New sub-group below…").clicked() {
                                 env.cmds.push(Cmd::SideNewSubGroup(si, ii + env.cfg.block_len(si, ii), item.indent));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("Add separator below").clicked() {
                                 env.cmds.push(Cmd::SideAddSeparator(si, ii + env.cfg.block_len(si, ii), item.indent));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("Indent (into the group above)").clicked() {
                                 env.cmds.push(Cmd::SideIndent(si, ii, 1));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("Outdent").clicked() {
                                 env.cmds.push(Cmd::SideIndent(si, ii, -1));
-                                ui.close_menu();
+                                ui.close();
                             }
                             ui.separator();
                             if ui.button(if item.group { "Remove group (keep its entries)" } else { "Remove from sidebar" }).clicked() {
                                 env.cmds.push(Cmd::SideRemoveItem(si, ii));
-                                ui.close_menu();
+                                ui.close();
                             }
                         });
                         rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span });
@@ -339,11 +339,11 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         resp.context_menu(|ui| {
                             if ui.button("Open in new tab").clicked() {
                                 env.cmds.push(Cmd::OpenInNewTab(dr.path.clone()));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("Properties").clicked() {
                                 env.cmds.push(Cmd::Properties(vec![dr.path.clone()]));
-                                ui.close_menu();
+                                ui.close();
                             }
                         });
                         rows.push(RowInfo { rect: r, sec: si, idx: di, kind: Rk::Drive, span: 1 });

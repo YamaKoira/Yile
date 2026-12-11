@@ -12,7 +12,7 @@ use crate::{
     workspace::pane::{Band, Pane, Rename},
 };
 use eframe::egui::{
-    self, pos2, text::CCursor, text::CCursorRange, vec2, Align2, Color32, FontId, Margin, PointerButton, Rect, Rounding, Sense, Stroke, Ui,
+    self, pos2, text::CCursor, text::CCursorRange, vec2, Align2, Color32, FontId, Margin, PointerButton, Rect, CornerRadius, Sense, Stroke, Ui,
 };
 use std::{collections::HashSet, path::PathBuf};
 
@@ -484,15 +484,15 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             resp.context_menu(|ui| {
                 if ui.button("Select all in group").clicked() {
                     evs.push(Ev::SelectGroup(gi));
-                    ui.close_menu();
+                    ui.close();
                 }
                 if ui.button("Collapse all groups").clicked() {
                     env.cmds.push(Cmd::CollapseGroups(true));
-                    ui.close_menu();
+                    ui.close();
                 }
                 if ui.button("Expand all groups").clicked() {
                     env.cmds.push(Cmd::CollapseGroups(false));
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         }
@@ -523,9 +523,9 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 ui.painter().rect_filled(inner, rounding, theme::hover_fill(&visuals));
             }
             if drop_target {
-                ui.painter().rect_stroke(inner, rounding, Stroke::new(1.5_f32, accent));
+                ui.painter().rect_stroke(inner, rounding, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
             } else if is_cursor {
-                ui.painter().rect_stroke(inner, rounding, Stroke::new(1.0_f32, accent.gamma_multiply(0.7)));
+                ui.painter().rect_stroke(inner, rounding, Stroke::new(1.0_f32, accent.gamma_multiply(0.7)), eframe::egui::StrokeKind::Middle);
             }
             let dimmed = e.hidden || (!env.cut.is_empty() && env.cut.contains(&e.path));
             let base_text = if selected { visuals.strong_text_color() } else { visuals.text_color() };
@@ -542,7 +542,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 if m.minimal && !renaming {
                     // Name on a dark strip over the lower edge of the picture.
                     let strip = Rect::from_min_max(pos2(drawn.left(), drawn.bottom() - 19.0), drawn.right_bottom());
-                    ui.painter().rect_filled(strip, Rounding { nw: 0.0, ne: 0.0, sw: 4.0, se: 4.0 }, Color32::from_black_alpha(185));
+                    ui.painter().rect_filled(strip, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, Color32::from_black_alpha(185));
                     util::name_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), Color32::WHITE);
                 } else if renaming {
                     if let Some(r) = pane.rename.as_mut() {
@@ -635,7 +635,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         if let (Some(band), Some(p)) = (pane.band.as_ref(), ptr) {
             let cur = p - origin.to_vec2();
             let band_rect = Rect::from_two_pos(band.start, cur);
-            ui.painter().rect(band_rect.translate(shift), 2.0, theme::select_fill(&visuals), Stroke::new(1.0_f32, accent));
+            ui.painter().rect(band_rect.translate(shift), 2.0, theme::select_fill(&visuals), Stroke::new(1.0_f32, accent), egui::StrokeKind::Middle);
             let names: Vec<String> = pane.layout.hits(mode, w, band_rect).into_iter().map(|k| pane.listing.raw[pane.listing.shown[k]].name.clone()).collect();
             evs.push(Ev::Band(names));
         }
@@ -714,7 +714,7 @@ fn folder_is_loose(env: &PaneEnv, e: &crate::model::FileEntry) -> bool {
 
 fn rename_editor(ui: &mut Ui, base: egui::Id, rect: Rect, r: &mut Rename, is_dir: bool, evs: &mut Vec<Ev>) {
     let id = base.with("rename_edit");
-    let edit = egui::TextEdit::singleline(&mut r.text).id(id).margin(Margin::symmetric(4.0, 2.0)).desired_width(rect.width());
+    let edit = egui::TextEdit::singleline(&mut r.text).id(id).margin(Margin::symmetric(4, 2)).desired_width(rect.width());
     let resp = ui.put(rect, edit);
     if r.fresh {
         resp.request_focus();

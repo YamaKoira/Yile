@@ -44,7 +44,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         ui.add_space(6.0);
 
         let filter_id = egui::Id::new("yile_filter");
-        let resp = ui.add(egui::TextEdit::singleline(&mut pane.filter).id(filter_id).hint_text("Filter  (Ctrl+F)").desired_width(150.0).margin(Margin::symmetric(8.0, 5.0)));
+        let resp = ui.add(egui::TextEdit::singleline(&mut pane.filter).id(filter_id).hint_text("Filter  (Ctrl+F)").desired_width(150.0).margin(Margin::symmetric(8, 5)));
         if *st.filter_focus {
             resp.request_focus();
             *st.filter_focus = false;
@@ -79,13 +79,13 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
     let accent = theme::accent(v.dark_mode);
     let (rect, bg) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     ui.painter().rect_filled(rect, 6.0, v.extreme_bg_color);
-    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, theme::border(&v)));
+    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, theme::border(&v)), eframe::egui::StrokeKind::Middle);
 
     let mut submit: Option<String> = None;
     let mut finish = false;
     if let Some(text) = edit.as_mut() {
         let id = egui::Id::new("yile_path_edit");
-        let te = egui::TextEdit::singleline(text).id(id).frame(false).margin(Margin::symmetric(10.0, 6.0)).desired_width(rect.width() - 8.0);
+        let te = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).margin(Margin::symmetric(10, 6)).desired_width(rect.width() - 8.0);
         let resp = ui.put(rect.shrink2(vec2(2.0, 0.0)), te);
         if *focus {
             resp.request_focus();
@@ -116,7 +116,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
 
     let list = crumbs(&pane.dir);
     let font = FontId::proportional(14.0);
-    let widths: Vec<f32> = list.iter().map(|c| ui.fonts(|f| f.layout_no_wrap(c.label.clone(), font.clone(), Color32::WHITE).size().x) + 14.0).collect();
+    let widths: Vec<f32> = list.iter().map(|c| ui.painter().layout_no_wrap(c.label.clone(), font.clone(), Color32::WHITE).size().x + 14.0).collect();
     let chev = 18.0;
     let avail = rect.width() - 16.0;
     let mut start = list.len();
@@ -160,7 +160,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
             ui.painter().rect_filled(r, 4.0, theme::hover_fill(&v));
         }
         if over {
-            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, accent));
+            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, accent), eframe::egui::StrokeKind::Middle);
         }
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, &c.label, font.clone(), if i == n - 1 { v.strong_text_color() } else { v.text_color() });
         if resp.clicked() {

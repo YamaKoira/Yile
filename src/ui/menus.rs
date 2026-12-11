@@ -22,7 +22,7 @@ pub struct ItemMenu {
 fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
     let r = ui.add(egui::Button::new(text).shortcut_text(shortcut));
     if r.clicked() {
-        ui.close_menu();
+        ui.close();
         true
     } else {
         false
@@ -50,7 +50,7 @@ pub fn wallpaper_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, picture: &std::path::Pat
             for fit in crate::wallpaper::Fit::ALL {
                 if ui.radio(info.fit == Some(fit), fit.label()).clicked() {
                     cmds.push(Cmd::SetWallpaperFit(fit));
-                    ui.close_menu();
+                    ui.close();
                 }
             }
             ui.label(egui::RichText::new("Windows uses one fit for every monitor.").weak().small());
@@ -101,7 +101,7 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
             for app in &m.open_with {
                 if ui.button(&app.name).clicked() {
                     cmds.push(Cmd::OpenWithApp(first.clone(), app.clone()));
-                    ui.close_menu();
+                    ui.close();
                 }
             }
             if !m.open_with.is_empty() {
@@ -109,7 +109,7 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
             }
             if ui.button("Choose another app…").clicked() {
                 cmds.push(Cmd::OpenWith(first.clone()));
-                ui.close_menu();
+                ui.close();
             }
         });
         if cfg!(windows) && !m.in_trash && crate::wallpaper::is_picture(&first) {
@@ -157,7 +157,7 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
                 for p in &m.targets {
                     cmds.push(Cmd::SideAddFolder(si, p.clone()));
                 }
-                ui.close_menu();
+                ui.close();
             }
         }
     });
@@ -210,7 +210,7 @@ pub fn sort_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
     for k in SortKey::ALL {
         if ui.selectable_label(v.sort == k, k.label()).clicked() {
             cmds.push(Cmd::SetSort(k));
-            ui.close_menu();
+            ui.close();
         }
     }
     ui.separator();
@@ -218,13 +218,13 @@ pub fn sort_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
         if !v.ascending {
             cmds.push(Cmd::ToggleSortDir);
         }
-        ui.close_menu();
+        ui.close();
     }
     if ui.selectable_label(!v.ascending, "Descending").clicked() {
         if v.ascending {
             cmds.push(Cmd::ToggleSortDir);
         }
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -232,7 +232,7 @@ pub fn group_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
     for g in GroupBy::ALL {
         if ui.selectable_label(v.group == g, g.label()).clicked() {
             cmds.push(Cmd::SetGroup(g));
-            ui.close_menu();
+            ui.close();
         }
     }
 }
@@ -242,7 +242,7 @@ pub fn mode_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
         let label = format!("{}    Ctrl+{}", m.label(), i + 1);
         if ui.selectable_label(v.mode == m, label).clicked() {
             cmds.push(Cmd::SetView(m));
-            ui.close_menu();
+            ui.close();
         }
     }
 }
@@ -261,16 +261,16 @@ pub fn view_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings) {
     ui.separator();
     if ui.selectable_label(v.show_hidden, "Show hidden files").clicked() {
         cmds.push(Cmd::ToggleHidden);
-        ui.close_menu();
+        ui.close();
     }
     if ui.selectable_label(v.folders_first, "Folders first").clicked() {
         cmds.push(Cmd::ToggleFoldersFirst);
-        ui.close_menu();
+        ui.close();
     }
     ui.separator();
     if ui.button("Use this view for new folders").clicked() {
         cmds.push(Cmd::SetDefaultView);
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -314,7 +314,7 @@ pub fn background_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, clip_
     ui.menu_button("Group by", |ui| group_items(ui, cmds, v));
     if ui.selectable_label(v.show_hidden, "Show hidden files").clicked() {
         cmds.push(Cmd::ToggleHidden);
-        ui.close_menu();
+        ui.close();
     }
     ui.separator();
     if item(ui, "Refresh", "F5") {

@@ -415,7 +415,7 @@ pub fn install_fonts(ctx: &eframe::egui::Context) {
             };
             let mut data = FontData::from_owned(bytes);
             data.tweak.y_offset_factor = shift;
-            fonts.font_data.insert(key.to_owned(), data);
+            fonts.font_data.insert(key.to_owned(), std::sync::Arc::new(data));
             if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
                 if first {
                     fam.insert(0, key.to_owned());

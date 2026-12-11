@@ -58,12 +58,13 @@ pub fn detached(ctx: &Context, id: &str, title: &str, size: [f32; 2], mut add: i
         builder = builder.with_position([c.x - size[0] / 2.0, c.y - size[1] / 2.0]);
     }
     let mut close = false;
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id), builder, |ctx, class| {
-        if class == egui::ViewportClass::Embedded {
-            egui::Window::new(title).show(ctx, |ui| add(ui));
+    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id), builder, |ui, class| {
+        if class == egui::ViewportClass::EmbeddedWindow {
+            let ctx = ui.ctx().clone();
+            egui::Window::new(title).show(&ctx, |ui| add(ui));
         } else {
-            egui::CentralPanel::default().show(ctx, |ui| add(ui));
-            if ctx.input(|i| i.viewport().close_requested()) {
+            egui::CentralPanel::default().show(ui, |ui| add(ui));
+            if ui.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
         }

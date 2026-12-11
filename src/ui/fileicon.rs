@@ -1,4 +1,4 @@
-use eframe::egui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Rounding, Shape, Stroke};
+use eframe::egui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, CornerRadius, Shape, Stroke};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -76,7 +76,7 @@ pub fn paint_ex(p: &Painter, rect: Rect, kind: Kind, ext: &str, dim: bool, loose
     if kind == Kind::Folder {
         let base = color(kind);
         let r = rect.shrink2(vec2(w * 0.04, h * 0.1));
-        let round = Rounding::same(w * 0.09);
+        let round = CornerRadius::same((w * 0.09).round().clamp(0.0, 255.0) as u8);
         let tab = Rect::from_min_size(r.min, vec2(r.width() * 0.42, r.height() * 0.3));
         p.rect_filled(tab, round, m(base.gamma_multiply(0.72)));
         let back = Rect::from_min_max(pos2(r.left(), r.top() + r.height() * 0.14), r.max);
@@ -119,7 +119,7 @@ pub fn paint_ex(p: &Painter, rect: Rect, kind: Kind, ext: &str, dim: bool, loose
         Stroke::NONE,
     ));
     let band = Rect::from_min_max(pos2(page.left(), page.bottom() - page.height() * 0.34), page.right_bottom());
-    p.rect_filled(band, Rounding { sw: 2.0, se: 2.0, nw: 0.0, ne: 0.0 }, m(color(kind)));
+    p.rect_filled(band, CornerRadius { sw: 2, se: 2, nw: 0, ne: 0 }, m(color(kind)));
     if w >= 36.0 && !ext.is_empty() {
         let label: String = ext.chars().take(4).collect::<String>().to_uppercase();
         p.text(band.center(), Align2::CENTER_CENTER, label, FontId::proportional((w * 0.17).clamp(8.0, 15.0)), m(Color32::WHITE));

@@ -74,11 +74,11 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
         }
         Glyph::Icons => {
             for (dx, dy) in [(-0.2, -0.2), (0.2, -0.2), (-0.2, 0.2), (0.2, 0.2)] {
-                p.rect_stroke(Rect::from_center_size(v(dx, dy), vec2(0.28 * s, 0.28 * s)), 2.0, st);
+                p.rect_stroke(Rect::from_center_size(v(dx, dy), vec2(0.28 * s, 0.28 * s)), 2.0, st, eframe::egui::StrokeKind::Middle);
             }
         }
         Glyph::Split => {
-            p.rect_stroke(Rect::from_center_size(c, vec2(0.8 * s, 0.6 * s)), 2.0, st);
+            p.rect_stroke(Rect::from_center_size(c, vec2(0.8 * s, 0.6 * s)), 2.0, st, eframe::egui::StrokeKind::Middle);
             line(vec![v(0.0, -0.3), v(0.0, 0.3)]);
         }
         Glyph::Gear => {
@@ -107,7 +107,7 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
             line(vec![v(-0.26, -0.04), v(-0.26, 0.32), v(0.26, 0.32), v(0.26, -0.04)]);
         }
         Glyph::Drive => {
-            p.rect_stroke(Rect::from_center_size(c, vec2(0.8 * s, 0.4 * s)), 3.0, st);
+            p.rect_stroke(Rect::from_center_size(c, vec2(0.8 * s, 0.4 * s)), 3.0, st, eframe::egui::StrokeKind::Middle);
             p.circle_filled(v(0.25, 0.0), s * 0.045, color);
         }
         Glyph::Trash => {

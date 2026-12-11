@@ -479,7 +479,7 @@ impl YileApp {
             self.ws.pane_mut().rename = None;
             return;
         }
-        if self.confirm.is_some() || ctx.wants_keyboard_input() {
+        if self.confirm.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
         let now = Instant::now();
@@ -671,7 +671,7 @@ impl YileApp {
             }
         }
         if let Some(d) = &self.drag {
-            let inside = ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| i.screen_rect().contains(p)));
+            let inside = ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| i.content_rect().contains(p)));
             if !inside && self.settings.native_drag_out && ctx.input(|i| i.pointer.primary_down()) {
                 let paths = d.paths.clone();
                 self.drag = None;
@@ -861,7 +861,7 @@ impl YileApp {
 
     fn external_drops(&mut self, ctx: &Context, cmds: &mut Vec<Cmd>) {
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         let ptr = ctx.input(|i| i.pointer.latest_pos());
         let idx = ptr.and_then(|p| self.pane_rects.iter().position(|r| r.contains(p))).unwrap_or(self.ws.tab().active);
         let dest = self.ws.tab().panes.get(idx).map(|p| p.dir.clone());
@@ -869,7 +869,7 @@ impl YileApp {
             if let Some(d) = &dest {
                 if let Some(r) = self.pane_rects.get(idx) {
                     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("yile_drop_overlay")));
-                    p.rect_stroke(r.shrink(3.0), 8.0, egui::Stroke::new(2.0_f32, ui::theme::accent(true)));
+                    p.rect_stroke(r.shrink(3.0), 8.0, egui::Stroke::new(2.0_f32, ui::theme::accent(true)), eframe::egui::StrokeKind::Middle);
                     p.text(r.center_bottom() - egui::vec2(0.0, 30.0), egui::Align2::CENTER_CENTER, format!("Drop to copy into {}", d.display()), egui::FontId::proportional(15.0), egui::Color32::WHITE);
                 }
             }
@@ -1642,7 +1642,9 @@ impl eframe::App for YileApp {
         });
     }
 
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx_owned = root.ctx().clone();
+        let ctx = &ctx_owned;
         if self.hwnd == 0 {
             self.hwnd = platform::window_hwnd(frame);
         }
@@ -1662,7 +1664,7 @@ impl eframe::App for YileApp {
         }
         self.thumbs.begin_frame();
         self.keys(ctx, &mut cmds);
-        ui::draw(self, ctx, &mut cmds);
+        ui::draw(self, root, &mut cmds);
         self.external_events(ctx, &mut cmds);
         self.process_drag(ctx, &mut cmds);
         self.external_drops(ctx, &mut cmds);

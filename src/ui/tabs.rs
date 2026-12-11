@@ -31,7 +31,7 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         let active = i == ws.active;
         let over_tab = pointer.is_some_and(|p| r.contains(p));
         let fill = if active { v.extreme_bg_color } else if over_tab { theme::hover_fill(&v) } else { Color32::TRANSPARENT };
-        ui.painter().rect_filled(r, eframe::egui::Rounding { nw: 7.0, ne: 7.0, sw: 0.0, se: 0.0 }, fill);
+        ui.painter().rect_filled(r, eframe::egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, fill);
         if active {
             ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 2.0)), 0.0, accent);
         }
@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         if let (Some(d), Some(p)) = (drag.as_mut(), drag_ptr) {
             if r.contains(p) && d.from_dir != dir {
                 d.hover = Some(DropTarget::Folder(dir.clone()));
-                ui.painter().rect_stroke(r, 5.0, Stroke::new(1.5_f32, accent));
+                ui.painter().rect_stroke(r, 5.0, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
             }
         }
         let close_rect = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(18.0, 18.0));
@@ -70,23 +70,23 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         resp.context_menu(|ui| {
             if ui.button("Duplicate tab").clicked() {
                 cmds.push(Cmd::DuplicateTab(i));
-                ui.close_menu();
+                ui.close();
             }
             if ui.add_enabled(n > 1, eframe::egui::Button::new("Move to new window")).clicked() {
                 cmds.push(Cmd::DetachTab(i));
-                ui.close_menu();
+                ui.close();
             }
             if ui.button("Close tab").clicked() {
                 cmds.push(Cmd::CloseTab(i));
-                ui.close_menu();
+                ui.close();
             }
             if ui.add_enabled(n > 1, eframe::egui::Button::new("Close other tabs")).clicked() {
                 cmds.push(Cmd::CloseOtherTabs(i));
-                ui.close_menu();
+                ui.close();
             }
             if ui.add_enabled(!ws.closed.is_empty(), eframe::egui::Button::new("Reopen closed tab")).clicked() {
                 cmds.push(Cmd::ReopenTab);
-                ui.close_menu();
+                ui.close();
             }
         });
     }
@@ -138,7 +138,7 @@ fn drag_out(ui: &Ui, resp: &eframe::egui::Response, strip: Rect, title: &str, i:
         let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), v.text_color());
         let rect = Rect::from_min_size(p + vec2(14.0, 10.0), galley.size() + vec2(16.0, 8.0));
         painter.rect_filled(rect, 6.0, v.extreme_bg_color);
-        painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, theme::accent(v.dark_mode)));
+        painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, theme::accent(v.dark_mode)), eframe::egui::StrokeKind::Middle);
         painter.galley(rect.min + vec2(8.0, 4.0), galley, v.text_color());
     }
     if resp.drag_stopped() {

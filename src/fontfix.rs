@@ -2,12 +2,12 @@
 //! from the main one (Yu Gothic next to Segoe UI) sits too high or too low: a fullwidth `：` floats above the text.
 //! Each fallback font is moved by exactly the difference, worked out from the font files.
 
-/// A font's ascent and line height, as egui 0.29 sizes fonts (by ascent minus descent, like ab_glyph).
+/// A font's ascent and line height, as egui 0.36 sizes fonts (by the em; same as Yuva).
 fn shape(data: &[u8], index: u32) -> Option<(f32, f32)> {
     let face = ttf_parser::Face::parse(data, index).ok()?;
+    let em = face.units_per_em() as f32;
     let (ascent, descent, gap) = (face.ascender() as f32, face.descender() as f32, face.line_gap() as f32);
-    let height = ascent - descent;
-    (height > 0.0).then(|| (ascent / height, (height + gap) / height))
+    (em > 0.0).then(|| (ascent / em, (ascent - descent + gap) / em))
 }
 
 /// How far (in font sizes, down is positive) to move a fallback font so its baseline sits on the main font's: egui

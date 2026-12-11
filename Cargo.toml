@@ -1,12 +1,12 @@
 [package]
 name = "yile"
-version = "0.6.3"
+version = "0.7.0"
 edition = "2021"
 description = "A fast, local-only file manager for Windows"
 license = "MIT"
 
 [dependencies]
-eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow"] }
 raw-window-handle = "0.6"
 directories = "5"
 serde = { version = "1", features = ["derive"] }
@@ -19,7 +19,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 
 [target.'cfg(unix)'.dependencies]
 # Only so the project also builds and runs on Linux for development.
-eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "x11"] }
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "x11"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
@@ -57,8 +57,3 @@ strip = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
-
-# Temporary until the egui upgrade (0.7.0): egui 0.29 with two small menu fixes (see "YILE PATCH" in
-# vendor/egui/src/menu.rs): submenus open after a short pause, and open on the left when there's no room on the right.
-[patch.crates-io]
-egui = { path = "vendor/egui" }

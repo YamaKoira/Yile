@@ -1,5 +1,5 @@
 use crate::settings::Theme;
-use eframe::egui::{self, vec2, Color32, Context, FontId, Margin, Rounding, Stroke, TextStyle, Visuals};
+use eframe::egui::{self, vec2, Color32, Context, FontId, Margin, CornerRadius, Stroke, TextStyle, Visuals};
 
 pub fn accent(dark: bool) -> Color32 {
     if dark {
@@ -43,16 +43,16 @@ pub fn apply(ctx: &Context, theme: Theme) {
     v.selection.bg_fill = select_fill(&v);
     v.selection.stroke = Stroke::new(1.0, accent(dark));
     v.hyperlink_color = accent(dark);
-    v.window_rounding = Rounding::same(8.0);
-    v.menu_rounding = Rounding::same(6.0);
+    v.window_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(6);
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.rounding = Rounding::same(5.0);
+        w.corner_radius = CornerRadius::same(5);
     }
     ctx.set_visuals(v);
-    ctx.style_mut(|s| {
+    ctx.global_style_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(10.0, 5.0);
-        s.spacing.menu_margin = Margin::same(6.0);
+        s.spacing.menu_margin = Margin::same(6);
         s.spacing.scroll.floating = true;
         s.text_styles = [
             (TextStyle::Heading, FontId::proportional(18.0)),

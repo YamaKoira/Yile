@@ -57,7 +57,7 @@ pub fn set_ellipsis(style: Ellipsis) {
 }
 
 fn text_width(p: &Painter, text: &str, font: &FontId) -> f32 {
-    p.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x)
+    p.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x
 }
 
 /// Shortens `text` to fit `max_w` by cutting the middle ("long na…me.png"), keeping the extension readable.

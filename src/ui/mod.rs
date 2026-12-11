@@ -12,39 +12,41 @@ pub mod util;
 pub mod widgets;
 
 use crate::{app::YileApp, cmd::Cmd};
-use eframe::egui::{self, pos2, vec2, Context, Frame, Rect, Stroke, UiBuilder};
+use eframe::egui::{self, pos2, vec2, Frame, Rect, Stroke, UiBuilder};
 
 /// Draws the whole window. Widgets only record what the user asked for in `cmds`; the app executes them afterwards.
-pub fn draw(app: &mut YileApp, ctx: &Context, cmds: &mut Vec<Cmd>) {
-    let v = ctx.style().visuals.clone();
+pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+    let ctx_owned = root.ctx().clone();
+    let ctx = &ctx_owned;
+    let v = root.style().visuals.clone();
     if let Some(d) = app.drag.as_mut() {
         d.hover = None;
     }
 
     if !(app.settings.hide_single_tab_bar && app.ws.tabs.len() == 1) {
-        egui::TopBottomPanel::top("tabs").frame(Frame::none().fill(v.faint_bg_color)).exact_height(36.0).show_separator_line(false).show(ctx, |ui| {
+        egui::Panel::top("tabs").frame(Frame::NONE.fill(v.faint_bg_color)).exact_size(36.0).show_separator_line(false).show(root, |ui| {
             tabs::show(ui, &app.ws, cmds, &mut app.drag);
         });
     }
 
-    egui::TopBottomPanel::top("toolbar").exact_height(46.0).show(ctx, |ui| {
+    egui::Panel::top("toolbar").exact_size(46.0).show(root, |ui| {
         let split = app.ws.tab().panes.len() > 1;
         let st = toolbar::BarState { path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split };
         toolbar::show(ui, app.ws.pane_mut(), st, cmds, &mut app.drag);
     });
 
-    egui::TopBottomPanel::bottom("status").exact_height(26.0).show(ctx, |ui| {
+    egui::Panel::bottom("status").exact_size(26.0).show(root, |ui| {
         status::show(ui, app.ws.pane(), &app.drives, app.ops_running, &app.shreds);
     });
 
-    let side = egui::SidePanel::left("sidebar").resizable(true).default_width(app.sidebar_width).width_range(160.0..=420.0).frame(Frame::none().fill(v.panel_fill)).show(ctx, |ui| {
+    let side = egui::Panel::left("sidebar").resizable(true).default_size(app.sidebar_width).size_range(160.0..=420.0).frame(Frame::NONE.fill(v.panel_fill)).show(root, |ui| {
         let current = app.ws.pane().dir.clone();
         let mut env = sidebar::SideEnv { cfg: &mut app.sidebar, drives: &app.drives, current: &current, cmds: &mut *cmds, drag: &mut app.drag, side_drag: &mut app.side_drag, changed: &mut app.sidebar_changed, trash_dirs: &app.trash_dirs, loose: app.settings.loose_files };
         sidebar::show(ui, &mut env);
     });
     app.sidebar_width = side.response.rect.width();
 
-    egui::CentralPanel::default().frame(Frame::none().fill(v.extreme_bg_color)).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(Frame::NONE.fill(v.extreme_bg_color)).show(root, |ui| {
         let full = ui.max_rect();
         let n = app.ws.tab().panes.len();
         let active = app.ws.tab().active;
