@@ -77,6 +77,9 @@ pub struct Pane {
 }
 
 pub fn nearest_existing(p: &Path) -> PathBuf {
+    if crate::trash::is_all(p) {
+        return p.to_path_buf();
+    }
     let mut cur = p.to_path_buf();
     loop {
         if cur.is_dir() {
@@ -158,7 +161,7 @@ impl Pane {
         if platform::is_network_path(&dir) {
             return Err("Network locations aren't supported in Yile.".into());
         }
-        if !dir.is_dir() {
+        if !dir.is_dir() && !crate::trash::is_all(&dir) {
             return Err(format!("Can't find the folder {}", dir.display()));
         }
         if dir == self.dir {
@@ -191,7 +194,7 @@ impl Pane {
 
     pub fn go_back(&mut self, sc: &Scanner) -> Result<(), String> {
         while let Some(target) = self.history.back(self.dir.clone()) {
-            if target.is_dir() {
+            if target.is_dir() || crate::trash::is_all(&target) {
                 return self.go(target, sc, false);
             }
         }
@@ -200,7 +203,7 @@ impl Pane {
 
     pub fn go_forward(&mut self, sc: &Scanner) -> Result<(), String> {
         while let Some(target) = self.history.forward(self.dir.clone()) {
-            if target.is_dir() {
+            if target.is_dir() || crate::trash::is_all(&target) {
                 return self.go(target, sc, false);
             }
         }

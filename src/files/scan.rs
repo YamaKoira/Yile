@@ -33,6 +33,14 @@ impl Scanner {
         let tx = self.tx.clone();
         let wake = self.wake.clone();
         let _ = std::thread::Builder::new().name("yile-scan".into()).spawn(move || {
+            // A trash (or every trash at once): its items come with where they were deleted from.
+            if crate::trash::is_trash_dir(&dir) {
+                let entries = if crate::trash::is_all(&dir) { crate::trash::all_entries() } else { crate::trash::entries_of(&dir) };
+                let _ = tx.send(ScanEvent::Chunk { pane, gen, entries });
+                let _ = tx.send(ScanEvent::Done { pane, gen, error: None });
+                wake();
+                return;
+            }
             let rd = match std::fs::read_dir(&dir) {
                 Ok(rd) => rd,
                 Err(e) => {

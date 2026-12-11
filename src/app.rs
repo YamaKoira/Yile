@@ -340,8 +340,9 @@ impl YileApp {
             changed.insert(p);
         }
         if !changed.is_empty() {
+            let trash_changed = changed.iter().any(|d| trash::is_trash_dir(d));
             for p in self.ws.tab_mut().panes.iter_mut() {
-                if changed.contains(&p.dir) {
+                if changed.contains(&p.dir) || (trash_changed && trash::is_all(&p.dir)) {
                     p.mark_changed(now);
                 }
             }
@@ -392,6 +393,7 @@ impl YileApp {
         }
         while let Ok((d, t)) = self.drives_rx.try_recv() {
             self.drives = d;
+            trash::set_known(&t);
             self.trash_dirs = t;
             self.drives_busy = false;
         }
@@ -435,7 +437,11 @@ impl YileApp {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
         ctx.request_repaint_after(Duration::from_secs(6));
-        let wanted: HashSet<PathBuf> = self.ws.tab().panes.iter().map(|p| p.dir.clone()).collect();
+        let mut wanted: HashSet<PathBuf> = self.ws.tab().panes.iter().map(|p| p.dir.clone()).collect();
+        // The combined trash has no folder of its own: watch every drive's trash for it.
+        if wanted.remove(&trash::all_path()) {
+            wanted.extend(trash::all_dirs());
+        }
         self.watcher.sync(&wanted);
         self.clip_has_files = platform::clipboard_has_files();
     }
@@ -964,6 +970,7 @@ impl YileApp {
                 let r = self.ws.pane_mut().go_forward(&self.scanner);
                 self.check(r);
             }
+            Cmd::Up if trash::is_all(&self.ws.pane().dir) => {}
             Cmd::Up => {
                 let r = self.ws.pane_mut().go_up(&self.scanner);
                 self.check(r);
@@ -1085,6 +1092,7 @@ impl YileApp {
                 let paths = tab.pane().selected_paths();
                 self.exec(ctx, Cmd::DropOn { paths, dest, copy });
             }
+            Cmd::DropOn { paths, dest, copy: _ } if trash::is_all(&dest) => self.exec(ctx, Cmd::TrashPaths(paths)),
             Cmd::DropOn { paths, dest, copy } => {
                 let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists() && !(dest.starts_with(p)) && (copy || p.parent() != Some(dest.as_path()))).collect();
                 if paths.is_empty() {
@@ -1115,11 +1123,8 @@ impl YileApp {
             }
             Cmd::TrashPaths(paths) => self.delete_paths(paths, false),
             Cmd::OpenTrash => {
-                let dir = trash::trash_dir_for(&self.ws.pane().dir);
-                match std::fs::create_dir_all(&dir) {
-                    Ok(()) => self.nav(dir),
-                    Err(e) => self.toast(format!("Couldn't open the trash: {e}"), true),
-                }
+                // Every drive's trash in one list.
+                self.nav(trash::all_path());
             }
             Cmd::TrashRestore => {
                 let paths = self.ws.pane().selected_paths();

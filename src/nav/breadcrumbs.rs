@@ -8,6 +8,9 @@ pub struct Crumb {
 
 /// Splits a path into clickable segments. On Windows the drive and its root form one segment ("C:").
 pub fn crumbs(path: &Path) -> Vec<Crumb> {
+    if crate::trash::is_all(path) {
+        return vec![Crumb { label: "Trash".into(), path: path.to_path_buf() }];
+    }
     let mut out = Vec::new();
     let mut acc = PathBuf::new();
     let mut prefix_label: Option<String> = None;

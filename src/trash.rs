@@ -40,8 +40,94 @@ pub fn trash_dir_for(path: &Path) -> PathBuf {
     local_trash()
 }
 
+/// The combined trash: every drive's trash in one list. Not a real folder (':' can't be in a Windows name, so no real
+/// folder can ever have this path).
+pub const ALL: &str = "::trash::";
+
+pub fn all_path() -> PathBuf {
+    PathBuf::from(ALL)
+}
+
+pub fn is_all(p: &Path) -> bool {
+    p.as_os_str() == ALL
+}
+
+/// The trash folders found on the drives (refreshed with the drive list).
+static KNOWN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+pub fn set_known(dirs: &[PathBuf]) {
+    *KNOWN.lock().unwrap() = dirs.to_vec();
+}
+
+/// Every trash folder that exists, the local one included.
+pub fn all_dirs() -> Vec<PathBuf> {
+    let mut v = KNOWN.lock().unwrap().clone();
+    let local = local_trash();
+    if local.is_dir() && !v.contains(&local) {
+        v.push(local);
+    }
+    v.retain(|d| d.is_dir());
+    v
+}
+
+/// The items of one trash folder, with where each came from (and the date shown is when it was deleted).
+pub fn entries_of(dir: &Path) -> Vec<crate::model::FileEntry> {
+    let index: HashMap<String, TrashItem> = load(dir).into_iter().map(|i| (i.stored.clone(), i)).collect();
+    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for de in rd.flatten() {
+        let name = de.file_name().to_string_lossy().into_owned();
+        if name == INDEX || name == ".index.tmp" {
+            continue;
+        }
+        let Some(mut e) = crate::model::FileEntry::from_dir_entry(&de) else { continue };
+        if let Some(item) = index.get(&name) {
+            e.origin = Some(item.orig.clone());
+            e.modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(item.deleted));
+        }
+        e.hidden = false;
+        out.push(e);
+    }
+    out
+}
+
+/// A short name for the drive a trash folder belongs to ("D:"), to tell apart items with the same name.
+fn drive_label(dir: &Path) -> String {
+    if *dir == local_trash() {
+        return std::env::var("SystemDrive").unwrap_or_else(|_| "local".into());
+    }
+    dir.parent()
+        .and_then(Path::parent)
+        .map(|root| root.to_string_lossy().trim_end_matches(['\\', '/']).to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| dir.display().to_string())
+}
+
+/// Everything in every trash, for the combined view. Items with the same name on different drives get the drive
+/// added to the name shown ("photo.jpg (D:)"); their real paths are untouched.
+pub fn all_entries() -> Vec<crate::model::FileEntry> {
+    let mut all: Vec<(String, crate::model::FileEntry)> = Vec::new();
+    for dir in all_dirs() {
+        let label = drive_label(&dir);
+        all.extend(entries_of(&dir).into_iter().map(|e| (label.clone(), e)));
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (_, e) in &all {
+        *counts.entry(e.key.clone()).or_default() += 1;
+    }
+    all.into_iter()
+        .map(|(label, mut e)| {
+            if counts.get(&e.key).copied().unwrap_or(0) > 1 {
+                e.name = format!("{} ({label})", e.name);
+                e.key = e.name.to_lowercase();
+            }
+            e
+        })
+        .collect()
+}
+
 pub fn is_trash_dir(p: &Path) -> bool {
-    p == local_trash() || (p.file_name().is_some_and(|n| n == "trash") && p.parent().and_then(|x| x.file_name()).is_some_and(|n| n == ".yuva"))
+    is_all(p) || p == local_trash() || (p.file_name().is_some_and(|n| n == "trash") && p.parent().and_then(|x| x.file_name()).is_some_and(|n| n == ".yuva"))
 }
 
 /// Every trash folder that currently exists (for the sidebar menu).
@@ -169,6 +255,7 @@ mod tests {
         fs::write(root.join("docs/sub/b.txt"), b"b").unwrap();
         let trash = root.join(".yuva").join("trash");
         assert!(is_trash_dir(&trash));
+        assert!(is_trash_dir(&all_path()) && is_all(&all_path()));
 
         let stored = move_into(&trash, &[root.join("docs/a.txt"), root.join("docs/sub")]).unwrap();
         assert_eq!(stored.len(), 2);
@@ -182,6 +269,23 @@ mod tests {
         assert!(back.iter().any(|p| p.ends_with("a (2).txt")));
         assert!(root.join("docs/sub/b.txt").exists());
         assert!(load(&trash).is_empty());
+
+        // The combined view lists items from every known trash, with where they came from.
+        let other = root.join("other").join(".yuva").join("trash");
+        fs::write(root.join("docs/x.txt"), b"x").unwrap();
+        fs::create_dir_all(root.join("other/docs")).unwrap();
+        fs::write(root.join("other/docs/x.txt"), b"y").unwrap();
+        move_into(&trash, &[root.join("docs/x.txt")]).unwrap();
+        move_into(&other, &[root.join("other/docs/x.txt")]).unwrap();
+        set_known(&[trash.clone(), other.clone()]);
+        let combined: Vec<_> = all_entries().into_iter().filter(|e| e.path.starts_with(&root)).collect();
+        assert_eq!(combined.len(), 2);
+        assert!(combined.iter().all(|e| e.name.starts_with("x.txt (") && e.origin.as_deref().is_some_and(|o| o.ends_with("x.txt"))));
+        // Restoring from the combined view works per item, whichever trash it is in.
+        let paths: Vec<PathBuf> = combined.iter().map(|e| e.path.clone()).collect();
+        restore(&paths).unwrap();
+        assert!(root.join("docs/x.txt").exists() && root.join("other/docs/x.txt").exists());
+        set_known(&[]);
 
         let again = move_into(&trash, &[root.join("docs/a (2).txt")]).unwrap();
         purge(&again).unwrap();

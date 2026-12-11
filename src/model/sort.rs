@@ -74,6 +74,11 @@ pub fn compare(a: &FileEntry, b: &FileEntry, key: SortKey, ascending: bool, fold
                 a.size.cmp(&b.size).then_with(by_name)
             }
         }
+        // In a trash the Type column shows where items came from, so it sorts by that.
+        SortKey::Type if a.origin.is_some() || b.origin.is_some() => {
+            let folder = |e: &FileEntry| e.origin.as_deref().map(|o| o.to_lowercase()).unwrap_or_default();
+            folder(a).cmp(&folder(b)).then_with(by_name)
+        }
         SortKey::Type => a.ext.cmp(&b.ext).then_with(by_name),
     };
     if ascending {

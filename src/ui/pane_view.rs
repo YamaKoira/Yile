@@ -352,7 +352,13 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let active = pane.view.sort == key;
             let label_pos = if key == SortKey::Size { pos2(x1 - 14.0, hr.center().y) } else { pos2(x0, hr.center().y) };
             let anchor = if key == SortKey::Size { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
-            let txt = ui.painter().text(label_pos, anchor, key.label(), FontId::proportional(13.0), if active { visuals.text_color() } else { dim });
+            // In a trash the date is when it was deleted, and Type shows where it came from.
+            let label = match key {
+                SortKey::Modified if env.in_trash => "Deleted",
+                SortKey::Type if env.in_trash => "From",
+                _ => key.label(),
+            };
+            let txt = ui.painter().text(label_pos, anchor, label, FontId::proportional(13.0), if active { visuals.text_color() } else { dim });
             if active {
                 let g = if pane.view.ascending { Glyph::SortUp } else { Glyph::SortDown };
                 let gx = if key == SortKey::Size { txt.left() - 8.0 } else { txt.right() + 8.0 };
@@ -580,7 +586,12 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, &util::format_time(e.modified), text_font.clone(), sec_color);
                     }
                     if let Some((a, b)) = cols.ty {
-                        util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, &platform::type_name(&e.ext, e.is_dir), text_font.clone(), sec_color);
+                        let text = match &e.origin {
+                            // The folder it was deleted from.
+                            Some(origin) => std::path::Path::new(origin).parent().map(|p| p.display().to_string()).unwrap_or_else(|| origin.clone()),
+                            None => platform::type_name(&e.ext, e.is_dir),
+                        };
+                        util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, &text, text_font.clone(), sec_color);
                     }
                 }
             }

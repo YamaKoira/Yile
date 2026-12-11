@@ -17,6 +17,8 @@ pub struct FileEntry {
     pub modified: Option<SystemTime>,
     /// Lower-case extension without the dot. Empty for folders.
     pub ext: String,
+    /// In a trash: where the item was deleted from (its full original path).
+    pub origin: Option<String>,
 }
 
 impl FileEntry {
@@ -37,6 +39,7 @@ impl FileEntry {
                 is_link: false,
                 size: 0,
                 modified: None,
+                origin: None,
             });
         };
         let mut is_link = false;
@@ -58,6 +61,7 @@ impl FileEntry {
             hidden,
             size: if is_dir { 0 } else { md.len() },
             modified: md.modified().ok(),
+            origin: None,
         })
     }
 
@@ -74,6 +78,7 @@ impl FileEntry {
             size,
             modified,
             ext: if is_dir { String::new() } else { ext_of(name) },
+            origin: None,
         }
     }
 }
