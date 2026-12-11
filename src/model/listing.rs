@@ -21,7 +21,8 @@ pub struct Listing {
     pub groups: Vec<Group>,
     /// Indices into `raw` of every item that is currently on screen (collapsed groups excluded), in order.
     pub shown: Vec<usize>,
-    pub by_name: HashMap<String, usize>,
+    /// Entry id (see `FileEntry::id`) -> index into `raw`.
+    pub by_id: HashMap<String, usize>,
     /// Bumped on every rebuild; used to invalidate layout caches.
     pub gen: u64,
     pub grouped: bool,
@@ -36,12 +37,17 @@ impl Listing {
         self.raw.clear();
         self.groups.clear();
         self.shown.clear();
-        self.by_name.clear();
+        self.by_id.clear();
         self.hidden_count = 0;
         self.visible_count = 0;
         self.dir_count = 0;
         self.file_count = 0;
         self.gen += 1;
+    }
+
+    /// The entry with this id (see `FileEntry::id`).
+    pub fn get(&self, id: &str) -> Option<&FileEntry> {
+        self.by_id.get(id).map(|&i| &self.raw[i])
     }
 
     pub fn rebuild(&mut self, v: &ViewSettings, filter: &str, collapsed: &HashSet<String>) {
@@ -106,16 +112,16 @@ impl Listing {
                 self.shown.extend_from_slice(&g.items);
             }
         }
-        self.by_name.clear();
-        self.by_name.reserve(self.raw.len());
+        self.by_id.clear();
+        self.by_id.reserve(self.raw.len());
         for (i, e) in self.raw.iter().enumerate() {
-            self.by_name.insert(e.name.clone(), i);
+            self.by_id.insert(e.id.clone(), i);
         }
         self.gen += 1;
     }
 
-    pub fn shown_pos(&self, name: &str) -> Option<usize> {
-        let target = *self.by_name.get(name)?;
+    pub fn shown_pos(&self, id: &str) -> Option<usize> {
+        let target = *self.by_id.get(id)?;
         self.shown.iter().position(|&i| i == target)
     }
 }

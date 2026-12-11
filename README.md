@@ -11,7 +11,7 @@ come back after a restart, grouping, split view and a keyboard-first workflow.
 - **Views**: Details (resizable, sortable columns), List, Icons (Ctrl+scroll to zoom).
 - **Grouping** by name, type, size or date, with collapsible headers; natural sorting (file2 before file10).
 - **Fast**: scanning runs on a worker thread, lists are virtualised, folders refresh themselves (file watching).
-- **Selection**: mouse, Shift/Ctrl, rubber band, keyboard, type-to-select, filter box (`*.png` globs work).
+- **Selection**: mouse, Shift/Ctrl, rubber band, keyboard, type-to-select, filter box (`*.png` globs work; the button next to it searches every subfolder too, results stream in with a Folder column).
 - **Real Windows behaviour**: copy/move/delete go through the Shell (progress dialog, conflict prompts, Recycle Bin),
   Explorer's own context menu under "More options…" (Shift+F10), Properties, Open with, drag files out to other apps,
   Cut/Copy/Paste with the real clipboard.

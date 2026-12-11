@@ -237,10 +237,12 @@ struct Cols {
     size: (f32, f32),
     ty: Option<(f32, f32)>,
     modified: Option<(f32, f32)>,
+    /// Search results: the subfolder each one is in.
+    folder: Option<(f32, f32)>,
     name_right: f32,
 }
 
-fn columns(left: f32, right: f32, v: &ViewSettings) -> Cols {
+fn columns(left: f32, right: f32, v: &ViewSettings, search: bool) -> Cols {
     let width = right - left;
     let details = v.mode == ViewMode::Details;
     let mut r = right - 12.0;
@@ -256,7 +258,14 @@ fn columns(left: f32, right: f32, v: &ViewSettings) -> Cols {
         r -= v.col_modified + 10.0;
         c
     });
-    Cols { size, ty, modified, name_right: r }
+    // Next to the name, and kept longer than the others when the window gets narrow: it's what tells results apart.
+    let folder = (details && search && r - left >= 260.0).then(|| {
+        let w = v.col_folder.min(r - left - 160.0);
+        let c = (r - w, r);
+        r -= w + 10.0;
+        c
+    });
+    Cols { size, ty, modified, folder, name_right: r }
 }
 
 pub struct PaneEnv<'a> {
@@ -294,7 +303,7 @@ enum Ev {
 }
 
 fn selected_paths(listing: &Listing, selected: &HashSet<String>) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = listing.raw.iter().filter(|e| selected.contains(&e.name)).map(|e| e.path.clone()).collect();
+    let mut v: Vec<PathBuf> = listing.raw.iter().filter(|e| selected.contains(&e.id)).map(|e| e.path.clone()).collect();
     v.sort();
     v
 }
@@ -330,12 +339,16 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     let eff_h = if mode == ViewMode::List { m.list_h() } else { m.details_h() };
     let text_font = FontId::proportional(m.font());
     let name_off = 12.0 + m.row_icon(eff_h) + 8.0;
-    let cols = columns(full.left(), full.left() + width, &pane.view);
+    let searching = pane.search.is_some();
+    let cols = columns(full.left(), full.left() + width, &pane.view, searching);
 
     if mode == ViewMode::Details {
         let (hr, _) = ui.allocate_exact_size(vec2(width, COL_HEADER_H), Sense::hover());
         ui.painter().line_segment([hr.left_bottom(), hr.right_bottom()], Stroke::new(1.0_f32, theme::border(&visuals)));
         let mut cells: Vec<(SortKey, f32, f32, bool)> = vec![(SortKey::Name, hr.left() + name_off, cols.name_right, false)];
+        if let Some((a, b)) = cols.folder {
+            cells.push((SortKey::Folder, a, b, true));
+        }
         if let Some((a, b)) = cols.modified {
             cells.push((SortKey::Modified, a, b, true));
         }
@@ -379,9 +392,10 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                     let slot = match key {
                         SortKey::Modified => &mut pane.view.col_modified,
                         SortKey::Type => &mut pane.view.col_type,
+                        SortKey::Folder => &mut pane.view.col_folder,
                         _ => &mut pane.view.col_size,
                     };
-                    *slot = (*slot - dx).clamp(60.0, 420.0);
+                    *slot = (*slot - dx).clamp(60.0, if key == SortKey::Folder { 700.0 } else { 420.0 });
                 }
             }
         }
@@ -449,8 +463,10 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             menus::background_menu(ui, env.cmds, &pane.view, env.clip_has_files, &pane.dir, env.templates, env.in_trash);
         });
 
-        if pane.listing.shown.is_empty() && !pane.loading {
-            let msg = if !pane.filter.is_empty() { "No items match the filter" } else { "This folder is empty" };
+        if pane.listing.shown.is_empty() && pane.is_searching() {
+            ui.painter().text(pos2(clip.center().x.min(content.center().x), content.top() + 70.0), Align2::CENTER_CENTER, "Searching…", FontId::proportional(15.0), dim);
+        } else if pane.listing.shown.is_empty() && !pane.loading {
+            let msg = if searching { "Nothing found in this folder or its subfolders" } else if !pane.filter.is_empty() { "No items match the filter" } else { "This folder is empty" };
             ui.painter().text(pos2(clip.center().x.min(content.center().x), content.top() + 70.0), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), dim);
         } else if pane.loading && pane.listing.shown.is_empty() {
             ui.painter().text(pos2(clip.center().x.min(content.center().x), content.top() + 70.0), Align2::CENTER_CENTER, "Loading…", FontId::proportional(15.0), dim);
@@ -504,9 +520,10 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let e = &pane.listing.raw[pane.listing.shown[k]];
             let rect = crect.translate(shift);
             let name = &e.name;
-            let selected = pane.selected.contains(name);
-            let is_cursor = active && pane.cursor.as_deref() == Some(name.as_str());
-            let resp = ui.interact(rect, base.with(name), Sense::click_and_drag());
+            let id = &e.id;
+            let selected = pane.selected.contains(id);
+            let is_cursor = active && pane.cursor.as_deref() == Some(id.as_str());
+            let resp = ui.interact(rect, base.with(id), Sense::click_and_drag());
             let mut drop_target = false;
             if let (Some(d), Some(p)) = (env.drag.as_mut(), ptr) {
                 if e.is_dir && clip.contains(p) && rect.contains(p) && !d.paths.contains(&e.path) {
@@ -533,7 +550,13 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             // Secondary text stays readable on the selection highlight.
             let sec_color = if selected { visuals.strong_text_color() } else { dim };
             let kind = fileicon::kind_of(&e.ext, e.is_dir);
-            let renaming = pane.rename.as_ref().is_some_and(|r| r.original == *name);
+            let renaming = pane.rename.as_ref().is_some_and(|r| r.id == *id);
+            // Search results: hovering tells where the item is.
+            let tip = match &e.folder {
+                Some(f) if !f.is_empty() => format!("{name}\nin {f}"),
+                Some(_) => format!("{name}\nin this folder"),
+                None => name.clone(),
+            };
 
             if mode == ViewMode::Icons {
                 let top = if m.minimal { 5.0 } else { 8.0 };
@@ -553,7 +576,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                     util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(13.0), text_color);
                 }
                 if !renaming {
-                    resp.clone().on_hover_text(name);
+                    resp.clone().on_hover_text(&tip);
                 }
             } else {
                 let icon_rect = Rect::from_center_size(pos2(rect.left() + 12.0 + row_icon / 2.0, rect.center().y), vec2(row_icon, row_icon));
@@ -573,14 +596,18 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                     util::name_elided(ui.painter(), pos2(name_x, rect.center().y), name_right - name_x, name, text_font.clone(), text_color);
                     if mode == ViewMode::List {
                         let full_w = e.name.chars().count();
-                        if full_w > m.label_chars {
-                            resp.clone().on_hover_text(name);
+                        if full_w > m.label_chars || e.folder.is_some() {
+                            resp.clone().on_hover_text(&tip);
                         }
                     }
                 }
                 if mode == ViewMode::Details {
                     if !e.is_dir {
                         ui.painter().text(pos2(cols.size.1, rect.center().y), Align2::RIGHT_CENTER, util::format_size(e.size), text_font.clone(), sec_color);
+                    }
+                    if let (Some((a, b)), Some(f)) = (cols.folder, &e.folder) {
+                        let (text, color) = if f.is_empty() { ("This folder", sec_color.gamma_multiply(0.7)) } else { (f.as_str(), sec_color) };
+                        util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, text, text_font.clone(), color);
                     }
                     if let Some((a, b)) = cols.modified {
                         util::text_elided(ui.painter(), pos2(a, rect.center().y), b - a, &util::format_time(e.modified), text_font.clone(), sec_color);
@@ -597,22 +624,23 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             }
 
             if resp.clicked() {
-                evs.push(Ev::Click(name.clone(), mods.shift, mods.command));
+                evs.push(Ev::Click(id.clone(), mods.shift, mods.command));
             }
             if resp.middle_clicked() && e.is_dir {
                 env.cmds.push(Cmd::OpenInNewTab(e.path.clone()));
             }
             if resp.secondary_clicked() && !selected {
-                evs.push(Ev::SelectOnly(name.clone()));
+                evs.push(Ev::SelectOnly(id.clone()));
             }
             if resp.drag_started_by(PointerButton::Primary) {
-                evs.push(Ev::DragStart(name.clone()));
+                evs.push(Ev::DragStart(id.clone()));
             }
             resp.context_menu(|ui| {
                 let targets = if selected { selected_paths(&pane.listing, &pane.selected) } else { vec![e.path.clone()] };
                 let single_dir = targets.len() == 1 && e.is_dir;
                 let open_with = if targets.len() == 1 && !e.is_dir && !env.in_trash { platform::open_with_apps(&e.ext) } else { Vec::new() };
                 let archive_ext = targets.len() == 1 && crate::archive::is_archive(&e.ext);
+                let location = (e.folder.is_some() && targets.len() == 1).then(|| targets[0].clone());
                 menus::item_menu(
                     ui,
                     env.cmds,
@@ -626,6 +654,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         archive: archive_ext,
                         sections: env.sections.to_vec(),
                         in_trash: env.in_trash,
+                        location,
                     },
                 );
             });
@@ -636,7 +665,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let cur = p - origin.to_vec2();
             let band_rect = Rect::from_two_pos(band.start, cur);
             ui.painter().rect(band_rect.translate(shift), 2.0, theme::select_fill(&visuals), Stroke::new(1.0_f32, accent), egui::StrokeKind::Middle);
-            let names: Vec<String> = pane.layout.hits(mode, w, band_rect).into_iter().map(|k| pane.listing.raw[pane.listing.shown[k]].name.clone()).collect();
+            let names: Vec<String> = pane.layout.hits(mode, w, band_rect).into_iter().map(|k| pane.listing.raw[pane.listing.shown[k]].id.clone()).collect();
             evs.push(Ev::Band(names));
         }
 
@@ -661,7 +690,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 pane.click(&n, shift, ctrl);
                 if double {
                     pane.last_click = None;
-                    if let Some(e) = pane.listing.by_name.get(&n).map(|&i| &pane.listing.raw[i]) {
+                    if let Some(e) = pane.listing.get(&n) {
                         env.cmds.push(Cmd::Open(e.path.clone()));
                     }
                 } else {

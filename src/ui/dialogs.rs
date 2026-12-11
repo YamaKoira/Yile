@@ -255,6 +255,7 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.add_space(8.0);
             ui.heading("Folders");
             ui.checkbox(&mut s.loose_files, "Mark folders that have loose files (files directly inside, not only subfolders)");
+            ui.checkbox(&mut s.search_subfolders, "Filter box searches subfolders too in new tabs (\"Include subfolders\")");
             ui.add_space(8.0);
             ui.heading("Thumbnails");
             ui.checkbox(&mut s.thumbnails, "Show thumbnails in Icons view (jpg, png, webp, gif, bmp, exe icons, videos)");

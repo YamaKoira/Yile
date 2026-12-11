@@ -427,6 +427,7 @@ impl YileApp {
             self.templates = v;
         }
         self.sync_views();
+        crate::workspace::pane::SEARCH_SUBFOLDERS_DEFAULT.store(self.settings.search_subfolders, std::sync::atomic::Ordering::Relaxed);
         let sc = self.scanner.clone();
         let mut timer = !self.shreds.is_empty();
         for p in self.ws.tab_mut().panes.iter_mut() {
@@ -1333,6 +1334,7 @@ impl YileApp {
                 let p = self.ws.pane_mut();
                 p.view.show_hidden = !p.view.show_hidden;
                 p.dirty = true;
+                p.search_changed(Instant::now(), 0);
             }
             Cmd::ToggleFoldersFirst => {
                 let p = self.ws.pane_mut();
@@ -1348,6 +1350,19 @@ impl YileApp {
                 let p = self.ws.pane_mut();
                 p.filter.clear();
                 p.dirty = true;
+                p.search_changed(Instant::now(), 0);
+            }
+            Cmd::ToggleRecursive => {
+                let p = self.ws.pane_mut();
+                p.recursive = !p.recursive;
+                p.search_changed(Instant::now(), 0);
+            }
+            Cmd::StopSearch => self.ws.pane_mut().stop_search(),
+            Cmd::OpenLocation(path) => {
+                if let Some(parent) = path.parent().map(|x| x.to_path_buf()) {
+                    self.nav(parent);
+                    self.ws.pane_mut().pending_select = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                }
             }
             Cmd::OpenSettings => self.show_settings = !self.show_settings,
         }
@@ -1583,11 +1598,18 @@ impl YileApp {
         }
         if let Err(e) = validate_name(&new) {
             self.toast(e, true);
-            self.ws.pane_mut().rename = Some(crate::workspace::pane::Rename { original: r.original, text, fresh: true });
+            self.ws.pane_mut().rename = Some(crate::workspace::pane::Rename { id: r.id, original: r.original, text, fresh: true });
             return;
         }
-        let dir = self.ws.pane().dir.clone();
-        let (from, to) = (dir.join(&r.original), dir.join(&new));
+        // In search results the item can be in a subfolder; its id is then its path below the searched folder.
+        let pane_dir = self.ws.pane().dir.clone();
+        let from = self.ws.pane().listing.get(&r.id).map(|e| e.path.clone()).unwrap_or_else(|| pane_dir.join(&r.original));
+        let dir = from.parent().map(|d| d.to_path_buf()).unwrap_or(pane_dir);
+        let to = dir.join(&new);
+        let new_id = match std::path::Path::new(&r.id).parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(rel) => rel.join(&new).to_string_lossy().into_owned(),
+            None => new.clone(),
+        };
         if to.exists() && !r.original.eq_ignore_ascii_case(&new) && from.is_dir() && to.is_dir() {
             // Renaming a folder onto an existing one merges them.
             self.spawn_op(OpRequest { kind: OpKind::Merge, sources: vec![from], dest: Some(to), record: false });
@@ -1597,8 +1619,8 @@ impl YileApp {
             // Don't trap the user in the editor: leave it and point at the item that already has that name.
             self.toast(format!("\"{new}\" already exists here."), true);
             let p = self.ws.pane_mut();
-            if p.listing.by_name.contains_key(&new) {
-                p.select_only(&new);
+            if p.listing.by_id.contains_key(&new_id) {
+                p.select_only(&new_id);
                 p.reveal = true;
             }
             return;
@@ -1607,7 +1629,7 @@ impl YileApp {
             Ok(()) => {
                 self.undo_push("Rename", Undo::Rename { from: from.clone(), to: to.clone() });
                 let p = self.ws.pane_mut();
-                p.pending_select = Some(new);
+                p.pending_select = Some(new_id);
                 p.reload(&self.scanner, true);
             }
             Err(e) => self.toast(format!("Couldn't rename: {e}"), true),

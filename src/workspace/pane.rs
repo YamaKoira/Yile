@@ -1,5 +1,5 @@
 use crate::{
-    files::scan::{ScanEvent, Scanner},
+    files::scan::{ScanEvent, Scanner, SearchJob, SearchProgress},
     model::{FileEntry, Listing, ViewMode, ViewSettings},
     nav::History,
     platform, places,
@@ -10,10 +10,27 @@ use std::{
     collections::HashSet,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::{atomic::{AtomicBool, Ordering}, Arc},
     time::{Duration, Instant},
 };
 
+/// Settings > "Include subfolders when filtering" (new panes start with it). Kept in sync by the app.
+pub static SEARCH_SUBFOLDERS_DEFAULT: AtomicBool = AtomicBool::new(false);
+
+/// A search through the subfolders (filter text + "Include subfolders"); the listing holds its results.
+pub struct Search {
+    /// The lower-cased filter text it searches for.
+    pub query: String,
+    pub hidden: bool,
+    pub progress: Arc<SearchProgress>,
+    /// The person pressed Stop.
+    pub stopped: bool,
+}
+
 pub struct Rename {
+    /// The entry being renamed (see `FileEntry::id`).
+    pub id: String,
+    /// Its name as it was.
     pub original: String,
     pub text: String,
     pub fresh: bool,
@@ -43,6 +60,12 @@ pub struct Pane {
     pub history: History,
     pub view: ViewSettings,
     pub filter: String,
+    /// The filter also searches every subfolder (the toggle next to the filter box).
+    pub recursive: bool,
+    /// Set while the listing shows search results instead of the folder's own items.
+    pub search: Option<Search>,
+    search_due: Option<Instant>,
+    prune_at: Option<Instant>,
     pub listing: Listing,
     pub collapsed: HashSet<String>,
     pub selected: HashSet<String>,
@@ -117,6 +140,10 @@ impl Pane {
             history: History::default(),
             view,
             filter: String::new(),
+            recursive: SEARCH_SUBFOLDERS_DEFAULT.load(Ordering::Relaxed),
+            search: None,
+            search_due: None,
+            prune_at: None,
             listing: Listing::default(),
             collapsed: HashSet::new(),
             selected: HashSet::new(),
@@ -173,6 +200,7 @@ impl Pane {
         }
         self.dir = dir;
         self.filter.clear();
+        self.end_search_state();
         self.clear_selection();
         self.last_click = None;
         self.rename = None;
@@ -226,12 +254,109 @@ impl Pane {
         if !silent {
             self.loading = true;
         }
-        sc.spawn(self.dir.clone(), self.id, self.gen);
+        match self.search.as_mut() {
+            Some(search) => {
+                search.progress.cancel.store(true, Ordering::Relaxed);
+                search.progress = Arc::new(SearchProgress::default());
+                search.stopped = false;
+                let job = SearchJob { root: self.dir.clone(), needle: search.query.clone(), show_hidden: search.hidden, progress: search.progress.clone() };
+                sc.spawn_search(job, self.id, self.gen);
+            }
+            None => sc.spawn(self.dir.clone(), self.id, self.gen),
+        }
     }
 
     pub fn mark_changed(&mut self, now: Instant) {
+        if self.search.is_some() {
+            // Re-walking a whole tree on every change in the folder would never settle; just drop results that are
+            // gone (deleted, moved away). F5 searches again.
+            if self.prune_at.is_none() {
+                self.prune_at = Some(now + Duration::from_millis(250));
+            }
+            return;
+        }
         if self.refresh_at.is_none() {
             self.refresh_at = Some(now + Duration::from_millis(250));
+        }
+    }
+
+    // ---- search through subfolders ---------------------------------------------------------------------------
+
+    /// What the search should be right now: (lower-cased text, show hidden), or None for the plain folder view.
+    fn wanted_search(&self) -> Option<(String, bool)> {
+        let q = self.filter.trim().to_lowercase();
+        (self.recursive && !q.is_empty() && !crate::trash::is_trash_dir(&self.dir)).then_some((q, self.view.show_hidden))
+    }
+
+    /// The filter text, the toggle or the hidden setting changed: search again soon (typing restarts the wait).
+    pub fn search_changed(&mut self, now: Instant, delay_ms: u64) {
+        self.search_due = Some(now + Duration::from_millis(delay_ms));
+    }
+
+    pub fn is_searching(&self) -> bool {
+        self.search.is_some() && self.scanning
+    }
+
+    pub fn stop_search(&mut self) {
+        if let Some(s) = self.search.as_mut() {
+            if self.scanning {
+                s.progress.cancel.store(true, Ordering::Relaxed);
+                s.stopped = true;
+            }
+        }
+    }
+
+    fn end_search_state(&mut self) {
+        if let Some(s) = self.search.take() {
+            s.progress.cancel.store(true, Ordering::Relaxed);
+        }
+        self.search_due = None;
+        self.prune_at = None;
+        if self.view.sort == crate::model::SortKey::Folder {
+            self.view.sort = crate::model::SortKey::Name;
+        }
+    }
+
+    fn apply_search(&mut self, sc: &Scanner) {
+        let want = self.wanted_search();
+        let have = self.search.as_ref().map(|s| (s.query.clone(), s.hidden));
+        if want == have {
+            return;
+        }
+        let was_search = self.search.is_some();
+        self.clear_selection();
+        self.rename = None;
+        self.reset_scroll = true;
+        self.refresh_again = false;
+        match want {
+            Some((query, hidden)) => {
+                if let Some(s) = self.search.take() {
+                    s.progress.cancel.store(true, Ordering::Relaxed);
+                }
+                self.search = Some(Search { query, hidden, progress: Arc::new(SearchProgress::default()), stopped: false });
+                self.listing.clear();
+                self.layout = LayoutCache::default();
+                self.start_scan(sc, false);
+            }
+            None if was_search => {
+                self.end_search_state();
+                // Back to the folder's own items; the results stay up until they arrive.
+                self.start_scan(sc, true);
+            }
+            None => {}
+        }
+    }
+
+    fn prune_gone(&mut self) {
+        // Checking every result costs a disk call each; past this many, wait for F5 instead.
+        if self.listing.raw.len() > 20_000 {
+            return;
+        }
+        let before = self.listing.raw.len();
+        self.listing.raw.retain(|e| std::fs::symlink_metadata(&e.path).is_ok());
+        if self.listing.raw.len() != before {
+            self.rebuild();
+            self.prune_selection();
         }
     }
 
@@ -279,15 +404,15 @@ impl Pane {
                 }
                 self.rebuild();
                 self.prune_selection();
-                if let Some(name) = self.pending_select.take() {
-                    if self.listing.by_name.contains_key(&name) {
+                if let Some(id) = self.pending_select.take() {
+                    if let Some(name) = self.listing.get(&id).map(|e| e.name.clone()) {
                         self.selected.clear();
-                        self.selected.insert(name.clone());
-                        self.anchor = Some(name.clone());
-                        self.cursor = Some(name.clone());
+                        self.selected.insert(id.clone());
+                        self.anchor = Some(id.clone());
+                        self.cursor = Some(id.clone());
                         self.reveal = true;
                         if self.pending_rename {
-                            self.rename = Some(Rename { original: name.clone(), text: name, fresh: true });
+                            self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true });
                         }
                         self.refresh_selection_summary();
                     }
@@ -302,6 +427,16 @@ impl Pane {
     }
 
     pub fn tick(&mut self, sc: &Scanner, now: Instant) {
+        if self.search_due.is_some_and(|t| now >= t) {
+            self.search_due = None;
+            self.apply_search(sc);
+        }
+        if self.prune_at.is_some_and(|t| now >= t) {
+            self.prune_at = None;
+            if self.search.is_some() {
+                self.prune_gone();
+            }
+        }
         if let Some(t) = self.refresh_at {
             if now >= t {
                 self.refresh_at = None;
@@ -314,7 +449,7 @@ impl Pane {
     }
 
     pub fn needs_timer(&self) -> bool {
-        self.refresh_at.is_some() || (self.dirty && self.scanning)
+        self.refresh_at.is_some() || self.search_due.is_some() || self.prune_at.is_some() || (self.dirty && self.scanning)
     }
 
     pub fn rebuild(&mut self) {
@@ -330,7 +465,7 @@ impl Pane {
         let (mut count, mut dirs, mut bytes) = (0, 0, 0u64);
         if !self.selected.is_empty() {
             for e in &self.listing.raw {
-                if self.selected.contains(&e.name) {
+                if self.selected.contains(&e.id) {
                     count += 1;
                     if e.is_dir {
                         dirs += 1;
@@ -346,7 +481,7 @@ impl Pane {
     }
 
     fn prune_selection(&mut self) {
-        let by = &self.listing.by_name;
+        let by = &self.listing.by_id;
         self.selected.retain(|n| by.contains_key(n));
         if self.cursor.as_ref().is_some_and(|n| !by.contains_key(n)) {
             self.cursor = None;
@@ -389,7 +524,7 @@ impl Pane {
         }
         let (lo, hi) = (from_pos.min(to_pos), from_pos.max(to_pos));
         for k in lo..=hi {
-            self.selected.insert(self.listing.raw[self.listing.shown[k]].name.clone());
+            self.selected.insert(self.listing.raw[self.listing.shown[k]].id.clone());
         }
         if self.anchor.is_none() {
             self.anchor = Some(to.to_owned());
@@ -407,19 +542,19 @@ impl Pane {
     }
 
     pub fn select_all(&mut self) {
-        self.selected = self.listing.shown.iter().map(|&i| self.listing.raw[i].name.clone()).collect();
+        self.selected = self.listing.shown.iter().map(|&i| self.listing.raw[i].id.clone()).collect();
         self.refresh_selection_summary();
     }
 
     pub fn invert_selection(&mut self) {
-        let all: HashSet<String> = self.listing.shown.iter().map(|&i| self.listing.raw[i].name.clone()).collect();
+        let all: HashSet<String> = self.listing.shown.iter().map(|&i| self.listing.raw[i].id.clone()).collect();
         self.selected = all.difference(&self.selected).cloned().collect();
         self.refresh_selection_summary();
     }
 
     pub fn select_group(&mut self, gi: usize) {
         if let Some(g) = self.listing.groups.get(gi) {
-            self.selected = g.items.iter().map(|&i| self.listing.raw[i].name.clone()).collect();
+            self.selected = g.items.iter().map(|&i| self.listing.raw[i].id.clone()).collect();
             self.refresh_selection_summary();
         }
     }
@@ -457,7 +592,7 @@ impl Pane {
             (Step::PageUp, Some(p)) => p.saturating_sub(self.page_rows.max(1)),
             (Step::PageDown, Some(p)) => (p + self.page_rows.max(1)).min(n - 1),
         };
-        let name = self.listing.raw[self.listing.shown[target]].name.clone();
+        let name = self.listing.raw[self.listing.shown[target]].id.clone();
         if shift {
             self.select_range(&name, false);
         } else if ctrl {
@@ -489,7 +624,7 @@ impl Pane {
             let k = (start + off) % n;
             let e = &self.listing.raw[self.listing.shown[k]];
             if e.key.starts_with(&buf) {
-                let name = e.name.clone();
+                let name = e.id.clone();
                 self.select_only(&name);
                 self.reveal = true;
                 return;
@@ -498,7 +633,7 @@ impl Pane {
     }
 
     pub fn selected_entries(&self) -> Vec<&FileEntry> {
-        self.listing.raw.iter().filter(|e| self.selected.contains(&e.name)).collect()
+        self.listing.raw.iter().filter(|e| self.selected.contains(&e.id)).collect()
     }
 
     pub fn selected_paths(&self) -> Vec<PathBuf> {
@@ -511,9 +646,10 @@ impl Pane {
         if self.selected.len() != 1 {
             return false;
         }
-        let name = self.selected.iter().next().cloned().unwrap_or_default();
-        self.cursor = Some(name.clone());
-        self.rename = Some(Rename { original: name.clone(), text: name, fresh: true });
+        let id = self.selected.iter().next().cloned().unwrap_or_default();
+        let Some(name) = self.listing.get(&id).map(|e| e.name.clone()) else { return false };
+        self.cursor = Some(id.clone());
+        self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true });
         self.reveal = true;
         true
     }
@@ -592,6 +728,51 @@ mod tests {
         pump(&mut p, &sc, &rx);
         assert_eq!(p.dir, root.join("child"));
         assert!(p.go(root.join("nope"), &sc, true).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn subfolder_search_comes_and_goes() {
+        let root = std::env::temp_dir().join(format!("yile-psearch-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("x")).unwrap();
+        std::fs::create_dir_all(root.join("y")).unwrap();
+        std::fs::write(root.join("x/note.txt"), b"1").unwrap();
+        std::fs::write(root.join("y/note.txt"), b"22").unwrap();
+        std::fs::write(root.join("other.txt"), b"3").unwrap();
+        let (sc, rx) = Scanner::new(Arc::new(|| {}));
+        let mut p = Pane::new(1, root.clone(), ViewSettings::default());
+        p.load(&sc);
+        pump(&mut p, &sc, &rx);
+        assert_eq!(p.listing.shown.len(), 3);
+
+        p.recursive = true;
+        p.filter = "note".into();
+        let now = Instant::now();
+        p.search_changed(now, 0);
+        p.tick(&sc, now);
+        assert!(p.search.is_some());
+        pump(&mut p, &sc, &rx);
+        p.rebuild();
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut ids: Vec<String> = p.listing.shown.iter().map(|&i| p.listing.raw[i].id.clone()).collect();
+        ids.sort();
+        assert_eq!(ids, [format!("x{sep}note.txt"), format!("y{sep}note.txt")]);
+        // Same name, still two separate items.
+        p.select_all();
+        assert_eq!(p.sel_count, 2);
+        assert_eq!(p.sel_bytes, 3);
+        p.click(&format!("y{sep}note.txt"), false, false);
+        assert_eq!(p.selected_paths(), [root.join("y").join("note.txt")]);
+        assert!(p.begin_rename());
+        assert_eq!(p.rename.as_ref().unwrap().original, "note.txt");
+
+        // Toggle off: back to the folder's own items.
+        p.recursive = false;
+        p.search_changed(now, 0);
+        p.tick(&sc, now);
+        assert!(p.search.is_none());
+        pump(&mut p, &sc, &rx);
+        assert_eq!(p.listing.raw.len(), 3);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -100,6 +100,11 @@ pub enum Cmd {
     FocusPath,
     FocusFilter,
     ClearFilter,
+    /// The filter also searches every subfolder (on/off).
+    ToggleRecursive,
+    StopSearch,
+    /// Go to the folder an item (a search result) is in and select it.
+    OpenLocation(PathBuf),
     OpenSettings,
     OpenTrash,
     TrashRestore,

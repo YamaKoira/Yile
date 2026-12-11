@@ -118,6 +118,8 @@ pub struct Settings {
     pub thumbnails: bool,
     /// Folders with files directly inside them get a sheet of paper on their icon.
     pub loose_files: bool,
+    /// New tabs start with "Include subfolders" on in the filter box.
+    pub search_subfolders: bool,
     pub thumb_cache_on_drive: bool,
     pub confirm_trash: bool,
     pub native_drag_out: bool,
@@ -147,6 +149,7 @@ impl Default for Settings {
             drag_toggle: DragToggle::ThreadState,
             thumbnails: true,
             loose_files: true,
+            search_subfolders: false,
             thumb_cache_on_drive: true,
             confirm_trash: false,
             native_drag_out: true,

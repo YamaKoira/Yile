@@ -20,6 +20,8 @@ pub enum Glyph {
     SortUp,
     SortDown,
     Trash,
+    /// A little folder tree: "include subfolders".
+    Subfolders,
 }
 
 pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
@@ -122,6 +124,16 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
         }
         Glyph::SortDown => {
             line(vec![v(-0.18, -0.08), v(0.0, 0.1), v(0.18, -0.08)]);
+        }
+        Glyph::Subfolders => {
+            // Parent box at the top left, a trunk going down, two branches to child boxes.
+            let boxed = |x: f32, y: f32, w: f32, h: f32| line(vec![v(x, y), v(x + w, y), v(x + w, y + h), v(x, y + h), v(x, y)]);
+            boxed(-0.34, -0.34, 0.3, 0.2);
+            line(vec![v(-0.24, -0.14), v(-0.24, 0.24)]);
+            line(vec![v(-0.24, 0.0), v(-0.02, 0.0)]);
+            line(vec![v(-0.24, 0.24), v(-0.02, 0.24)]);
+            boxed(-0.02, -0.08, 0.34, 0.16);
+            boxed(-0.02, 0.16, 0.34, 0.16);
         }
     }
 }

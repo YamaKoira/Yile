@@ -1,7 +1,21 @@
-use crate::{nav::drive_key, platform::DriveInfo, ui::util::format_size, workspace::pane::Pane};
+use crate::{cmd::Cmd, nav::drive_key, platform::DriveInfo, ui::util::format_size, workspace::pane::Pane};
 use eframe::egui::{Align, Layout, RichText, Ui};
+use std::sync::atomic::Ordering;
 
-pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, shreds: &[std::sync::Arc<crate::progress::Progress>]) {
+/// 12345 -> "12 345" (thin groups read better in a status line).
+fn grouped(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('\u{202F}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, shreds: &[std::sync::Arc<crate::progress::Progress>], cmds: &mut Vec<Cmd>) {
     ui.horizontal_centered(|ui| {
         ui.add_space(10.0);
         let l = &pane.listing;
@@ -20,7 +34,25 @@ pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, 
             }
         }
         ui.label(RichText::new(text).small());
-        if pane.loading {
+        if let Some(search) = &pane.search {
+            let folders = grouped(search.progress.folders.load(Ordering::Relaxed));
+            let word = |n: &str| if n == "1" { "folder" } else { "folders" };
+            if pane.is_searching() {
+                ui.spinner();
+                ui.label(RichText::new(format!("Searching… {folders} {}", word(&folders))).small().weak());
+                if ui.small_button("Stop").on_hover_text("Stop searching (keeps what was found)").clicked() {
+                    cmds.push(Cmd::StopSearch);
+                }
+            } else {
+                let mut done = format!("Searched {folders} {}", word(&folders));
+                if search.progress.capped.load(Ordering::Relaxed) {
+                    done.push_str(&format!(" (stopped at {} results)", grouped(crate::files::scan::SEARCH_CAP)));
+                } else if search.stopped {
+                    done.push_str(" (stopped)");
+                }
+                ui.label(RichText::new(done).small().weak());
+            }
+        } else if pane.loading {
             ui.label(RichText::new("Loading…").small().weak());
         }
         if let Some((label, fraction)) = crate::progress::combined(shreds) {

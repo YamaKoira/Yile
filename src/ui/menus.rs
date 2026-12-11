@@ -17,6 +17,8 @@ pub struct ItemMenu {
     /// Titles of the sidebar groups a bookmark can go into.
     pub sections: Vec<String>,
     pub in_trash: bool,
+    /// A search result: offer "Open file location" (go to its folder and select it).
+    pub location: Option<PathBuf>,
 }
 
 fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
@@ -114,6 +116,11 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         });
         if cfg!(windows) && !m.in_trash && crate::wallpaper::is_picture(&first) {
             wallpaper_menu(ui, cmds, &first);
+        }
+    }
+    if let Some(p) = &m.location {
+        if item(ui, "Open file location", "") {
+            cmds.push(Cmd::OpenLocation(p.clone()));
         }
     }
     ui.separator();

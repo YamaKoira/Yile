@@ -15,6 +15,8 @@ pub enum SortKey {
     Modified,
     Type,
     Size,
+    /// The Folder column of search results (subfolder relative to the searched folder).
+    Folder,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -47,6 +49,7 @@ impl SortKey {
             SortKey::Modified => "Date modified",
             SortKey::Type => "Type",
             SortKey::Size => "Size",
+            SortKey::Folder => "Folder",
         }
     }
 }
@@ -77,6 +80,7 @@ pub struct ViewSettings {
     pub col_modified: f32,
     pub col_type: f32,
     pub col_size: f32,
+    pub col_folder: f32,
 }
 
 impl Default for ViewSettings {
@@ -91,6 +95,7 @@ impl Default for ViewSettings {
             col_modified: 150.0,
             col_type: 140.0,
             col_size: 90.0,
+            col_folder: 220.0,
         }
     }
 }

@@ -120,6 +120,7 @@ pub fn all_entries() -> Vec<crate::model::FileEntry> {
             if counts.get(&e.key).copied().unwrap_or(0) > 1 {
                 e.name = format!("{} ({label})", e.name);
                 e.key = e.name.to_lowercase();
+                e.id = e.name.clone();
             }
             e
         })

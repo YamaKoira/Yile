@@ -7,6 +7,9 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct FileEntry {
     pub name: String,
+    /// What selection, the cursor and renaming go by: the name, except in search results, where it is the path
+    /// relative to the searched folder (two results can share a name).
+    pub id: String,
     /// Lower-cased name, used for ordering and filtering.
     pub key: String,
     pub path: PathBuf,
@@ -19,6 +22,8 @@ pub struct FileEntry {
     pub ext: String,
     /// In a trash: where the item was deleted from (its full original path).
     pub origin: Option<String>,
+    /// In search results: the folder it is in, relative to the searched folder ("" = the searched folder itself).
+    pub folder: Option<String>,
 }
 
 impl FileEntry {
@@ -33,6 +38,7 @@ impl FileEntry {
                 key: name.to_lowercase(),
                 ext: if is_dir { String::new() } else { ext_of(&name) },
                 hidden: name.starts_with('.'),
+                id: name.clone(),
                 name,
                 path,
                 is_dir,
@@ -40,6 +46,7 @@ impl FileEntry {
                 size: 0,
                 modified: None,
                 origin: None,
+                folder: None,
             });
         };
         let mut is_link = false;
@@ -54,6 +61,7 @@ impl FileEntry {
         Some(Self {
             key: name.to_lowercase(),
             ext: if is_dir { String::new() } else { ext_of(&name) },
+            id: name.clone(),
             name,
             path,
             is_dir,
@@ -62,6 +70,7 @@ impl FileEntry {
             size: if is_dir { 0 } else { md.len() },
             modified: md.modified().ok(),
             origin: None,
+            folder: None,
         })
     }
 
@@ -70,6 +79,7 @@ impl FileEntry {
     pub fn synthetic(name: &str, is_dir: bool, size: u64, modified: Option<SystemTime>) -> Self {
         Self {
             name: name.to_owned(),
+            id: name.to_owned(),
             key: name.to_lowercase(),
             path: PathBuf::from(name),
             is_dir,
@@ -79,7 +89,15 @@ impl FileEntry {
             modified,
             ext: if is_dir { String::new() } else { ext_of(name) },
             origin: None,
+            folder: None,
         }
+    }
+
+    /// Turns an entry found `rel_folder` below the searched folder into a search result.
+    pub fn into_result(mut self, rel_folder: &str) -> Self {
+        self.id = if rel_folder.is_empty() { self.name.clone() } else { format!("{rel_folder}{}{}", std::path::MAIN_SEPARATOR, self.name) };
+        self.folder = Some(rel_folder.to_owned());
+        self
     }
 }
 

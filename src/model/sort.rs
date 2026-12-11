@@ -80,6 +80,10 @@ pub fn compare(a: &FileEntry, b: &FileEntry, key: SortKey, ascending: bool, fold
             folder(a).cmp(&folder(b)).then_with(by_name)
         }
         SortKey::Type => a.ext.cmp(&b.ext).then_with(by_name),
+        SortKey::Folder => {
+            let folder = |e: &FileEntry| e.folder.as_deref().map(str::to_lowercase).unwrap_or_default();
+            natural_cmp(&folder(a), &folder(b)).then_with(by_name)
+        }
     };
     if ascending {
         o

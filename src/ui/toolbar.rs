@@ -38,7 +38,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
             cmds.push(Cmd::Refresh);
         }
         ui.add_space(4.0);
-        let right_w = 440.0;
+        let right_w = 476.0;
         let path_w = (ui.available_width() - right_w).max(180.0);
         pathbar(ui, path_w, pane, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag);
         ui.add_space(6.0);
@@ -51,11 +51,18 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         }
         if resp.changed() {
             pane.dirty = true;
+            // Typing restarts the wait; the search begins once the text stops changing for a moment.
+            pane.search_changed(std::time::Instant::now(), 300);
         }
         if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             pane.filter.clear();
             pane.dirty = true;
+            pane.search_changed(std::time::Instant::now(), 0);
             resp.surrender_focus();
+        }
+        let tip = if pane.recursive { "Include subfolders: on\nThe filter searches every folder below this one" } else { "Include subfolders: off\nThe filter only looks in this folder" };
+        if icon_button(ui, Glyph::Subfolders, tip, true, pane.recursive).clicked() {
+            cmds.push(Cmd::ToggleRecursive);
         }
         ui.add_space(4.0);
         for (m, g) in [(ViewMode::Details, Glyph::Details), (ViewMode::List, Glyph::List), (ViewMode::Icons, Glyph::Icons)] {
