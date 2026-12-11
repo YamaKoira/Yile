@@ -21,11 +21,23 @@ set "YILE_RUNNING="
 for /f "tokens=1 delims=," %%A in ('tasklist /FI "IMAGENAME eq yile.exe" /FO CSV /NH') do (
     if /I "%%~A"=="yile.exe" set "YILE_RUNNING=1"
 )
-if defined YILE_RUNNING (
-    echo Please close Yile before uninstalling.
-    pause
-    exit /b 1
-)
+if not defined YILE_RUNNING goto yile_closed
+:: Ask Yile to close normally first (like clicking X), so the open tabs are saved; force it only if it won't.
+echo Closing Yile...
+taskkill /IM yile.exe >nul 2>&1
+set /a YILE_WAIT=0
+:wait_yile
+tasklist /FI "IMAGENAME eq yile.exe" /NH 2>nul | find /I "yile.exe" >nul
+if errorlevel 1 goto yile_closed
+set /a YILE_WAIT+=1
+if %YILE_WAIT% GEQ 10 goto force_yile
+ping -n 2 127.0.0.1 >nul
+goto wait_yile
+:force_yile
+echo Yile didn't close by itself; closing it forcefully.
+taskkill /F /IM yile.exe >nul 2>&1
+ping -n 2 127.0.0.1 >nul
+:yile_closed
 
 echo.
 echo This will remove Yile from:

@@ -27,7 +27,7 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
     for (i, tab) in ws.tabs.iter().enumerate() {
         let r = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(tab_w - 2.0, h - 4.0));
         x += tab_w;
-        let resp = ui.interact(r, ui.id().with(("tab", tab.id)), Sense::click());
+        let resp = ui.interact(r, ui.id().with(("tab", tab.id)), Sense::click_and_drag());
         let active = i == ws.active;
         let fill = if active { v.extreme_bg_color } else if resp.hovered() { theme::hover_fill(&v) } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(r, eframe::egui::Rounding { nw: 7.0, ne: 7.0, sw: 0.0, se: 0.0 }, fill);
@@ -61,6 +61,7 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         if resp.middle_clicked() {
             cmds.push(Cmd::CloseTab(i));
         }
+        drag_out(ui, &resp, strip, &tab.title(), i, n, tab_w, bar.left() + 6.0, cmds);
         let full = dir.to_string_lossy().into_owned();
         resp.clone().on_hover_text(full);
         resp.context_menu(|ui| {
@@ -94,5 +95,57 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
     glyphs::paint(ui.painter(), pr.shrink(5.0), Glyph::Plus, v.text_color());
     if pr_resp.on_hover_text("New tab (Ctrl+T)").clicked() {
         cmds.push(Cmd::NewTab);
+    }
+}
+
+/// Drag a tab off the tab bar (anywhere: further down the window, or outside it) and let go: it opens in a new window
+/// at that spot, like browser tabs. A label follows the pointer while dragging.
+/// Along the tab bar it slides the tab to a new place instead, with a marker showing where it will land.
+#[allow(clippy::too_many_arguments)]
+fn drag_out(ui: &Ui, resp: &eframe::egui::Response, strip: Rect, title: &str, i: usize, n: usize, tab_w: f32, first_x: f32, cmds: &mut Vec<Cmd>) {
+    use eframe::egui::{Id, LayerId, Order};
+    let key = resp.id.with("drag_out_pos");
+    if resp.dragged() {
+        // The pointer can be outside the window by now; keep the last place it was seen.
+        if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+            ui.data_mut(|d| d.insert_temp(key, p));
+        }
+    }
+    let Some(p) = ui.data(|d| d.get_temp::<eframe::egui::Pos2>(key)) else { return };
+    let away = !strip.expand(24.0).contains(p);
+    // The gap (0..=n) the pointer is nearest to, while sliding along the bar.
+    let gap = (((p.x - first_x) / tab_w).round().max(0.0) as usize).min(n);
+    // Taking tab i out first shifts the later gaps down by one; dropping next to itself changes nothing.
+    let target = if gap > i { gap - 1 } else { gap };
+    if resp.dragged() && !away && target != i {
+        let x = first_x + gap as f32 * tab_w - 1.0;
+        let painter = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::new("yile_tab_slot")));
+        painter.rect_filled(Rect::from_min_max(eframe::egui::pos2(x - 1.5, strip.top() + 5.0), eframe::egui::pos2(x + 1.5, strip.bottom() - 2.0)), 1.5, theme::accent(ui.visuals().dark_mode));
+    }
+    if resp.dragged() {
+        let painter = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, Id::new("yile_tab_drag")));
+        let v = ui.visuals();
+        let text = if !away {
+            title.to_owned()
+        } else if n > 1 {
+            format!("{title}  →  new window")
+        } else {
+            format!("{title}  (the only tab)")
+        };
+        let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), v.text_color());
+        let rect = Rect::from_min_size(p + vec2(14.0, 10.0), galley.size() + vec2(16.0, 8.0));
+        painter.rect_filled(rect, 6.0, v.extreme_bg_color);
+        painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, theme::accent(v.dark_mode)));
+        painter.galley(rect.min + vec2(8.0, 4.0), galley, v.text_color());
+    }
+    if resp.drag_stopped() {
+        ui.data_mut(|d| d.remove::<eframe::egui::Pos2>(key));
+        if !away && target != i {
+            cmds.push(Cmd::MoveTab(i, target));
+        } else if away && n > 1 {
+            // Screen position: the window's own corner plus where the pointer is inside it.
+            let origin = ui.input(|i| i.viewport().outer_rect).map(|r| r.min).unwrap_or_default();
+            cmds.push(Cmd::DetachTabAt(i, [origin.x + p.x - 40.0, origin.y + p.y - 20.0]));
+        }
     }
 }

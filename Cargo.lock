@@ -564,8 +564,6 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.29.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53eafabcce0cb2325a59a98736efe0bf060585b437763f8c476957fb274bb974"
 dependencies = [
  "ahash",
  "emath",
@@ -3504,7 +3502,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "yile"
-version = "0.5.1"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "clipboard-win",
@@ -3515,6 +3513,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "ttf-parser",
  "windows 0.58.0",
  "windows-core 0.58.0",
  "winresource",

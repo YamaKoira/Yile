@@ -34,12 +34,12 @@ pub fn draw(app: &mut YileApp, ctx: &Context, cmds: &mut Vec<Cmd>) {
     });
 
     egui::TopBottomPanel::bottom("status").exact_height(26.0).show(ctx, |ui| {
-        status::show(ui, app.ws.pane(), &app.drives, app.ops_running, app.progress.as_deref());
+        status::show(ui, app.ws.pane(), &app.drives, app.ops_running, &app.shreds);
     });
 
     let side = egui::SidePanel::left("sidebar").resizable(true).default_width(app.sidebar_width).width_range(160.0..=420.0).frame(Frame::none().fill(v.panel_fill)).show(ctx, |ui| {
         let current = app.ws.pane().dir.clone();
-        let mut env = sidebar::SideEnv { cfg: &mut app.sidebar, drives: &app.drives, current: &current, cmds: &mut *cmds, drag: &mut app.drag, side_drag: &mut app.side_drag, changed: &mut app.sidebar_changed, trash_dirs: &app.trash_dirs };
+        let mut env = sidebar::SideEnv { cfg: &mut app.sidebar, drives: &app.drives, current: &current, cmds: &mut *cmds, drag: &mut app.drag, side_drag: &mut app.side_drag, changed: &mut app.sidebar_changed, trash_dirs: &app.trash_dirs, loose: app.settings.loose_files };
         sidebar::show(ui, &mut env);
     });
     app.sidebar_width = side.response.rect.width();
@@ -60,7 +60,7 @@ pub fn draw(app: &mut YileApp, ctx: &Context, cmds: &mut Vec<Cmd>) {
             };
             app.pane_rects.push(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-            let mut env = pane_view::PaneEnv { cmds: &mut *cmds, drag: &mut app.drag, cut: &app.cut, clip_has_files: app.clip_has_files, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: i == active, split: n > 1 };
+            let mut env = pane_view::PaneEnv { cmds: &mut *cmds, drag: &mut app.drag, cut: &app.cut, clip_has_files: app.clip_has_files, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, loose: app.settings.loose_files, thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: i == active, split: n > 1 };
             let pane = &mut app.ws.tab_mut().panes[i];
             env.in_trash = crate::trash::is_trash_dir(&pane.dir);
             let out = pane_view::show(&mut child, pane, &mut env);

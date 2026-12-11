@@ -2,6 +2,21 @@ use crate::config;
 use directories::UserDirs;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::RwLock;
+
+/// The Home folder chosen in Settings (None: the Windows user folder).
+static HOME: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Use `path` as Home (blank = the Windows user folder).
+pub fn set_home(path: &str) {
+    let path = path.trim();
+    *HOME.write().unwrap() = (!path.is_empty()).then(|| PathBuf::from(path));
+}
+
+/// The Windows user folder (C:\\Users\\you).
+pub fn profile_dir() -> PathBuf {
+    UserDirs::new().map(|u| u.home_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PlaceKind {
@@ -31,7 +46,7 @@ pub fn load_places() -> Vec<Place> {
             }
         }
     };
-    add("Home", Some(u.home_dir().to_path_buf()), PlaceKind::Home);
+    add("Home", Some(home_dir()), PlaceKind::Home);
     add("Desktop", u.desktop_dir().map(|p| p.to_path_buf()), PlaceKind::Desktop);
     add("Documents", u.document_dir().map(|p| p.to_path_buf()), PlaceKind::Documents);
     add("Downloads", u.download_dir().map(|p| p.to_path_buf()), PlaceKind::Downloads);
@@ -41,8 +56,12 @@ pub fn load_places() -> Vec<Place> {
     out
 }
 
+/// Home: the folder chosen in Settings if it exists, otherwise the Windows user folder.
 pub fn home_dir() -> PathBuf {
-    UserDirs::new().map(|u| u.home_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }))
+    match HOME.read().unwrap().as_ref() {
+        Some(p) if p.is_dir() => p.clone(),
+        _ => profile_dir(),
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

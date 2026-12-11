@@ -29,6 +29,35 @@ fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
     }
 }
 
+/// Set as wallpaper… > Set as wallpaper (every monitor) / On monitor… / Fit…
+pub fn wallpaper_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, picture: &std::path::Path) {
+    ui.menu_button("Set as wallpaper…", |ui| {
+        let info = crate::wallpaper::cached_info();
+        if item(ui, "Set as wallpaper", "") {
+            cmds.push(Cmd::SetWallpaper(picture.to_path_buf(), None));
+        }
+        ui.menu_button("On monitor…", |ui| {
+            if info.monitors.is_empty() {
+                ui.label("No monitors found");
+            }
+            for monitor in &info.monitors {
+                if item(ui, &monitor.label, "") {
+                    cmds.push(Cmd::SetWallpaper(picture.to_path_buf(), Some(monitor.id.clone())));
+                }
+            }
+        });
+        ui.menu_button("Fit…", |ui| {
+            for fit in crate::wallpaper::Fit::ALL {
+                if ui.radio(info.fit == Some(fit), fit.label()).clicked() {
+                    cmds.push(Cmd::SetWallpaperFit(fit));
+                    ui.close_menu();
+                }
+            }
+            ui.label(egui::RichText::new("Windows uses one fit for every monitor.").weak().small());
+        });
+    });
+}
+
 fn item_enabled(ui: &mut Ui, enabled: bool, text: &str, shortcut: &str) -> bool {
     ui.add_enabled_ui(enabled, |ui| item(ui, text, shortcut)).inner
 }
@@ -83,6 +112,9 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
                 ui.close_menu();
             }
         });
+        if cfg!(windows) && !m.in_trash && crate::wallpaper::is_picture(&first) {
+            wallpaper_menu(ui, cmds, &first);
+        }
     }
     ui.separator();
     if item(ui, "Cut", "Ctrl+X") {

@@ -53,6 +53,19 @@ pub struct SidebarCfg {
 }
 
 impl SidebarCfg {
+    /// Point the sidebar's Home entries at `home` (after the Home folder setting changed). True if one changed.
+    pub fn set_home(&mut self, home: &std::path::Path) -> bool {
+        let home = home.to_string_lossy().into_owned();
+        let mut changed = false;
+        for item in self.sections.iter_mut().flat_map(|s| s.items.iter_mut()).filter(|i| i.home) {
+            if item.path != home {
+                item.path = home.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn defaults(places: &[Place], bookmarks: &[Bookmark]) -> Self {
         let mut place_items: Vec<SideItem> = places
             .iter()

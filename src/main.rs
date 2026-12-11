@@ -5,6 +5,9 @@ mod archive;
 mod cmd;
 mod config;
 mod files;
+mod fontfix;
+mod loose;
+mod wallpaper;
 mod model;
 mod nav;
 mod places;
@@ -33,7 +36,40 @@ fn install_panic_hook() {
     }));
 }
 
+/// `--pos x,y` (given when a tab is dragged out into a new window).
+fn arg_pos() -> Option<[f32; 2]> {
+    let args: Vec<String> = std::env::args().collect();
+    let at = args.iter().position(|a| a == "--pos")?;
+    let (x, y) = args.get(at + 1)?.split_once(',')?;
+    Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
+}
+
+/// `yile --version`. Yile has no console window of its own, so on Windows it borrows the one it was started from.
+fn print_version() {
+    let text = format!("Yile {}\n", env!("CARGO_PKG_VERSION"));
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn AttachConsole(process: u32) -> i32;
+        }
+        // SAFETY: plain Win32 call; ATTACH_PARENT_PROCESS = the console of whoever started us.
+        if unsafe { AttachConsole(u32::MAX) } != 0 {
+            if let Ok(mut console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+                let _ = console.write_all(text.as_bytes());
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    print!("{text}");
+}
+
 fn main() -> eframe::Result<()> {
+    if std::env::args().nth(1).is_some_and(|a| a == "--version" || a == "-V") {
+        print_version();
+        return Ok(());
+    }
     install_panic_hook();
     let settings = settings::Settings::load();
     let session = session::Session::load();
@@ -51,6 +87,10 @@ fn main() -> eframe::Result<()> {
         if w.maximized {
             vp = vp.with_maximized(true);
         }
+    }
+    // A tab dragged out of another window: open where it was dropped.
+    if let Some([x, y]) = arg_pos() {
+        vp = vp.with_position([x, y]).with_maximized(false);
     }
     let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
     eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, std::env::args_os().nth(1).filter(|a| !a.is_empty()).map(std::path::PathBuf::from))))))

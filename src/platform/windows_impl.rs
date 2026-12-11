@@ -173,8 +173,33 @@ pub fn open_path(path: &Path) -> Res<()> {
     shell_execute(w!("open"), path)
 }
 
+/// "Choose another app": the same Open With window Explorer shows. (The old ShellExecute "openas" verb fails on
+/// Windows 10 and 11 with error 31, "no association".)
 pub fn open_with(path: &Path) -> Res<()> {
-    shell_execute(w!("openas"), path)
+    #[repr(C)]
+    struct OpenAsInfo {
+        file: *const u16,
+        class: *const u16,
+        flags: u32,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHOpenWithDialog(hwnd: isize, info: *const OpenAsInfo) -> i32;
+    }
+    const OAIF_ALLOW_REGISTRATION: u32 = 0x1; // shows "Always use this app"
+    const OAIF_EXEC: u32 = 0x4; // opens the file with the chosen app
+    const CANCELLED: i32 = 0x8007_04C7_u32 as i32; // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+
+    let file = wide(&path.to_string_lossy());
+    let info = OpenAsInfo { file: file.as_ptr(), class: std::ptr::null(), flags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC };
+    let _com = Com::new();
+    // SAFETY: `info` and the string it points to live until the call returns.
+    let hr = unsafe { SHOpenWithDialog(OUR_HWND.load(Ordering::Relaxed), &info) };
+    if hr >= 0 || hr == CANCELLED {
+        Ok(())
+    } else {
+        Err(format!("Windows couldn't show the Open with window for {} (0x{:08X}).", path.display(), hr as u32))
+    }
 }
 
 pub fn show_properties(hwnd: isize, paths: &[PathBuf]) -> Res<()> {
@@ -314,6 +339,64 @@ pub fn window_hwnd(frame: &eframe::Frame) -> isize {
     id
 }
 
+// ---- dialogs -----------------------------------------------------------------------------------------------------
+
+/// Find this process's window titled `title` (a dialog) and make Yile's window its owner, like a normal dialog: it
+/// stays above Yile, minimises with it and can't get lost behind it. True when it is owned (now or already).
+pub fn adopt_dialog(title: &str) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(callback: unsafe extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetWindowTextW(hwnd: isize, buffer: *mut u16, max: i32) -> i32;
+        fn GetWindow(hwnd: isize, command: u32) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
+    }
+    const GW_OWNER: u32 = 4;
+    const GWLP_HWNDPARENT: i32 = -8;
+
+    struct Search {
+        pid: u32,
+        title: Vec<u16>,
+        main: isize,
+        found: Option<isize>,
+    }
+
+    unsafe extern "system" fn visit(hwnd: isize, lparam: isize) -> i32 {
+        let search = &mut *(lparam as *mut Search);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != search.pid || hwnd == search.main {
+            return 1;
+        }
+        let mut buffer = [0u16; 256];
+        let len = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32).max(0) as usize;
+        if buffer[..len.min(buffer.len())] == search.title[..] {
+            search.found = Some(hwnd);
+            return 0;
+        }
+        1
+    }
+
+    let main = OUR_HWND.load(Ordering::Relaxed);
+    if main == 0 {
+        return false;
+    }
+    let mut search = Search { pid: std::process::id(), title: title.encode_utf16().collect(), main, found: None };
+    // SAFETY: plain Win32 calls on this process's windows; `search` outlives the EnumWindows call using it.
+    unsafe {
+        EnumWindows(visit, &mut search as *mut Search as isize);
+        let Some(dialog) = search.found else {
+            return false;
+        };
+        if GetWindow(dialog, GW_OWNER) != main {
+            // For a top-level window this sets the owner, not a parent.
+            SetWindowLongPtrW(dialog, GWLP_HWNDPARENT, main);
+        }
+    }
+    true
+}
+
 // ---- fonts -------------------------------------------------------------------------------------------------------
 
 /// Use Segoe UI (what Explorer uses) plus system fallbacks for CJK, so file names in any script render.
@@ -322,9 +405,17 @@ pub fn install_fonts(ctx: &eframe::egui::Context) {
     let mut fonts = FontDefinitions::default();
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     let dir = Path::new(&windir).join("Fonts");
+    // Segoe UI is the main font: the fallbacks are lined up on its baseline (see fontfix.rs).
+    let main = std::fs::read(dir.join("segoeui.ttf")).ok();
     let mut add = |key: &str, file: &str, first: bool| {
         if let Ok(bytes) = std::fs::read(dir.join(file)) {
-            fonts.font_data.insert(key.to_owned(), FontData::from_owned(bytes));
+            let shift = match (&main, first) {
+                (Some(main), false) => crate::fontfix::baseline_shift(main, 0, &bytes, 0).unwrap_or(0.0),
+                _ => 0.0,
+            };
+            let mut data = FontData::from_owned(bytes);
+            data.tweak.y_offset_factor = shift;
+            fonts.font_data.insert(key.to_owned(), data);
             if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
                 if first {
                     fam.insert(0, key.to_owned());
@@ -439,6 +530,8 @@ struct DropSource;
 
 impl IDropSource_Impl for DropSource_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS) -> windows::core::HRESULT {
+        // Right-click toggles copy / move (see the toggle module below).
+        toggle::query(keys.0);
         if escape.as_bool() {
             windows::Win32::Foundation::DRAGDROP_S_CANCEL
         } else if keys.0 & MK_LBUTTON.0 == 0 {
@@ -448,8 +541,179 @@ impl IDropSource_Impl for DropSource_Impl {
         }
     }
 
-    fn GiveFeedback(&self, _effect: DROPEFFECT) -> windows::core::HRESULT {
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> windows::core::HRESULT {
+        // Remember what the target would do on its own.
+        toggle::feedback(effect.0);
         windows::Win32::Foundation::DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+/// How a right-click during a drag-out toggles copy / move: 0 off, 1 thread state, 2 key injection.
+pub fn set_drag_toggle(mode: u8) {
+    toggle::MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+// Right-click copy/move toggle while dragging out (the same as Yuva's).
+//
+// The drop source cannot choose the effect itself: Explorer picks it from the Ctrl/Shift state it is handed
+// (Ctrl = copy, Shift = move). So a right-click "flips" what the target would do by faking the opposite modifier:
+//   natural copy         -> forced move (Shift)
+//   natural move/unknown -> forced copy (Ctrl)
+// A second right-click returns to the target's own choice.
+// Mode 1 edits this thread's keyboard-state table; mode 2 holds down a real key.
+mod toggle {
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering::Relaxed};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetKeyboardState(state: *mut u8) -> i32;
+        fn SetKeyboardState(state: *const u8) -> i32;
+        fn GetAsyncKeyState(vk: i32) -> i16;
+        fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+    }
+
+    pub(super) static MODE: AtomicU8 = AtomicU8::new(1);
+
+    const MK_RBUTTON_BIT: u32 = 0x0002;
+    const EFFECT_COPY: u32 = 1;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const VK_SHIFT: u8 = 0x10;
+    const VK_CONTROL: u8 = 0x11;
+    const SHIFT_KEYS: [u8; 3] = [0x10, 0xA0, 0xA1];
+    const CTRL_KEYS: [u8; 3] = [0x11, 0xA2, 0xA3];
+
+    static RBUTTON_WAS_DOWN: AtomicBool = AtomicBool::new(false);
+    static LAST_EFFECT: AtomicU32 = AtomicU32::new(0);
+    // 0 = none, 1 = force copy (Ctrl), 2 = force move (Shift).
+    static FORCE: AtomicU32 = AtomicU32::new(0);
+    // Which key mode 2 is holding down: 0 = none, 1 = Ctrl, 2 = Shift.
+    static INJECTED: AtomicU32 = AtomicU32::new(0);
+    static EDITED: AtomicBool = AtomicBool::new(false);
+
+    /// Reset before a drag starts; `end` after it finished.
+    pub(super) fn begin() {
+        RBUTTON_WAS_DOWN.store(false, Relaxed);
+        LAST_EFFECT.store(0, Relaxed);
+        FORCE.store(0, Relaxed);
+        INJECTED.store(0, Relaxed);
+        EDITED.store(false, Relaxed);
+    }
+
+    pub(super) fn end() {
+        FORCE.store(0, Relaxed);
+        RBUTTON_WAS_DOWN.store(false, Relaxed);
+        release();
+    }
+
+    /// What the target chose on its own (only while we are not forcing).
+    pub(super) fn feedback(effect: u32) {
+        if FORCE.load(Relaxed) == 0 {
+            LAST_EFFECT.store(effect & 3, Relaxed);
+        }
+    }
+
+    /// Called on every QueryContinueDrag with the current button state.
+    pub(super) fn query(keys: u32) {
+        let mode = MODE.load(Relaxed);
+        if mode == 0 {
+            return;
+        }
+        let down = keys & MK_RBUTTON_BIT != 0;
+        let was_down = RBUTTON_WAS_DOWN.swap(down, Relaxed);
+        if down && !was_down {
+            let next = if FORCE.load(Relaxed) != 0 {
+                0
+            } else if LAST_EFFECT.load(Relaxed) == EFFECT_COPY {
+                2
+            } else {
+                1
+            };
+            FORCE.store(next, Relaxed);
+        }
+        match FORCE.load(Relaxed) {
+            1 => apply(mode, true, false),
+            2 => apply(mode, false, true),
+            _ => release(),
+        }
+    }
+
+    fn async_down(vk: u8) -> bool {
+        // SAFETY: plain Win32 query.
+        unsafe { GetAsyncKeyState(vk as i32) < 0 }
+    }
+
+    fn set_bits(state: &mut [u8; 256], keys: &[u8; 3], on: bool) {
+        for &vk in keys {
+            if on {
+                state[vk as usize] |= 0x80;
+            } else {
+                state[vk as usize] &= !0x80;
+            }
+        }
+    }
+
+    fn apply(mode: u8, want_ctrl: bool, want_shift: bool) {
+        if mode == 1 {
+            // Mode 1: edit this thread's keyboard-state table.
+            let mut state = [0u8; 256];
+            // SAFETY: the buffer is the 256 bytes these calls expect.
+            unsafe {
+                if GetKeyboardState(state.as_mut_ptr()) != 0 {
+                    set_bits(&mut state, &CTRL_KEYS, want_ctrl);
+                    set_bits(&mut state, &SHIFT_KEYS, want_shift);
+                    SetKeyboardState(state.as_ptr());
+                    EDITED.store(true, Relaxed);
+                }
+            }
+            return;
+        }
+        // Mode 2: hold down a real Ctrl or Shift key.
+        let (code, vk, other) = if want_ctrl { (1, VK_CONTROL, VK_SHIFT) } else { (2, VK_SHIFT, VK_CONTROL) };
+        if INJECTED.load(Relaxed) == code {
+            return;
+        }
+        release_injected();
+        // Never fight a key that is physically held (Ctrl+Shift would make Explorer create a shortcut).
+        if async_down(other) || async_down(vk) {
+            return;
+        }
+        // SAFETY: plain Win32 call.
+        unsafe { keybd_event(vk, 0, 0, 0) };
+        INJECTED.store(code, Relaxed);
+    }
+
+    fn release_injected() {
+        let vk = match INJECTED.swap(0, Relaxed) {
+            1 => VK_CONTROL,
+            2 => VK_SHIFT,
+            _ => return,
+        };
+        // SAFETY: plain Win32 call.
+        unsafe { keybd_event(vk, 0, KEYEVENTF_KEYUP, 0) };
+    }
+
+    /// Undo whatever we did to the keyboard state.
+    fn release() {
+        release_injected();
+        if EDITED.swap(false, Relaxed) {
+            let mut state = [0u8; 256];
+            // SAFETY: the buffer is the 256 bytes these calls expect.
+            unsafe {
+                if GetKeyboardState(state.as_mut_ptr()) != 0 {
+                    set_bits(&mut state, &CTRL_KEYS, false);
+                    set_bits(&mut state, &SHIFT_KEYS, false);
+                    // Put back what is really held down.
+                    for keys in [&CTRL_KEYS, &SHIFT_KEYS] {
+                        for &vk in keys.iter() {
+                            if async_down(vk) {
+                                state[vk as usize] |= 0x80;
+                            }
+                        }
+                    }
+                    SetKeyboardState(state.as_ptr());
+                }
+            }
+        }
     }
 }
 
@@ -470,7 +734,9 @@ pub fn native_drag(_hwnd: isize, paths: &[PathBuf]) -> Res<DragOutcome> {
         let data: IDataObject = SHCreateDataObject(Some(parent.0[0] as *const _), Some(&children), None::<&IDataObject>).map_err(err)?;
         let source: IDropSource = DropSource.into();
         let mut effect = DROPEFFECT(0);
+        toggle::begin();
         let hr = DoDragDrop(&data, &source, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &mut effect);
+        toggle::end();
         if hr == windows::Win32::Foundation::DRAGDROP_S_DROP {
             Ok(if effect == DROPEFFECT_MOVE {
                 DragOutcome::Moved

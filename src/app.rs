@@ -101,7 +101,8 @@ pub struct YileApp {
     auto_checked: HashMap<u64, PathBuf>,
     pub drives: Vec<DriveInfo>,
     pub trash_dirs: Vec<PathBuf>,
-    pub progress: Option<Arc<Progress>>,
+    /// Running shreds, shown together as one indicator.
+    pub shreds: Vec<Arc<Progress>>,
     props: Option<PropsWin>,
     note_tx: Sender<(String, bool, bool)>,
     note_rx: Receiver<(String, bool, bool)>,
@@ -148,10 +149,12 @@ fn take_key(ctx: &Context, key: Key) -> Option<Modifiers> {
 impl YileApp {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, session: Option<Session>, start_arg: Option<PathBuf>) -> Self {
         ui::util::set_ellipsis(settings.ellipsis);
+        places::set_home(&settings.home_path);
         platform::install_fonts(&cc.egui_ctx);
         ui::theme::apply(&cc.egui_ctx, settings.theme);
         let ctx = cc.egui_ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
+        crate::loose::set_wake(wake.clone());
         let (scanner, scan_rx) = Scanner::new(wake.clone());
         let (op_tx, op_rx) = channel();
         let (drives_tx, drives_rx) = channel();
@@ -210,7 +213,7 @@ impl YileApp {
             auto_checked: HashMap::new(),
             drives: Vec::new(),
             trash_dirs: Vec::new(),
-            progress: None,
+            shreds: Vec::new(),
             props: None,
             note_tx,
             note_rx,
@@ -271,7 +274,7 @@ impl YileApp {
         self.ops_running += 1;
         let progress = if req.kind == OpKind::Shred {
             let p = Arc::new(Progress::new("Shredding"));
-            self.progress = Some(p.clone());
+            self.shreds.push(p.clone());
             Some(p)
         } else {
             None
@@ -296,6 +299,9 @@ impl YileApp {
                 };
                 (error, created)
             };
+            if let Some(p) = &progress {
+                p.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let _ = tx.send(OpResult { request: req, error, created });
             wake();
         });
@@ -352,7 +358,7 @@ impl YileApp {
         while let Ok(r) = self.op_rx.try_recv() {
             self.ops_running = self.ops_running.saturating_sub(1);
             if r.request.kind == OpKind::Shred {
-                self.progress = None;
+                self.shreds.retain(|p| !p.finished.load(std::sync::atomic::Ordering::Relaxed));
             }
             // Files that were staged out of 7-Zip / a browser drop: the staging folder is empty once moved.
             if let Some(stage) = r.request.sources.first().and_then(|p| p.parent()).filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("yile-drop-"))) {
@@ -420,7 +426,7 @@ impl YileApp {
         }
         self.sync_views();
         let sc = self.scanner.clone();
-        let mut timer = self.progress.is_some();
+        let mut timer = !self.shreds.is_empty();
         for p in self.ws.tab_mut().panes.iter_mut() {
             p.tick(&sc, now);
             timer |= p.needs_timer();
@@ -663,6 +669,7 @@ impl YileApp {
             if !inside && self.settings.native_drag_out && ctx.input(|i| i.pointer.primary_down()) {
                 let paths = d.paths.clone();
                 self.drag = None;
+                platform::set_drag_toggle(self.settings.drag_toggle.mode());
                 match platform::native_drag(self.hwnd, &paths) {
                     Ok(DragOutcome::Cancelled) => {}
                     Ok(_) => {
@@ -677,7 +684,7 @@ impl YileApp {
             }
             let from_dir = d.from_dir.clone();
             let copy = match &d.hover {
-                Some(DropTarget::Folder(dest)) => self.drop_is_copy(&from_dir, dest, mods),
+                Some(DropTarget::Folder(dest)) => self.drop_is_copy(&from_dir, dest, mods) != d.flipped,
                 _ => false,
             };
             dialogs::drag_ghost(ctx, d, copy);
@@ -692,7 +699,7 @@ impl YileApp {
                             let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
                             self.drop_menu = Some(DropMenu { paths: d.paths, dest, pos, opened: ctx.cumulative_pass_nr() });
                         } else {
-                            let copy = self.drop_is_copy(&d.from_dir, &dest, mods);
+                            let copy = self.drop_is_copy(&d.from_dir, &dest, mods) != d.flipped;
                             cmds.push(Cmd::DropOn { paths: d.paths, dest, copy });
                         }
                     }
@@ -740,7 +747,7 @@ impl YileApp {
                             }
                         }
                         None => {
-                            self.drag = Some(DragState { paths: info.paths, from_dir, ext_pos: Some(pos), ext_keys: (info.ctrl, info.shift), url: info.is_url, hover: None });
+                            self.drag = Some(DragState { paths: info.paths, from_dir, ext_pos: Some(pos), ext_keys: (info.ctrl, info.shift), url: info.is_url, hover: None, flipped: false });
                         }
                         _ => {}
                     }
@@ -828,7 +835,19 @@ impl YileApp {
     }
 
     fn new_window(&mut self, dir: &std::path::Path) {
-        let r = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(dir).spawn());
+        self.new_window_at(dir, None);
+    }
+
+    /// Start another Yile window on `dir`, optionally with its top-left corner at a screen point.
+    fn new_window_at(&mut self, dir: &std::path::Path, pos: Option<[f32; 2]>) {
+        let r = std::env::current_exe().and_then(|exe| {
+            let mut command = std::process::Command::new(exe);
+            command.arg(dir);
+            if let Some([x, y]) = pos {
+                command.arg("--pos").arg(format!("{},{}", x.round(), y.round()));
+            }
+            command.spawn()
+        });
         if let Err(e) = r {
             self.toast(format!("Couldn't open a new window: {e}"), true);
         }
@@ -884,6 +903,23 @@ impl YileApp {
                     self.check(r);
                 }
             }
+            Cmd::SetWallpaper(picture, monitor) => {
+                let tx = self.note_tx.clone();
+                let wake = self.wake.clone();
+                let name = picture.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                std::thread::spawn(move || {
+                    let note = match crate::wallpaper::set(&picture, monitor.as_deref()) {
+                        Ok(()) => (format!("Wallpaper set: {name}"), false),
+                        Err(e) => (e, true),
+                    };
+                    let _ = tx.send((note.0, note.1, false));
+                    wake();
+                });
+            }
+            Cmd::SetWallpaperFit(fit) => {
+                let r = crate::wallpaper::set_fit(fit);
+                self.check(r);
+            }
             Cmd::OpenWith(p) => {
                 let r = platform::open_with(&p);
                 self.check(r);
@@ -938,6 +974,7 @@ impl YileApp {
                 let (dir, view) = (self.ws.pane().dir.clone(), self.ws.pane().view.clone());
                 self.ws.open_tab(dir, view, &self.scanner, true);
             }
+            Cmd::MoveTab(from, to) => self.ws.move_tab(from, to),
             Cmd::DuplicateTab(i) => {
                 if let Some(t) = self.ws.tabs.get(i) {
                     let (dir, view) = (t.pane().dir.clone(), t.pane().view.clone());
@@ -1140,6 +1177,14 @@ impl YileApp {
                 self.check(r);
             }
             Cmd::OpenInNewWindow(p) => self.new_window(&p),
+            Cmd::DetachTabAt(i, pos) => {
+                if self.ws.tabs.len() > 1 {
+                    if let Some(dir) = self.ws.tabs.get(i).map(|t| t.pane().dir.clone()) {
+                        self.new_window_at(&dir, Some(pos));
+                        self.exec(ctx, Cmd::CloseTab(i));
+                    }
+                }
+            }
             Cmd::DetachTab(i) => {
                 if self.ws.tabs.len() > 1 {
                     if let Some(dir) = self.ws.tabs.get(i).map(|t| t.pane().dir.clone()) {
@@ -1574,6 +1619,24 @@ fn cmd_kind(c: &Cmd) -> u8 {
 }
 
 impl eframe::App for YileApp {
+    /// While a drag inside Yile is going on, a right-click switches Move <-> Copy. The click is taken out of the input
+    /// so nothing under the pointer opens a context menu.
+    fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
+        let Some(d) = self.drag.as_mut().filter(|d| d.ext_pos.is_none()) else { return };
+        if self.settings.drag_toggle == crate::settings::DragToggle::Off {
+            return;
+        }
+        raw.events.retain(|e| match e {
+            egui::Event::PointerButton { button: egui::PointerButton::Secondary, pressed, .. } => {
+                if *pressed {
+                    d.flipped = !d.flipped;
+                }
+                false
+            }
+            _ => true,
+        });
+    }
+
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         if self.hwnd == 0 {
             self.hwnd = platform::window_hwnd(frame);
@@ -1617,6 +1680,14 @@ impl eframe::App for YileApp {
                 ui::util::set_ellipsis(self.settings.ellipsis);
                 archive::configure(&self.settings.sevenzip_path);
                 self.thumbs.set_on_drive(self.settings.thumb_cache_on_drive);
+                places::set_home(&self.settings.home_path);
+                let home = places::home_dir();
+                if let Some(p) = self.places.iter_mut().find(|p| p.kind == places::PlaceKind::Home) {
+                    p.path = home.clone();
+                }
+                if self.sidebar.set_home(&home) {
+                    self.sidebar_changed = true;
+                }
                 self.settings.save();
             }
             if out.restore_sidebar {

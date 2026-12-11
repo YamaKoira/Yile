@@ -72,6 +72,14 @@ pub fn paste_key_edge() -> bool {
 
 pub fn install_fonts(_ctx: &eframe::egui::Context) {}
 
+/// Windows only: how a right-click during a drag-out toggles copy / move.
+pub fn set_drag_toggle(_mode: u8) {}
+
+/// Windows only: make a dialog window an owned window of Yile's.
+pub fn adopt_dialog(_title: &str) -> bool {
+    true
+}
+
 pub fn window_hwnd(_frame: &eframe::Frame) -> isize {
     0
 }

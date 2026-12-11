@@ -66,6 +66,28 @@ pub enum Ellipsis {
     Middle,
 }
 
+/// Right-click while dragging toggles copy / move (same choices as Yuva).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DragToggle {
+    Off,
+    /// Edit the drag thread's keyboard-state table.
+    #[default]
+    ThreadState,
+    /// Hold down a real Ctrl or Shift key.
+    KeyInjection,
+}
+
+impl DragToggle {
+    /// 0 = off, 1 = thread state, 2 = key injection (for the drag-out code).
+    pub fn mode(self) -> u8 {
+        match self {
+            DragToggle::Off => 0,
+            DragToggle::ThreadState => 1,
+            DragToggle::KeyInjection => 2,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -84,12 +106,18 @@ pub struct Settings {
     pub list_thumbnails: bool,
     /// Ask Move/Copy in a menu under the cursor after a drop instead of following Shift/Ctrl.
     pub ask_on_drop: bool,
+    /// Right-click while dragging switches Move <-> Copy.
+    pub drag_toggle: DragToggle,
     pub theme: Theme,
     pub startup: Startup,
     pub start_path: String,
+    /// The Home folder (Home button, sidebar Home, "Start in my home folder"). Blank = the Windows user folder.
+    pub home_path: String,
     pub remember_views: bool,
     pub auto_media_icons: bool,
     pub thumbnails: bool,
+    /// Folders with files directly inside them get a sheet of paper on their icon.
+    pub loose_files: bool,
     pub thumb_cache_on_drive: bool,
     pub confirm_trash: bool,
     pub native_drag_out: bool,
@@ -103,6 +131,7 @@ impl Default for Settings {
             theme: Theme::Dark,
             startup: Startup::Restore,
             start_path: String::new(),
+            home_path: String::new(),
             remember_views: true,
             auto_media_icons: true,
             label_len: LabelLen::Medium,
@@ -115,7 +144,9 @@ impl Default for Settings {
             hide_single_tab_bar: true,
             list_thumbnails: false,
             ask_on_drop: false,
+            drag_toggle: DragToggle::ThreadState,
             thumbnails: true,
+            loose_files: true,
             thumb_cache_on_drive: true,
             confirm_trash: false,
             native_drag_out: true,

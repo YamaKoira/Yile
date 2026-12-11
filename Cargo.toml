@@ -1,6 +1,6 @@
 [package]
 name = "yile"
-version = "0.5.1"
+version = "0.6.1"
 edition = "2021"
 description = "A fast, local-only file manager for Windows"
 license = "MIT"
@@ -13,6 +13,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 notify = { version = "6", default-features = false }
+# Reads font measurements, to line fallback fonts up on the same baseline.
+ttf-parser = "0.25"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -50,3 +52,8 @@ strip = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+# Temporary until the egui upgrade (0.7.0): egui 0.29 with two small menu fixes (see "YILE PATCH" in
+# vendor/egui/src/menu.rs): submenus open after a short pause, and open on the left when there's no room on the right.
+[patch.crates-io]
+egui = { path = "vendor/egui" }

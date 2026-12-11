@@ -272,6 +272,8 @@ pub struct PaneEnv<'a> {
     pub templates: &'a [(String, PathBuf)],
     pub sections: &'a [String],
     pub in_trash: bool,
+    /// Mark folders that have loose files (see loose.rs).
+    pub loose: bool,
 }
 
 pub struct PaneOut {
@@ -552,7 +554,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 if thumb_rows {
                     paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
                 } else {
-                    fileicon::paint(ui.painter(), icon_rect, kind, &e.ext, dimmed);
+                    fileicon::paint_ex(ui.painter(), icon_rect, kind, &e.ext, dimmed, folder_is_loose(env, e));
                 }
                 let name_x = rect.left() + name_off;
                 let name_right = if mode == ViewMode::Details { cols.name_right.min(rect.right() - 12.0) } else { rect.right() - 6.0 };
@@ -661,7 +663,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 if !pane.selected.contains(&n) {
                     pane.select_only(&n);
                 }
-                *env.drag = Some(DragState { paths: pane.selected_paths(), from_dir: pane.dir.clone(), ext_pos: None, ext_keys: (false, false), url: false, hover: None });
+                *env.drag = Some(DragState { paths: pane.selected_paths(), from_dir: pane.dir.clone(), ext_pos: None, ext_keys: (false, false), url: false, hover: None, flipped: false });
             }
             Ev::ClearSel => pane.clear_selection(),
             Ev::ToggleGroup(label) => {
@@ -689,9 +691,14 @@ fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, 
         ui.painter().image(tid, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if dimmed { Color32::from_white_alpha(120) } else { Color32::WHITE });
         img
     } else {
-        fileicon::paint(ui.painter(), rect, kind, &e.ext, dimmed);
+        fileicon::paint_ex(ui.painter(), rect, kind, &e.ext, dimmed, folder_is_loose(env, e));
         rect
     }
+}
+
+/// A folder with loose files gets the paper-sheet icon (when the setting is on).
+fn folder_is_loose(env: &PaneEnv, e: &crate::model::FileEntry) -> bool {
+    e.is_dir && env.loose && crate::loose::query(&e.path, e.modified)
 }
 
 fn rename_editor(ui: &mut Ui, base: egui::Id, rect: Rect, r: &mut Rename, is_dir: bool, evs: &mut Vec<Ev>) {

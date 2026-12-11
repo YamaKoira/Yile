@@ -48,11 +48,14 @@ pub fn toasts(ctx: &Context, list: &mut Vec<Toast>) {
     ctx.request_repaint_after(Duration::from_millis(400));
 }
 
-/// A dialog in its own OS window (so it can sit anywhere, even outside the main window).
-pub fn detached(ctx: &Context, id: &str, title: &str, size: [f32; 2], on_top: bool, mut add: impl FnMut(&mut egui::Ui)) -> bool {
+/// A dialog in its own OS window (so it can sit anywhere, even outside the main window). It opens centred on Yile
+/// and is an owned window of Yile's (on Windows): it stays above Yile, minimises with it, and can't get lost behind
+/// it, without covering other programs.
+pub fn detached(ctx: &Context, id: &str, title: &str, size: [f32; 2], mut add: impl FnMut(&mut egui::Ui)) -> bool {
     let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([300.0, 140.0]);
-    if on_top {
-        builder = builder.with_always_on_top();
+    if let Some(parent) = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().outer_rect) {
+        let c = parent.center();
+        builder = builder.with_position([c.x - size[0] / 2.0, c.y - size[1] / 2.0]);
     }
     let mut close = false;
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id), builder, |ctx, class| {
@@ -65,14 +68,28 @@ pub fn detached(ctx: &Context, id: &str, title: &str, size: [f32; 2], on_top: bo
             }
         }
     });
+    keep_on_top_of_yile(ctx, id, title);
     close
+}
+
+/// Make the dialog's window owned by Yile's, once per opening (its window is new each time it opens).
+fn keep_on_top_of_yile(ctx: &Context, id: &str, title: &str) {
+    let key = egui::Id::new(("yile_dialog_owned", id));
+    let frame = ctx.cumulative_pass_nr();
+    let (owned, last_seen) = ctx.data(|d| d.get_temp::<(bool, u64)>(key)).unwrap_or((false, 0));
+    // Not shown in the previous frame: it was closed, and this is a new window.
+    let mut owned = owned && last_seen + 1 >= frame;
+    if !owned {
+        owned = crate::platform::adopt_dialog(title);
+    }
+    ctx.data_mut(|d| d.insert_temp(key, (owned, frame)));
 }
 
 /// Returns `Some(true)` for confirm, `Some(false)` for cancel.
 pub fn confirm(ctx: &Context, c: &Confirm) -> Option<bool> {
     let mut result = None;
     let height = 150.0 + 18.0 * c.names.len().min(6) as f32 + (c.text.len() as f32 / 55.0) * 18.0;
-    let closed = detached(ctx, "yile_confirm", &c.title, [480.0, height], true, |ui| {
+    let closed = detached(ctx, "yile_confirm", &c.title, [480.0, height], |ui| {
         ui.label(&c.text);
         ui.add_space(4.0);
         for n in c.names.iter().take(6) {
@@ -143,11 +160,11 @@ pub struct SettingsOut {
 pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path) -> SettingsOut {
     let before = s.clone();
     let mut out = SettingsOut::default();
-    let closed = detached(ctx, "yile_settings", "Yile Settings", [560.0, 720.0], false, |ui| {
+    let closed = detached(ctx, "yile_settings", "Yile Settings", [560.0, 720.0], |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading("Startup");
             ui.radio_value(&mut s.startup, Startup::Restore, "Reopen the tabs and window from last time");
-            ui.radio_value(&mut s.startup, Startup::Home, "Start in my home folder");
+            ui.radio_value(&mut s.startup, Startup::Home, "Start in my Home folder");
             ui.radio_value(&mut s.startup, Startup::Folder, "Start in this folder:");
             ui.horizontal(|ui| {
                 ui.add_enabled(s.startup == Startup::Folder, egui::TextEdit::singleline(&mut s.start_path).desired_width(300.0).hint_text("C:\\Users\\you\\Downloads"));
@@ -156,6 +173,21 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                     s.startup = Startup::Folder;
                 }
             });
+            ui.add_space(8.0);
+            ui.heading("Home folder");
+            ui.horizontal(|ui| {
+                let profile = crate::places::profile_dir().to_string_lossy().into_owned();
+                ui.add(egui::TextEdit::singleline(&mut s.home_path).desired_width(300.0).hint_text(profile));
+                if ui.button("Use current").clicked() {
+                    s.home_path = current_dir.to_string_lossy().into_owned();
+                }
+            });
+            let home_ok = s.home_path.trim().is_empty() || PathBuf::from(s.home_path.trim()).is_dir();
+            if home_ok {
+                ui.label(RichText::new("Where the Home button and the sidebar's Home go. Blank = your Windows user folder.").weak().small());
+            } else {
+                ui.colored_label(Color32::LIGHT_RED, "That folder doesn't exist; Home stays your Windows user folder.");
+            }
             ui.add_space(8.0);
             ui.heading("Appearance");
             ui.horizontal(|ui| {
@@ -201,7 +233,7 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                     ui.selectable_value(&mut s.default_view.mode, m, m.label());
                 }
             });
-            ui.horizontal(|ui| {
+            crate::ui::util::level_row(ui, |ui| {
                 egui::ComboBox::from_id_salt("def_sort").selected_text(format!("Sort: {}", s.default_view.sort.label())).show_ui(ui, |ui| {
                     for k in crate::model::SortKey::ALL {
                         ui.selectable_value(&mut s.default_view.sort, k, k.label());
@@ -220,6 +252,9 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 out.forget_views = true;
             }
             ui.add_space(8.0);
+            ui.heading("Folders");
+            ui.checkbox(&mut s.loose_files, "Mark folders that have loose files (files directly inside, not only subfolders)");
+            ui.add_space(8.0);
             ui.heading("Thumbnails");
             ui.checkbox(&mut s.thumbnails, "Show thumbnails in Icons view (jpg, png, webp, gif, bmp, exe icons, videos)");
             ui.checkbox(&mut s.thumb_cache_on_drive, "Keep the cache in a .yuva folder on each drive (not the system drive)");
@@ -231,6 +266,13 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Recycle Bin");
             ui.checkbox(&mut s.native_drag_out, "Drag files out of the window into other apps");
             ui.checkbox(&mut s.ask_on_drop, "After dropping, ask Move / Copy in a menu (otherwise Shift = move, Ctrl = copy, same drive = move)");
+            ui.label("Right-click while dragging toggles copy / move:");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut s.drag_toggle, crate::settings::DragToggle::Off, "Off");
+                ui.radio_value(&mut s.drag_toggle, crate::settings::DragToggle::ThreadState, "Thread state");
+                ui.radio_value(&mut s.drag_toggle, crate::settings::DragToggle::KeyInjection, "Key injection");
+            });
+            ui.label(RichText::new("Works inside Yile and when dragging out to other apps. If it does nothing in another app, try Key injection.").weak().small());
             ui.add_space(8.0);
             ui.heading("7-Zip");
             ui.horizontal(|ui| {
@@ -250,6 +292,10 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.checkbox(&mut s.allow_url_drops, "Dropping a web link from a browser downloads the file (Ctrl = keep a .url shortcut). Uses Windows' curl.exe");
             ui.add_space(4.0);
             ui.label(RichText::new("Yile never touches network drives. The only network use is downloading a link you drag in, and you can turn that off above.").weak().small());
+            ui.add_space(8.0);
+            ui.heading("About");
+            ui.label(format!("Yile {}", env!("CARGO_PKG_VERSION")));
+            ui.label(RichText::new("A fast, local-only file manager. `yile --version` prints the version too.").weak().small());
         });
     });
     if closed {
@@ -277,7 +323,7 @@ pub struct Prompt {
 pub fn prompt(ctx: &Context, p: &mut Prompt) -> Option<bool> {
     let mut result = None;
     let title = p.title.clone();
-    let closed = detached(ctx, "yile_prompt", &title, [380.0, 130.0], true, |ui| {
+    let closed = detached(ctx, "yile_prompt", &title, [380.0, 130.0], |ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut p.text).desired_width(340.0));
         if p.fresh {
             r.request_focus();
@@ -387,7 +433,7 @@ pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: 
     let title = format!("{} Properties", w.name);
     let counts = w.counts.lock().unwrap().clone();
     let drive = w.drive.as_ref().and_then(|d| drives.iter().find(|x| &x.path == d)).cloned();
-    let closed = detached(ctx, "yile_props", &title, [420.0, 560.0], false, |ui| {
+    let closed = detached(ctx, "yile_props", &title, [420.0, 560.0], |ui| {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
             let first = w.paths.first().cloned().unwrap_or_default();

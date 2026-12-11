@@ -91,6 +91,20 @@ impl Workspace {
         }
     }
 
+    /// Move the tab at `from` so it ends up at index `to` (counted after it is taken out). The active tab stays active.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() {
+            return;
+        }
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let tab = self.tabs.remove(from);
+        let to = to.min(self.tabs.len());
+        self.tabs.insert(to, tab);
+        if let Some(id) = active_id {
+            self.active = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+        }
+    }
+
     pub fn tab(&self) -> &Tab {
         &self.tabs[self.active.min(self.tabs.len() - 1)]
     }

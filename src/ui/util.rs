@@ -114,3 +114,22 @@ pub fn name_elided_centered(p: &Painter, top_center: Pos2, max_w: f32, text: &st
         text_elided_centered(p, top_center, max_w, text, font, color);
     }
 }
+
+/// A row whose widgets all sit on the same centre line. egui starts a row (and the little row inside every combo box)
+/// as tall as a checkbox, and a combo box is a few pixels taller: the rows grow mid-way, so widgets end up centred on
+/// different lines. Making the standard widget height the combo box height for this row keeps everything level.
+pub fn level_row<R>(ui: &mut eframe::egui::Ui, add: impl FnOnce(&mut eframe::egui::Ui) -> R) -> R {
+    use eframe::egui::TextStyle;
+    let text = ui.text_style_height(&TextStyle::Button).max(ui.text_style_height(&TextStyle::Body));
+    let height = ui.spacing().interact_size.y.max(text + 2.0 * ui.spacing().button_padding.y);
+    let old = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = height;
+    let inner = ui
+        .horizontal(|ui| {
+            ui.set_min_height(height);
+            add(ui)
+        })
+        .inner;
+    ui.spacing_mut().interact_size.y = old;
+    inner
+}

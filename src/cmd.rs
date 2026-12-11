@@ -61,6 +61,14 @@ pub enum Cmd {
     NativeProperties(Vec<PathBuf>),
     OpenInNewWindow(PathBuf),
     DetachTab(usize),
+    /// Make a picture the wallpaper: of every monitor (None) or of one (Windows' monitor id).
+    SetWallpaper(PathBuf, Option<String>),
+    /// How wallpapers fill the screen (Windows uses one fit for all monitors).
+    SetWallpaperFit(crate::wallpaper::Fit),
+    /// Slide a tab along the tab bar: from index, to index (after taking it out).
+    MoveTab(usize, usize),
+    /// A tab dragged off the tab bar: open it in a new window with its top-left at this screen point.
+    DetachTabAt(usize, [f32; 2]),
     NativeMenu(Vec<PathBuf>),
     TerminalHere(PathBuf),
     // Bookmarks
@@ -125,4 +133,6 @@ pub struct DragState {
     pub url: bool,
     /// Set every frame by whichever widget the pointer is over.
     pub hover: Option<DropTarget>,
+    /// Right-clicked during the drag: do the opposite of what would happen on its own (move <-> copy).
+    pub flipped: bool,
 }
