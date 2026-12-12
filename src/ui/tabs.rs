@@ -8,16 +8,25 @@ use crate::{
 };
 use eframe::egui::{pos2, vec2, Color32, FontId, Rect, Sense, Stroke, Ui};
 
+/// The tab bar's height. The tabs reach its bottom edge, so the active one joins the toolbar under it.
+pub const BAR_H: f32 = 30.0;
+
 pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<DragState>) {
     let v = ui.visuals().clone();
     let accent = theme::accent(v.dark_mode);
     let bar = ui.available_rect_before_wrap();
     let n = ws.tabs.len();
-    let plus_w = 32.0;
+    let plus_w = 30.0;
     let tab_w = ((bar.width() - plus_w - 12.0) / n as f32).clamp(70.0, 210.0);
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let mut x = bar.left() + 6.0;
-    let h = 32.0;
+    let h = BAR_H;
+    // The active tab has the toolbar's colour (egui panels are filled with panel_fill), so the two read as one piece.
+    let joined = v.panel_fill;
+    let divider = v.weak_text_color().gamma_multiply(0.35);
+    let hovered_tab = pointer.and_then(|p| {
+        (p.y >= bar.top() && p.y <= bar.top() + h && p.x >= bar.left() + 6.0).then(|| ((p.x - bar.left() - 6.0) / tab_w) as usize).filter(|&k| k < n)
+    });
     let strip = Rect::from_min_size(bar.min, vec2(bar.width(), h));
     ui.allocate_rect(strip, Sense::hover());
     let empty = ui.interact(strip, ui.id().with("tabbar_bg"), Sense::click());
@@ -25,15 +34,23 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         cmds.push(Cmd::NewTab);
     }
     for (i, tab) in ws.tabs.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(tab_w - 2.0, h - 4.0));
+        // From 4 px below the top right down to the bar's bottom edge: no gap above the toolbar.
+        let r = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(tab_w, h - 4.0));
         x += tab_w;
         let resp = ui.interact(r, ui.id().with(("tab", tab.id)), Sense::click_and_drag());
         let active = i == ws.active;
-        let over_tab = pointer.is_some_and(|p| r.contains(p));
-        let fill = if active { v.extreme_bg_color } else if over_tab { theme::hover_fill(&v) } else { Color32::TRANSPARENT };
-        ui.painter().rect_filled(r, eframe::egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, fill);
+        let over_tab = hovered_tab == Some(i);
+        let fill = if active { joined } else if over_tab { theme::hover_fill(&v) } else { Color32::TRANSPARENT };
+        let shape = Rect::from_min_max(r.min, pos2(r.right() - 1.0, r.bottom()));
+        ui.painter().rect_filled(shape, eframe::egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, fill);
         if active {
-            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 2.0)), 0.0, accent);
+            ui.painter().rect_filled(Rect::from_min_size(shape.min + vec2(4.0, 0.0), vec2(shape.width() - 8.0, 2.0)), 1.0, accent);
+        }
+        // A thin divider after a tab, unless the active or hovered tab is on either side of it (as in browsers).
+        let next = i + 1;
+        if next < n && !active && !over_tab && ws.active != next && hovered_tab != Some(next) {
+            let dx = r.right() - 0.5;
+            ui.painter().line_segment([pos2(dx, r.top() + 6.0), pos2(dx, r.bottom() - 6.0)], Stroke::new(1.0_f32, divider));
         }
         let dir = tab.pane().dir.clone();
         let drag_ptr = drag.as_ref().and_then(|d| d.ext_pos).or(pointer);
@@ -43,11 +60,11 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
                 ui.painter().rect_stroke(r, 5.0, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
             }
         }
-        let close_rect = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(18.0, 18.0));
+        let close_rect = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y + 1.0), vec2(16.0, 16.0));
         // Whether the pointer is over the tab at all: once it's on the X, the X has the hover, not the tab, and asking
         // `resp.hovered()` made the X vanish before it could be clicked on inactive tabs.
         let show_close = active || pointer.is_some_and(|p| r.contains(p));
-        util::text_elided(ui.painter(), pos2(r.left() + 12.0, r.center().y + 1.0), r.width() - if show_close { 40.0 } else { 22.0 }, &tab.title(), FontId::proportional(13.5), if active { v.text_color() } else { v.weak_text_color() });
+        util::text_elided(ui.painter(), pos2(r.left() + 11.0, r.center().y + 1.0), r.width() - if show_close { 36.0 } else { 20.0 }, &tab.title(), FontId::proportional(13.0), if active { v.text_color() } else { v.weak_text_color() });
         if show_close {
             let cr = ui.interact(close_rect, ui.id().with(("tabclose", tab.id)), Sense::click());
             if cr.hovered() {
@@ -90,7 +107,7 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
             }
         });
     }
-    let pr = Rect::from_min_size(pos2(x + 2.0, bar.top() + 6.0), vec2(28.0, 26.0));
+    let pr = Rect::from_center_size(pos2(x + 15.0, bar.top() + 4.0 + (h - 4.0) / 2.0), vec2(24.0, 22.0));
     let pr_resp = ui.interact(pr, ui.id().with("newtab"), Sense::click());
     if pr_resp.hovered() {
         ui.painter().rect_filled(pr, 5.0, theme::hover_fill(&v));

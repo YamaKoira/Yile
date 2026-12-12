@@ -26,7 +26,7 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
     }
 
     if !(app.settings.hide_single_tab_bar && app.ws.tabs.len() == 1) {
-        egui::Panel::top("tabs").frame(Frame::NONE.fill(v.faint_bg_color)).exact_size(36.0).show_separator_line(false).show(root, |ui| {
+        egui::Panel::top("tabs").frame(Frame::NONE.fill(v.faint_bg_color)).exact_size(tabs::BAR_H).show_separator_line(false).show(root, |ui| {
             tabs::show(ui, &app.ws, cmds, &mut app.drag);
         });
     }
