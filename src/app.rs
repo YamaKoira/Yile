@@ -721,8 +721,11 @@ impl YileApp {
                 // Holding Shift/Ctrl changes the action, and the label says what will really happen. A link is
                 // downloaded unless Ctrl is held (then it's saved as a shortcut), whatever the folder.
                 let copy = if d.url { ctrl } else if ctrl { true } else if shift { false } else { default_copy };
-                if let Some(DropTarget::Folder(_)) = &d.hover {
-                    platform::ext_drag_set_effect(default_copy);
+                match &d.hover {
+                    Some(DropTarget::Folder(_)) => platform::ext_drag_set_effect(default_copy),
+                    // Started with the files, never moved: the source app must not delete them afterwards.
+                    Some(DropTarget::Launch(_)) => platform::ext_drag_set_launch(true),
+                    _ => platform::ext_drag_set_launch(false),
                 }
                 dialogs::drag_ghost(ctx, d, copy);
                 ctx.request_repaint();
@@ -780,6 +783,7 @@ impl YileApp {
                         }
                     }
                     Some(DropTarget::Trash) => cmds.push(Cmd::TrashPaths(d.paths)),
+                    Some(DropTarget::Launch(target)) => cmds.push(Cmd::LaunchWith { target, args: paths_as_args(&d.paths) }),
                     None => {}
                 }
             }
@@ -843,6 +847,8 @@ impl YileApp {
                             }
                         }
                         Some(DropTarget::Trash) if !info.staged => cmds.push(Cmd::TrashPaths(info.paths)),
+                        // Files from 7-Zip or a browser were staged into a temporary folder: the program gets those.
+                        Some(DropTarget::Launch(target)) => cmds.push(Cmd::LaunchWith { target, args: paths_as_args(&info.paths) }),
                         other => {
                             let dest = match other {
                                 Some(DropTarget::Folder(d)) => d,
@@ -864,6 +870,11 @@ impl YileApp {
                 ExtEvent::DroppedUrl(info, url) => {
                     let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
                     let hover = self.drag.take().filter(|d| d.ext_pos.is_some()).and_then(|d| d.hover);
+                    // A link dropped onto a program (yt-dlp.exe, a .bat...) is handed to it as is.
+                    if let Some(DropTarget::Launch(target)) = hover {
+                        cmds.push(Cmd::LaunchWith { target, args: vec![url] });
+                        continue;
+                    }
                     let dest = match hover {
                         Some(DropTarget::Folder(d)) => d,
                         _ => {
@@ -1168,6 +1179,14 @@ impl YileApp {
                     return;
                 }
                 self.spawn_op(OpRequest { kind: if copy { OpKind::Copy } else { OpKind::Move }, sources: paths, dest: Some(dest), record: true });
+            }
+            Cmd::LaunchWith { target, args } => {
+                if args.is_empty() {
+                    return;
+                }
+                if let Err(e) = platform::launch_with(&target, &args) {
+                    self.toast(e, true);
+                }
             }
             Cmd::RunOp(req) => self.spawn_op(req),
             Cmd::Trash | Cmd::Delete => {
@@ -2204,4 +2223,9 @@ impl eframe::App for YileApp {
         self.sidebar.save();
         crate::config::write_json("folder_views.json", &self.view_mem);
     }
+}
+
+/// Dropped paths as command-line arguments.
+fn paths_as_args(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }

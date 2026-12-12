@@ -169,6 +169,29 @@ fn shell_execute(verb: PCWSTR, path: &Path) -> Res<()> {
     }
 }
 
+/// Starts a program or script with `args` (dropped files, or a link) on its command line, from its own folder, the
+/// way Explorer runs an .exe or .bat that files are dropped onto. Scripts go through their file association (Python,
+/// Git Bash, Lua...); .ps1 goes to PowerShell directly, as its association only opens it in Notepad.
+pub fn launch_with(target: &Path, args: &[String]) -> Res<()> {
+    let ext = target.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let line = crate::launch::command_line(args, &ext)?;
+    let dir_h = target.parent().map(h);
+    let dir_p = dir_h.as_ref().map(|d| PCWSTR(d.as_ptr())).unwrap_or(PCWSTR::null());
+    let (file, params) = if ext == "ps1" {
+        // What Explorer's own "Run with PowerShell" does: this process only, no profile.
+        (HSTRING::from("powershell.exe"), HSTRING::from(format!("-NoProfile -ExecutionPolicy Bypass -File {} {line}", crate::launch::quote_arg(&target.to_string_lossy()))))
+    } else {
+        (h(target), HSTRING::from(line))
+    };
+    let r = unsafe { ShellExecuteW(HWND::default(), w!("open"), &file, &params, dir_p, SW_SHOWNORMAL) }.0 as isize;
+    match r {
+        r if r > 32 => Ok(()),
+        // SE_ERR_NOASSOC / SE_ERR_ASSOCINCOMPLETE
+        31 | 27 => Err(format!("No program is set up to run .{ext} files, so {} can't be started.", target.display())),
+        r => Err(format!("Windows couldn't start {} (error {r}).", target.display())),
+    }
+}
+
 pub fn open_path(path: &Path) -> Res<()> {
     shell_execute(w!("open"), path)
 }
@@ -859,12 +882,14 @@ use windows::Win32::{
 struct Ext {
     events: Vec<ExtEvent>,
     copy: bool,
+    /// The pointer is over a program that would be started with the files: answer Copy, never Move.
+    launch: bool,
     accept: bool,
     paths: Vec<PathBuf>,
     is_url: bool,
 }
 
-static EXT: Mutex<Ext> = Mutex::new(Ext { events: Vec::new(), copy: false, accept: false, paths: Vec::new(), is_url: false });
+static EXT: Mutex<Ext> = Mutex::new(Ext { events: Vec::new(), copy: false, launch: false, accept: false, paths: Vec::new(), is_url: false });
 static EXT_HWND: AtomicIsize = AtomicIsize::new(0);
 static EXT_WAKE: OnceLock<crate::files::scan::Wake> = OnceLock::new();
 
@@ -1067,7 +1092,7 @@ fn pick_effect(keys: MODIFIERKEYS_FLAGS) -> DROPEFFECT {
     let st = EXT.lock().unwrap();
     if !st.accept {
         DROPEFFECT(0)
-    } else if st.is_url || keys.0 & MK_CONTROL.0 != 0 {
+    } else if st.launch || st.is_url || keys.0 & MK_CONTROL.0 != 0 {
         DROPEFFECT_COPY
     } else if keys.0 & MK_SHIFT.0 != 0 {
         DROPEFFECT_MOVE
@@ -1166,6 +1191,7 @@ impl IDropTarget_Impl for ExtTarget_Impl {
             let mut st = EXT.lock().unwrap();
             st.paths.clear();
             st.accept = false;
+            st.launch = false;
         }
         unsafe { *effect = eff };
         wake_ui();
@@ -1195,7 +1221,14 @@ pub fn ext_drag_take() -> Vec<ExtEvent> {
 
 /// What the UI wants a plain drop (no Shift/Ctrl) to do for the folder currently under the pointer.
 pub fn ext_drag_set_effect(copy: bool) {
-    EXT.lock().unwrap().copy = copy;
+    let mut st = EXT.lock().unwrap();
+    st.copy = copy;
+    st.launch = false;
+}
+
+/// The pointer is over a program or script that would be started with the dropped files.
+pub fn ext_drag_set_launch(on: bool) {
+    EXT.lock().unwrap().launch = on;
 }
 
 // ---- hidden folders, shell thumbnails ----------------------------------------------------------------------------

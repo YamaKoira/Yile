@@ -43,6 +43,8 @@ pub enum Cmd {
     Delete,
     Shred,
     DropOn { paths: Vec<PathBuf>, dest: PathBuf, copy: bool },
+    /// Run `target` with these as its command-line arguments (dropped files, or a dropped web link).
+    LaunchWith { target: PathBuf, args: Vec<String> },
     RunOp(OpRequest),
     // Creating and renaming
     Rename,
@@ -133,6 +135,8 @@ pub enum DropTarget {
     Section(usize),
     /// Move the dropped items to Yile's trash.
     Trash,
+    /// Start this program or script with the dropped items as its arguments (like dropping onto an .exe in Explorer).
+    Launch(PathBuf),
 }
 
 /// An in-app drag of files (between rows, panes, tabs, the sidebar...).

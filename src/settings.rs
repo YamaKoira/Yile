@@ -97,6 +97,8 @@ pub struct Settings {
     pub use_yile_trash: bool,
     /// Dropping a web link downloads it (Ctrl keeps a .url shortcut).
     pub allow_url_drops: bool,
+    /// Dropping files onto a program or script (.exe, .bat, .sh, .lua...) starts it with them, like Explorer.
+    pub drop_on_programs: bool,
     /// Icon size in Icons view, synced across every folder.
     pub icon_size: f32,
     /// Icon size of a row in Details/List view (text scales with it), synced across every folder.
@@ -146,6 +148,7 @@ impl Default for Settings {
             ellipsis: Ellipsis::End,
             use_yile_trash: true,
             allow_url_drops: true,
+            drop_on_programs: true,
             icon_size: 72.0,
             row_size: 18.0,
             spacing: Spacing::Medium,

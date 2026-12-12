@@ -285,6 +285,7 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.checkbox(&mut s.use_yile_trash, "Delete into Yile's own trash (.yuva\\trash on each drive) instead of the Recycle Bin");
             ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Recycle Bin");
             ui.checkbox(&mut s.native_drag_out, "Drag files out of the window into other apps");
+            ui.checkbox(&mut s.drop_on_programs, "Dropping files onto a program or script (.exe, .bat, .cmd, .ps1, .sh, .lua, .py) starts it with those files");
             ui.checkbox(&mut s.ask_on_drop, "After dropping, ask Move / Copy in a menu (otherwise Shift = move, Ctrl = copy, same drive = move)");
             ui.label("Right-click while dragging toggles copy / move:");
             ui.horizontal(|ui| {
@@ -444,6 +445,7 @@ pub fn drag_ghost(ctx: &Context, d: &DragState, copy: bool) {
         }
         Some(DropTarget::Section(_)) => "Add to sidebar".to_owned(),
         Some(DropTarget::Trash) => "Move to trash".to_owned(),
+        Some(DropTarget::Launch(t)) => format!("Open with {}", t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
         None => String::new(),
     };
     egui::Area::new(egui::Id::new("yile_drag_ghost")).fixed_pos(p + egui::vec2(16.0, 16.0)).order(Order::Tooltip).interactable(false).show(ctx, |ui| {

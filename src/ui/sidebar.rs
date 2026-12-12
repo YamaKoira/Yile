@@ -30,6 +30,8 @@ pub struct SideEnv<'a> {
     pub trash_dirs: &'a [PathBuf],
     /// Mark folders that have loose files.
     pub loose: bool,
+    /// Bookmarked programs and scripts take dropped files.
+    pub launch_drops: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -263,7 +265,12 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         let path = PathBuf::from(&item.path);
                         let (r, resp) = alloc_row(ui, base_clip, w, ROW_H, factor, Sense::click_and_drag());
                         let is_folder = !item.file && !item.group;
-                        let drop = is_folder && file_drop(ui, r, env.drag, DropTarget::Folder(path.clone()));
+                        let launcher = item.file && env.launch_drops && {
+                            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                            env.drag.as_ref().is_some_and(|d| !d.paths.contains(&path)) && crate::launch::accepts_drop(&path, &ext)
+                        };
+                        let drop = (is_folder && file_drop(ui, r, env.drag, DropTarget::Folder(path.clone())))
+                            || (launcher && file_drop(ui, r, env.drag, DropTarget::Launch(path.clone())));
                         row_bg(ui, r, is_folder && env.current == path, resp.hovered() && env.drag.is_none() && !dragging_side, drop);
                         let c = pos2(r.left() + 24.0 + off, r.center().y);
                         if item.group {

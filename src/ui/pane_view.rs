@@ -293,6 +293,8 @@ pub struct PaneEnv<'a> {
     pub in_trash: bool,
     /// Mark folders that have loose files (see loose.rs).
     pub loose: bool,
+    /// Files dropped onto a program or script start it with them.
+    pub launch_drops: bool,
 }
 
 pub struct PaneOut {
@@ -557,9 +559,14 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let resp = ui.interact(rect, base.with(id), Sense::click_and_drag());
             let mut drop_target = false;
             if let (Some(d), Some(p)) = (env.drag.as_mut(), ptr) {
-                if e.is_dir && clip.contains(p) && rect.contains(p) && !d.paths.contains(&e.path) {
-                    d.hover = Some(DropTarget::Folder(e.path.clone()));
-                    drop_target = true;
+                if clip.contains(p) && rect.contains(p) && !d.paths.contains(&e.path) {
+                    if e.is_dir {
+                        d.hover = Some(DropTarget::Folder(e.path.clone()));
+                        drop_target = true;
+                    } else if env.launch_drops && !env.in_trash && crate::launch::accepts_drop(&e.path, &e.ext) {
+                        d.hover = Some(DropTarget::Launch(e.path.clone()));
+                        drop_target = true;
+                    }
                 }
             }
             let hovered = resp.hovered() && env.drag.is_none();

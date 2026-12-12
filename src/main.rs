@@ -8,6 +8,7 @@ mod files;
 mod fontfix;
 mod foldericons;
 mod instance;
+mod launch;
 mod loose;
 mod wallpaper;
 mod yuva;

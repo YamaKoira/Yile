@@ -114,6 +114,34 @@ pub fn ext_drag_take() -> Vec<ExtEvent> {
 
 pub fn ext_drag_set_effect(_copy: bool) {}
 
+pub fn ext_drag_set_launch(_on: bool) {}
+
+/// Starts a program or script with `args`, from its own folder. Scripts without the executable bit go to their
+/// interpreter.
+pub fn launch_with(target: &Path, args: &[String]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let exec = std::fs::metadata(target).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+    let ext = target.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut command = if exec {
+        std::process::Command::new(target)
+    } else {
+        let interp = match ext.as_str() {
+            "sh" => "sh",
+            "bash" => "bash",
+            "lua" => "lua",
+            "py" => "python3",
+            _ => return Err(format!("{} isn't executable.", target.display())),
+        };
+        let mut c = std::process::Command::new(interp);
+        c.arg(target);
+        c
+    };
+    if let Some(dir) = target.parent() {
+        command.current_dir(dir);
+    }
+    command.args(args).spawn().map(|_| ()).map_err(|e| format!("Couldn't start {}: {e}", target.display()))
+}
+
 pub fn file_attrs(path: &Path) -> (bool, bool) {
     let ro = std::fs::metadata(path).map(|m| m.permissions().readonly()).unwrap_or(false);
     (ro, path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
