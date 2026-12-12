@@ -158,6 +158,10 @@ mod platform {
             }
             let mut bytes = Vec::new();
             let _ = file.read_to_end(&mut bytes);
+            // Come to the front right away, even while minimized (the UI may not run a frame until it's shown).
+            if !bytes.is_empty() {
+                crate::platform::raise_window();
+            }
             if !deliver(&bytes, &tx) {
                 return;
             }

@@ -116,6 +116,9 @@ pub fn ext_drag_set_effect(_copy: bool) {}
 
 pub fn ext_drag_set_launch(_on: bool) {}
 
+/// Linux: egui's own Focus command does this (see app.rs, take_handed_over).
+pub fn raise_window() {}
+
 /// Starts a program or script with `args`, from its own folder. Scripts without the executable bit go to their
 /// interpreter.
 pub fn launch_with(target: &Path, args: &[String]) -> Result<(), String> {

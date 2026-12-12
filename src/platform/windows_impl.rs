@@ -192,6 +192,56 @@ pub fn launch_with(target: &Path, args: &[String]) -> Res<()> {
     }
 }
 
+/// Brings Yile's window to the front (restoring it first when minimized), for a path handed over by `yile --tab`
+/// (Reynard, Niffler, Yarn). Windows only lets the program the user is in take the foreground, so this thread joins
+/// that program's input for a moment: then SetForegroundWindow is allowed. winit's own Focus does it with a fake Alt
+/// press instead, which lands in Firefox (its popup is open when its Folder button is clicked) and is unreliable; it
+/// also skips a window that is still minimized. Safe to call from any thread.
+pub fn raise_window() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsIconic(hwnd: isize) -> i32;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn AttachThreadInput(attach: u32, to: u32, on: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn PeekMessageW(msg: *mut core::ffi::c_void, hwnd: isize, min: u32, max: u32, remove: u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    const SW_RESTORE: i32 = 9;
+    const PM_NOREMOVE: u32 = 0;
+    let hwnd = OUR_HWND.load(Ordering::Relaxed);
+    if hwnd == 0 {
+        return;
+    }
+    // SAFETY: plain Win32 calls on our own window handle; `msg` is big enough for a MSG.
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        if fg == hwnd {
+            return;
+        }
+        // AttachThreadInput needs both threads to have a message queue; this call gives this one a queue.
+        let mut msg = [0u64; 8];
+        PeekMessageW(msg.as_mut_ptr().cast(), 0, 0, 0, PM_NOREMOVE);
+        let me = GetCurrentThreadId();
+        let fg_thread = if fg != 0 { GetWindowThreadProcessId(fg, std::ptr::null_mut()) } else { 0 };
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+        SetForegroundWindow(hwnd);
+        BringWindowToTop(hwnd);
+        if attached {
+            AttachThreadInput(me, fg_thread, 0);
+        }
+    }
+}
+
 pub fn open_path(path: &Path) -> Res<()> {
     shell_execute(w!("open"), path)
 }

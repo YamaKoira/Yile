@@ -1683,8 +1683,15 @@ impl YileApp {
             self.ws.open_tab(dir, self.settings.default_view.clone(), &self.scanner, true);
             self.ws.pane_mut().pending_select = select;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // Windows: already brought to the front when the path arrived (platform::raise_window); egui's Focus would
+        // add a fake Alt press, which Firefox would get.
+        #[cfg(not(windows))]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        #[cfg(windows)]
+        let _ = ctx;
     }
 
     /// Ctrl+Y: does the last undone action again.
@@ -2024,6 +2031,10 @@ impl eframe::App for YileApp {
         let ctx = &ctx_owned;
         if self.hwnd == 0 {
             self.hwnd = platform::window_hwnd(frame);
+            // Started by another program with a path (Reynard, Niffler, Yarn, a folder link): open in front of it.
+            if self.hwnd != 0 && self.ephemeral {
+                platform::raise_window();
+            }
         }
         self.now = ctx.input(|i| i.time);
         if !self.ext_installed && self.hwnd != 0 {
