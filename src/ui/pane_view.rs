@@ -879,7 +879,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
 /// How far to scroll this frame while dragging (None: not dragging, or nothing to do). `ext` is the pointer of a drag
 /// from another program (egui doesn't see that one). The wheel counts while the pointer is over the pane; the edge
 /// zones (40 px inside, and a little outside for drags that started in Yile) scroll by themselves.
-fn drag_scroll(ui: &Ui, ext: Option<egui::Pos2>, dragging: bool, area: Rect, horizontal: bool) -> Option<f32> {
+pub fn drag_scroll(ui: &Ui, ext: Option<egui::Pos2>, dragging: bool, area: Rect, horizontal: bool) -> Option<f32> {
     if !dragging {
         return None;
     }

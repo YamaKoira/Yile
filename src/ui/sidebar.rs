@@ -101,7 +101,17 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
     let dragging_side = env.side_drag.is_some();
     let mut start_drag: Option<SideDrag> = None;
 
-    eframe::egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    // During a drag (files onto a folder or group, or a sidebar row being moved) egui ignores the wheel, so the
+    // sidebar scrolls itself, by wheel and near its top / bottom edge, as the folder view does.
+    let offset_key = eframe::egui::Id::new("yile_sidebar_scroll_y");
+    let offset: f32 = ui.data(|d| d.get_temp(offset_key)).unwrap_or(0.0);
+    let dragging = env.drag.is_some() || dragging_side;
+    let ext = env.drag.as_ref().and_then(|d| d.ext_pos);
+    let mut area = eframe::egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(step) = crate::ui::pane_view::drag_scroll(ui, ext, dragging, ui.max_rect(), false) {
+        area = area.vertical_scroll_offset((offset + step).max(0.0));
+    }
+    let scrolled = area.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(4.0);
         let w = ui.available_width();
@@ -383,6 +393,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
             }
         });
     });
+    ui.data_mut(|d| d.insert_temp(offset_key, scrolled.state.offset.y));
 
     if let Some((si, ii)) = toggle_item {
         if let Some(it) = env.cfg.sections.get_mut(si).and_then(|s| s.items.get_mut(ii)) {
