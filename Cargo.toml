@@ -1,6 +1,6 @@
 [package]
 name = "yile"
-version = "0.7.28"
+version = "0.7.29"
 edition = "2021"
 description = "A fast, local-only file manager for Windows"
 license = "MIT"

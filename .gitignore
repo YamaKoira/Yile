@@ -2,5 +2,6 @@ target/
 *.tmp
 .history/
 scripts/yile.exe
-scripts/yarn-host.exe
 ROADMAP.md
+scripts/yile-host.exe
+scripts/yarn-host.exe

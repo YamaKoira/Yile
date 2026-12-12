@@ -6,8 +6,8 @@
 //   folder button: show it in Yile, selected (still running: show it when it's done)
 //   X: cancel a running download. Failed or cancelled: click to try again. Paused: click to resume.
 // Reynard / Niffler downloads:
-//   click: open the file (a Niffler gallery of several files: its folder, in Yile)
-//   folder button: show the file in Yile, selected
+//   click: open it, folder button: show it in Yile, X: cancel. These go to Reynard's / Niffler's own helper, so they
+//   pick the same file their own popups do (Niffler: opens the first file, shows the last one).
 
 "use strict";
 
@@ -27,7 +27,7 @@ const typeIcons = new Map(); // Firefox download id -> Firefox's icon for the fi
 let pictures = {}; // path -> data URL from yarn-host (or null: none)
 let pending = {}; // Firefox download id -> "open" | "show"
 let settings = { reynard: false, niffler: false };
-const jobs = { reynard: { at: 0, list: [], skew: 0, ok: null }, niffler: { at: 0, list: [], skew: 0, ok: null } };
+let jobs = {}; // "reynard" | "niffler" -> { list, skew, ok, error }, from the background
 let timer = null;
 
 // ---- small helpers ----------------------------------------------------------------------------------------------
@@ -128,14 +128,19 @@ function fromJob(src, j, skew) {
   return { key: `${src[0]}:${j.id}`, src, time: ((j.started || 0) + skew) * 1000, j };
 }
 
-// Niffler saves galleries: more than one file means its folder is what you want.
+// Niffler saves galleries: how many files, and which one stands for it (the one its Open button opens).
 const jobCount = (e) => (e.src === "niffler" ? (e.j.saved || 0) + (e.j.skipped || 0) : 1);
 const jobFile = (e) => (e.src === "reynard" ? e.j.file : e.j.first || e.j.last || "");
+const jobFolder = (e) => {
+  const f = jobFile(e);
+  return f ? f.replace(/[\\/][^\\/]*$/, "") : e.j.dir;
+};
 const jobRunning = (e) => e.j.status === "running" || e.j.status === "queued";
 
 function jobName(e) {
   const j = e.j;
-  if (e.src === "niffler" && jobCount(e) > 1 && j.dir) return baseName(j.dir);
+  // A gallery: its own folder's name (gallery-dl makes one per artist / post), with the file count below.
+  if (e.src === "niffler" && jobCount(e) > 1) return baseName(jobFolder(e));
   return baseName(jobFile(e)) || j.site || hostOf(j.url) || j.url;
 }
 
@@ -153,7 +158,8 @@ function describeJob(e) {
       return { text: `Cancelled · ${by}`, cls: "" };
     default: {
       const what = e.src === "niffler" ? j.progress || (jobCount(e) > 1 ? `${jobCount(e)} files` : "") : j.site || hostOf(j.url);
-      return { text: [what, when(((j.finished || j.started) + jobs[e.src].skew) * 1000)].filter(Boolean).join(" · "), cls: "" };
+      const skew = (jobs[e.src] && jobs[e.src].skew) || 0;
+      return { text: [what, when(((j.finished || j.started) + skew) * 1000)].filter(Boolean).join(" · "), cls: "" };
     }
   }
 }
@@ -218,7 +224,9 @@ function makeTile(key) {
   });
   cancel.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    if (t.e && t.e.src === "firefox") browser.downloads.cancel(t.e.d.id).then(refresh, refresh);
+    if (!t.e) return;
+    if (t.e.src === "firefox") browser.downloads.cancel(t.e.d.id).then(refresh, refresh);
+    else jobAction(t.e, "kill").then(refresh, refresh);
   });
   tiles.set(key, t);
   return t;
@@ -273,9 +281,9 @@ function update(t, e) {
     t.el.classList.remove("missing");
     const pct = /(\d+(?:\.\d+)?)\s*%/.exec(j.progress || "");
     setBar(bar, jobRunning(e), pct ? parseFloat(pct[1]) / 100 : null);
-    cancel.hidden = true;
+    cancel.hidden = !jobRunning(e);
     folder.classList.remove("on");
-    folder.title = jobCount(e) > 1 ? "Show the folder in Yile" : "Show in Yile";
+    folder.title = "Show in Yile";
     const pic = j.status === "done" ? pictures[jobFile(e)] : null;
     const own = `../icons/from-${e.src}.png`;
     setIcon(t, pic || own);
@@ -302,13 +310,20 @@ async function viaHost(msg, fallback) {
   }
 }
 
+// open / reveal / kill / clear, done by Reynard's or Niffler's own helper.
+async function jobAction(e, action) {
+  const r = await bg({ type: "job", src: e.src, action, id: e.j.id });
+  if (r && r.ok) return true;
+  banner(`${SOURCES[e.src].name}: ${(r && r.error) || "that didn't work"}`);
+  return false;
+}
+
 async function clickTile(e) {
   if (e.src !== "firefox") {
     const j = e.j;
     if (j.status === "error") return banner(j.error || "That download failed.");
     if (j.status !== "done") return;
-    const ok = jobCount(e) > 1 && j.dir ? await viaHost({ type: "show", path: j.dir }) : await viaHost({ type: "open", path: jobFile(e) || j.dir });
-    if (ok) window.close();
+    if (await jobAction(e, "open")) window.close();
     return;
   }
   const d = e.d;
@@ -331,8 +346,7 @@ async function clickTile(e) {
 
 async function clickFolder(e) {
   if (e.src !== "firefox") {
-    const path = jobCount(e) > 1 && e.j.dir ? e.j.dir : jobFile(e) || e.j.dir;
-    if (path && (await viaHost({ type: "show", path }))) window.close();
+    if (await jobAction(e, "reveal")) window.close();
     return;
   }
   const d = e.d;
@@ -344,9 +358,13 @@ async function clickFolder(e) {
   if (await viaHost({ type: "show", path: d.filename }, () => browser.downloads.show(d.id))) window.close();
 }
 
+// Clears Firefox's list, and Reynard's / Niffler's finished ones when they're listed here (as their own Clear does).
 $("#clear").addEventListener("click", async () => {
   await browser.downloads.erase({ state: "complete" }).catch(() => {});
   await browser.downloads.erase({ state: "interrupted" }).catch(() => {});
+  for (const src of Object.keys(SOURCES)) {
+    if (settings[src]) await bg({ type: "job", src, action: "clear" });
+  }
   refresh();
 });
 
@@ -373,20 +391,19 @@ function showSettings(on) {
 
 $("#gear").addEventListener("click", () => showSettings($("#settings").hidden));
 
+// Which Reynard / Niffler answers (the version tells a test install from the everyday one), and how many it lists.
 async function checkSource(src) {
   const note = $(`#n-${src}`);
   note.textContent = "checking…";
   note.className = "note";
-  try {
-    const r = await browser.runtime.sendNativeMessage(SOURCES[src].host, { type: "jobs" });
-    if (r && r.ok) {
-      note.textContent = "found";
-    } else {
-      note.textContent = "too old: update it";
-      note.className = "note bad";
-    }
-  } catch (_) {
-    note.textContent = "not installed, or too old";
+  note.title = "";
+  const r = await bg({ type: "source", src });
+  if (r && r.ok) {
+    note.textContent = `${r.version ? "v" + r.version + " · " : ""}${r.count} in its list`;
+  } else {
+    const err = (r && r.error) || "";
+    note.textContent = /not found|no such native/i.test(err) ? "not installed" : "doesn't let Yarn in yet";
+    note.title = err;
     note.className = "note bad";
   }
 }
@@ -395,7 +412,6 @@ for (const src of Object.keys(SOURCES)) {
   $(`#s-${src}`).addEventListener("change", async (ev) => {
     settings[src] = ev.target.checked;
     await browser.storage.local.set({ [`show_${src}`]: settings[src] });
-    jobs[src].at = 0;
   });
 }
 
@@ -408,25 +424,6 @@ async function loadSettings() {
 
 // ---- refreshing --------------------------------------------------------------------------------------------------
 
-// Reynard's / Niffler's list: asked again every second while one of theirs is running, else every 5 seconds.
-async function fetchJobs(src) {
-  const c = jobs[src];
-  const busy = c.list.some((j) => j.status === "running" || j.status === "queued");
-  if (Date.now() - c.at < (busy ? 1000 : 5000)) return;
-  c.at = Date.now();
-  try {
-    const r = await browser.runtime.sendNativeMessage(SOURCES[src].host, { type: "jobs" });
-    if (r && r.ok) {
-      c.list = r.jobs || [];
-      c.skew = r.now ? Date.now() / 1000 - r.now : 0;
-      c.ok = true;
-      return;
-    }
-  } catch (_) {}
-  c.list = [];
-  c.ok = false;
-}
-
 async function refresh() {
   clearTimeout(timer);
   timer = null;
@@ -434,10 +431,9 @@ async function refresh() {
   const firefox = (await browser.downloads.search({ orderBy: ["-startTime"], limit: LIMIT })).filter((d) => d.filename);
   pending = (await bg({ type: "pending" })) || {};
   let entries = firefox.map(fromFirefox);
-  for (const src of Object.keys(SOURCES)) {
-    if (!settings[src]) continue;
-    await fetchJobs(src);
-    entries = entries.concat(jobs[src].list.map((j) => fromJob(src, j, jobs[src].skew)));
+  jobs = Object.values(settings).some(Boolean) ? (await bg({ type: "jobs" })) || {} : {};
+  for (const [src, c] of Object.entries(jobs)) {
+    entries = entries.concat(c.list.map((j) => fromJob(src, j, c.skew)));
   }
   entries.sort((a, b) => b.time - a.time);
   entries = entries.slice(0, LIMIT);
@@ -456,7 +452,7 @@ async function refresh() {
     if (list.children[i] !== t.el) list.insertBefore(t.el, list.children[i] || null);
   });
   $("#empty").hidden = entries.length > 0;
-  $("#clear").disabled = !firefox.some((d) => d.state !== "in_progress");
+  $("#clear").disabled = !firefox.some((d) => d.state !== "in_progress") && !Object.values(jobs).some((c) => c.list.some((j) => !(j.status === "running" || j.status === "queued")));
 
   // Ask yarn-host for pictures of finished files it hasn't been asked about yet.
   const need = [];

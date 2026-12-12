@@ -1,7 +1,8 @@
-// Yarn's background: keeps the toolbar icon's colour in step with Firefox's downloads, and does "open when done" /
-// "show in Yile when done" once a download finishes (the popup may be closed by then).
+// Yarn's background: keeps the toolbar icon's colour in step with the downloads, does "open when done" /
+// "show in Yile when done" once a Firefox download finishes, and (when turned on in the settings) keeps an eye on
+// Reynard's and Niffler's download lists too.
 //
-//   orange  something is downloading
+//   orange  something is downloading (Firefox, or Reynard / Niffler when they're listed)
 //   green   a download finished since you last opened the popup
 //   red     a download failed since you last opened the popup
 //   grey    nothing going on
@@ -10,22 +11,35 @@
 
 const HOST = "yarn_host";
 const host = (msg) => browser.runtime.sendNativeMessage(HOST, msg);
+const SOURCES = {
+  reynard: { host: "io.reynard.host", name: "Reynard" },
+  niffler: { host: "io.niffler.host", name: "Niffler" },
+};
 
-// Download id -> "open" | "show": what to do when it finishes (asked for in the popup while it was running).
+// Firefox download id -> "open" | "show": what to do when it finishes (asked for in the popup while it was running).
 const whenDone = new Map();
 // "finished" | "error" | null: shown until the popup is opened.
 let unseen = null;
 // File pictures from yarn-host, by path + size + finish time (so a replaced file gets a new one).
 const pictures = new Map();
 
+// Reynard / Niffler: whether to list them, and their last answer.
+const settings = { reynard: false, niffler: false };
+const jobs = {};
+for (const src of Object.keys(SOURCES)) jobs[src] = { at: 0, list: [], skew: 0, ok: null, error: "", version: "", statuses: null };
+let pollTimer = null;
+
 const darkToolbar = window.matchMedia("(prefers-color-scheme: dark)");
+
+const jobBusy = (j) => j.status === "running" || j.status === "queued";
 
 async function updateIcon() {
   let running = [];
   try {
     running = await browser.downloads.search({ state: "in_progress" });
   } catch (_) {}
-  const active = running.filter((d) => !d.paused).length;
+  let active = running.filter((d) => !d.paused).length;
+  for (const src of Object.keys(SOURCES)) if (settings[src]) active += jobs[src].list.filter(jobBusy).length;
   const state = active ? "working" : unseen || "idle";
   const tray = darkToolbar.matches ? "dark" : "light";
   browser.browserAction.setIcon({ path: `icons/yarn-${state}-${tray}.svg` });
@@ -38,8 +52,12 @@ async function updateIcon() {
   browser.browserAction.setTitle({ title });
 }
 
-async function finished(id) {
+function markFinished() {
   if (unseen !== "error") unseen = "finished";
+}
+
+async function finished(id) {
+  markFinished();
   const want = whenDone.get(id);
   whenDone.delete(id);
   if (!want) return;
@@ -76,6 +94,77 @@ browser.downloads.onChanged.addListener(async (delta) => {
 
 darkToolbar.addEventListener("change", updateIcon);
 
+// ---- Reynard / Niffler ------------------------------------------------------------------------------------------
+
+/// Asks Reynard's / Niffler's helper for its list (at most once a second). Notices downloads that finished or
+/// failed since the last look, for the icon.
+async function fetchJobs(src, maxAge) {
+  const c = jobs[src];
+  if (Date.now() - c.at < maxAge) return c;
+  c.at = Date.now();
+  try {
+    const r = await browser.runtime.sendNativeMessage(SOURCES[src].host, { type: "jobs" });
+    if (!r || !r.ok) throw new Error((r && r.error) || "no answer");
+    c.list = r.jobs || [];
+    c.skew = r.now ? Date.now() / 1000 - r.now : 0;
+    c.ok = true;
+    c.error = "";
+    const now = new Map(c.list.map((j) => [j.id, j.status]));
+    if (c.statuses) {
+      for (const j of c.list) {
+        const before = c.statuses.get(j.id);
+        if (before === j.status) continue;
+        if (j.status === "done") markFinished();
+        else if (j.status === "error") unseen = "error";
+      }
+    }
+    c.statuses = now;
+  } catch (e) {
+    c.list = [];
+    c.ok = false;
+    c.error = String((e && e.message) || e);
+  }
+  return c;
+}
+
+async function versionOf(src) {
+  try {
+    const r = await browser.runtime.sendNativeMessage(SOURCES[src].host, { type: "ping" });
+    jobs[src].version = (r && r.version) || "";
+  } catch (_) {
+    jobs[src].version = "";
+  }
+}
+
+/// Looks at Reynard's / Niffler's lists every 2 seconds while one of theirs is downloading, otherwise every 10.
+async function poll() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  const on = Object.keys(SOURCES).filter((src) => settings[src]);
+  if (!on.length) return;
+  for (const src of on) await fetchJobs(src, 900);
+  updateIcon();
+  const busy = on.some((src) => jobs[src].list.some(jobBusy));
+  pollTimer = setTimeout(poll, busy ? 2000 : 10000);
+}
+
+async function loadSettings() {
+  const s = await browser.storage.local.get(["show_reynard", "show_niffler"]);
+  for (const src of Object.keys(SOURCES)) {
+    settings[src] = !!s[`show_${src}`];
+    if (!settings[src]) {
+      jobs[src].list = [];
+      jobs[src].statuses = null;
+    }
+  }
+  updateIcon();
+  poll();
+}
+
+browser.storage.onChanged.addListener(() => loadSettings());
+
+// ---- pictures ------------------------------------------------------------------------------------------------------
+
 async function picturesFor(items) {
   const out = {};
   const missing = [];
@@ -101,6 +190,8 @@ async function picturesFor(items) {
   return out;
 }
 
+// ---- the popup's questions ----------------------------------------------------------------------------------------
+
 browser.runtime.onMessage.addListener((msg) => {
   switch (msg && msg.type) {
     case "seen":
@@ -115,8 +206,42 @@ browser.runtime.onMessage.addListener((msg) => {
       return Promise.resolve(Object.fromEntries(whenDone));
     case "pictures":
       return picturesFor(msg.items || []);
+    case "jobs":
+      // Reynard's / Niffler's lists for the popup (fresh within a second).
+      return (async () => {
+        const out = {};
+        for (const src of Object.keys(SOURCES)) {
+          if (!settings[src]) continue;
+          const c = await fetchJobs(src, 900);
+          out[src] = { list: c.list, skew: c.skew, ok: c.ok, error: c.error };
+        }
+        updateIcon();
+        if (!pollTimer) poll();
+        return out;
+      })();
+    case "source": {
+      // For the settings view: does it answer, and which version.
+      const src = msg.src;
+      if (!SOURCES[src]) return Promise.resolve(null);
+      return (async () => {
+        const c = jobs[src];
+        c.at = 0;
+        await fetchJobs(src, 0);
+        await versionOf(src);
+        return { ok: c.ok, error: c.error, version: c.version, count: c.list.length };
+      })();
+    }
+    case "job":
+      // open / reveal / kill / clear, sent to Reynard's or Niffler's own helper.
+      if (!SOURCES[msg.src]) return Promise.resolve({ ok: false, error: "unknown" });
+      return browser.runtime
+        .sendNativeMessage(SOURCES[msg.src].host, msg.id != null ? { type: msg.action, id: msg.id } : { type: msg.action })
+        .then((r) => {
+          jobs[msg.src].at = 0;
+          return r;
+        }, (e) => ({ ok: false, error: String((e && e.message) || e) }));
   }
   return undefined;
 });
 
-updateIcon();
+loadSettings();
