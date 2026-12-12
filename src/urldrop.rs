@@ -112,14 +112,57 @@ pub fn download(url: &str, dir: &Path, page: Option<&str>) -> Result<PathBuf, St
     }
     let name = file_name_from_url(url);
     let target = unique_path(dir, &name, false);
+    // First as a browser coming from the page; if the site refuses (403), once more under Yile's own name: bot
+    // protection often turns away a program claiming to be a browser but lets an honestly named one through.
+    let referer = referer_for(url, page);
+    let honest = format!("Yile/{} (file manager)", env!("CARGO_PKG_VERSION"));
+    let mut result = fetch(url, &target, USER_AGENT, Some(&referer));
+    if matches!(&result, Err(e) if refused(e)) {
+        result = fetch(url, &target, &honest, None);
+    }
+    let content_type = match result {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = std::fs::remove_file(&target);
+            return Err(if refused(&e) {
+                "the site refused to give the file to anything but the browser (403). Drag the picture itself, or for a video, open it in its own tab and use the browser's Save Video As.".into()
+            } else if e.is_empty() {
+                "The download failed.".into()
+            } else {
+                e
+            });
+        }
+    };
+    if got_page_instead(&name, &content_type) {
+        let _ = std::fs::remove_file(&target);
+        return Err("the site sent a web page instead of the file (it only gives it to the browser). Drag the picture itself into Yile instead of its link.".into());
+    }
+    // A link without an extension: name the file after what arrived ("download" + image/png = download.png).
+    if Path::new(&name).extension().is_none() {
+        if let Some(ext) = extension_for(&content_type) {
+            let named = unique_path(dir, &format!("{name}.{ext}"), false);
+            if std::fs::rename(&target, &named).is_ok() {
+                return Ok(named);
+            }
+        }
+    }
+    Ok(target)
+}
+
+/// curl's error for "403 Forbidden" (with --fail): `curl: (22) The requested URL returned error: 403`.
+pub fn refused(err: &str) -> bool {
+    err.contains("(22)") && err.contains("403")
+}
+
+/// One curl run into `target`. Ok = the Content-Type of what arrived; Err = curl's message.
+fn fetch(url: &str, target: &Path, agent: &str, referer: Option<&str>) -> Result<String, String> {
     let mut cmd = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    cmd.args(["-L", "--fail", "-sS", "--max-redirs", "10", "--connect-timeout", "20", "-A", USER_AGENT])
-        .arg("-e")
-        .arg(referer_for(url, page))
-        // Print the type of what arrived, to tell a file from a web page sent in its place.
-        .args(["-w", "%{content_type}", "-o"])
-        .arg(&target)
-        .arg(url);
+    cmd.args(["-L", "--fail", "-sS", "--max-redirs", "10", "--connect-timeout", "20", "-A", agent]);
+    if let Some(r) = referer {
+        cmd.arg("-e").arg(r);
+    }
+    // Print the type of what arrived, to tell a file from a web page sent in its place.
+    cmd.args(["-w", "%{content_type}", "-o"]).arg(target).arg(url);
     cmd.stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -128,25 +171,9 @@ pub fn download(url: &str, dir: &Path, page: Option<&str>) -> Result<PathBuf, St
     }
     let out = cmd.output().map_err(|e| format!("Couldn't run curl.exe (needs Windows 10 or newer): {e}"))?;
     if out.status.success() && target.exists() {
-        let content_type = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if got_page_instead(&name, &content_type) {
-            let _ = std::fs::remove_file(&target);
-            return Err("the site sent a web page instead of the file (it only gives it to the browser). Drag the picture itself into Yile instead of its link.".into());
-        }
-        // A link without an extension: name the file after what arrived ("download" + image/png = download.png).
-        if Path::new(&name).extension().is_none() {
-            if let Some(ext) = extension_for(&content_type) {
-                let named = unique_path(dir, &format!("{name}.{ext}"), false);
-                if std::fs::rename(&target, &named).is_ok() {
-                    return Ok(named);
-                }
-            }
-        }
-        Ok(target)
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     } else {
-        let _ = std::fs::remove_file(&target);
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        Err(if err.is_empty() { "The download failed.".into() } else { err })
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
     }
 }
 
@@ -179,6 +206,50 @@ mod tests {
         assert_eq!(source_url_from_cf_html("Version:0.9\r\n<html>"), None);
         assert_eq!(referer_for("https://img4.gelbooru.com/images/71/e3/x.jpg", None), "https://img4.gelbooru.com/");
         assert_eq!(referer_for("https://img4.gelbooru.com/x.jpg", Some("https://gelbooru.com/p")), "https://gelbooru.com/p");
+    }
+
+    /// A tiny local server that refuses anything calling itself Firefox and serves a picture to anyone else.
+    #[test]
+    fn a_refused_download_is_tried_again_under_yiles_own_name() {
+        use std::io::{Read, Write};
+        for v in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
+            std::env::remove_var(v);
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut agents = Vec::new();
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let agent = req.lines().find_map(|l| l.strip_prefix("User-Agent: ")).unwrap_or("").to_string();
+                let reply = if agent.contains("Firefox") {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!".to_string()
+                };
+                s.write_all(reply.as_bytes()).unwrap();
+                agents.push(agent);
+            }
+            agents
+        });
+        let dir = std::env::temp_dir().join(format!("yile-urldrop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let got = download(&format!("http://127.0.0.1:{port}/pic.png"), &dir, None).unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), b"PNG!");
+        let agents = server.join().unwrap();
+        assert!(agents[0].contains("Firefox") && agents[1].starts_with("Yile/"), "{agents:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refusal_is_recognised() {
+        assert!(refused("curl: (22) The requested URL returned error: 403"));
+        assert!(!refused("curl: (22) The requested URL returned error: 404"));
+        assert!(!refused("curl: (6) Could not resolve host: x"));
     }
 
     #[test]
