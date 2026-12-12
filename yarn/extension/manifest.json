@@ -1,17 +1,20 @@
 {
   "manifest_version": 2,
   "name": "Yarn",
-  "version": "0.7.26",
+  "version": "0.7.28",
   "description": "Your recent downloads, a thread away from Yile: open a file, or show it in Yile.",
   "icons": {
     "96": "icon.png"
   },
   "permissions": [
     "downloads",
-    "nativeMessaging"
+    "nativeMessaging",
+    "storage"
   ],
   "background": {
-    "scripts": ["background.js"],
+    "scripts": [
+      "background.js"
+    ],
     "persistent": true
   },
   "browser_action": {
@@ -24,7 +27,9 @@
       "id": "yarn@yile-yamakoira",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
-        "required": ["none"]
+        "required": [
+          "none"
+        ]
       }
     }
   }

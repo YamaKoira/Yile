@@ -1,22 +1,33 @@
-// Yarn's popup: the last 10 of Firefox's downloads, like Firefox's own panel but denser.
+// Yarn's popup: the last 10 downloads, like Firefox's own panel but denser. Optionally Reynard's and Niffler's
+// downloads too (settings, the gear), read from their own helpers.
 //
-// Click a download: open it (still running: open it when it's done, click again to cancel that).
-// Folder button: show it in Yile, selected (still running: show it when it's done).
-// X: cancel a running download. Failed or cancelled: click to try again.
+// Firefox downloads:
+//   click: open it (still running: open it when it's done, click again to cancel that)
+//   folder button: show it in Yile, selected (still running: show it when it's done)
+//   X: cancel a running download. Failed or cancelled: click to try again. Paused: click to resume.
+// Reynard / Niffler downloads:
+//   click: open the file (a Niffler gallery of several files: its folder, in Yile)
+//   folder button: show the file in Yile, selected
 
 "use strict";
 
 const LIMIT = 10;
 const HOST = "yarn_host";
+const SOURCES = {
+  reynard: { host: "io.reynard.host", name: "Reynard" },
+  niffler: { host: "io.niffler.host", name: "Niffler" },
+};
 const $ = (sel) => document.querySelector(sel);
 const host = (msg) => browser.runtime.sendNativeMessage(HOST, msg);
 const bg = (msg) => browser.runtime.sendMessage(msg);
 
-const tiles = new Map(); // download id -> { el, parts }
-const speed = new Map(); // download id -> { bytes, time, rate }
-const typeIcons = new Map(); // download id -> Firefox's icon for the file type
+const tiles = new Map(); // entry key -> tile
+const speed = new Map(); // Firefox download id -> { bytes, time, rate }
+const typeIcons = new Map(); // Firefox download id -> Firefox's icon for the file type
 let pictures = {}; // path -> data URL from yarn-host (or null: none)
-let pending = {}; // download id -> "open" | "show"
+let pending = {}; // Firefox download id -> "open" | "show"
+let settings = { reynard: false, niffler: false };
+const jobs = { reynard: { at: 0, list: [], skew: 0, ok: null }, niffler: { at: 0, list: [], skew: 0, ok: null } };
 let timer = null;
 
 // ---- small helpers ----------------------------------------------------------------------------------------------
@@ -39,6 +50,10 @@ function svg(paths) {
 }
 const FOLDER = ["M1.8 4.2v8.3a.8.8 0 0 0 .8.8h10.8a.8.8 0 0 0 .8-.8V6.1a.8.8 0 0 0-.8-.8H7.6L6.1 3.4H2.6a.8.8 0 0 0-.8.8z"];
 const CROSS = ["M4.5 4.5l7 7", "M11.5 4.5l-7 7"];
+const GEAR = [
+  "M8 5.6a2.4 2.4 0 1 0 0 4.8a2.4 2.4 0 1 0 0-4.8z",
+  "M6.9 1.5h2.2l.4 1.9 1.3.6 1.6-1.1 1.6 1.6-1.1 1.6.6 1.3 1.9.4v2.2l-1.9.4-.6 1.3 1.1 1.6-1.6 1.6-1.6-1.1-1.3.6-.4 1.9H6.9l-.4-1.9-1.3-.6-1.6 1.1-1.6-1.6 1.1-1.6-.6-1.3-1.9-.4V6.9l1.9-.4.6-1.3-1.1-1.6 1.6-1.6 1.6 1.1 1.3-.6z",
+];
 
 function size(bytes) {
   if (!(bytes >= 0)) return "";
@@ -60,23 +75,23 @@ function duration(ms) {
   return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
-function site(d) {
+function hostOf(url) {
   try {
-    return new URL(d.referrer || d.url).hostname.replace(/^www\./, "");
+    return new URL(url).hostname.replace(/^www\./, "");
   } catch (_) {
     return "";
   }
 }
 
-function when(iso) {
-  if (!iso) return "";
-  const t = new Date(iso);
+function when(ms) {
+  if (!ms) return "";
+  const t = new Date(ms);
   const today = new Date().toDateString() === t.toDateString();
   return today ? t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : t.toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
 function baseName(path) {
-  return path.split(/[\\/]/).pop() || path;
+  return (path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path || "";
 }
 
 function banner(text) {
@@ -85,7 +100,7 @@ function banner(text) {
   b.hidden = !text;
 }
 
-// Time left for a running download, from its recent speed (or Firefox's own estimate before we have one).
+// Time left for a running Firefox download, from its recent speed (or Firefox's own estimate before we have one).
 function timeLeft(d) {
   const now = Date.now();
   const s = speed.get(d.id);
@@ -103,18 +118,55 @@ function timeLeft(d) {
   return { rate, left: null };
 }
 
-// ---- what each download says ------------------------------------------------------------------------------------
+// ---- entries: Firefox downloads and Reynard / Niffler jobs, in one shape ----------------------------------------
 
-function describe(d) {
+function fromFirefox(d) {
+  return { key: `f:${d.id}`, src: "firefox", time: Date.parse(d.startTime) || 0, d };
+}
+
+function fromJob(src, j, skew) {
+  return { key: `${src[0]}:${j.id}`, src, time: ((j.started || 0) + skew) * 1000, j };
+}
+
+// Niffler saves galleries: more than one file means its folder is what you want.
+const jobCount = (e) => (e.src === "niffler" ? (e.j.saved || 0) + (e.j.skipped || 0) : 1);
+const jobFile = (e) => (e.src === "reynard" ? e.j.file : e.j.first || e.j.last || "");
+const jobRunning = (e) => e.j.status === "running" || e.j.status === "queued";
+
+function jobName(e) {
+  const j = e.j;
+  if (e.src === "niffler" && jobCount(e) > 1 && j.dir) return baseName(j.dir);
+  return baseName(jobFile(e)) || j.site || hostOf(j.url) || j.url;
+}
+
+function describeJob(e) {
+  const j = e.j;
+  const by = SOURCES[e.src].name;
+  switch (j.status) {
+    case "queued":
+      return { text: `Waiting · ${by}`, cls: "" };
+    case "running":
+      return { text: [j.progress || "Downloading", by].filter(Boolean).join(" · "), cls: "" };
+    case "error":
+      return { text: `Failed: ${(j.error || "").split("\n")[0] || "see " + by}`, cls: "failed" };
+    case "cancelled":
+      return { text: `Cancelled · ${by}`, cls: "" };
+    default: {
+      const what = e.src === "niffler" ? j.progress || (jobCount(e) > 1 ? `${jobCount(e)} files` : "") : j.site || hostOf(j.url);
+      return { text: [what, when(((j.finished || j.started) + jobs[e.src].skew) * 1000)].filter(Boolean).join(" · "), cls: "" };
+    }
+  }
+}
+
+function describeFirefox(d) {
   if (d.state === "complete") {
     if (!d.exists) return { text: "File moved or missing", cls: "" };
-    return { text: [size(d.fileSize >= 0 ? d.fileSize : d.totalBytes), site(d), when(d.endTime)].filter(Boolean).join(" · "), cls: "" };
+    return { text: [size(d.fileSize >= 0 ? d.fileSize : d.totalBytes), hostOf(d.referrer || d.url), when(Date.parse(d.endTime))].filter(Boolean).join(" · "), cls: "" };
   }
   if (d.state === "interrupted") {
     const text = d.error === "USER_CANCELED" ? "Cancelled · click to try again" : "Failed · click to try again";
     return { text, cls: d.error === "USER_CANCELED" ? "" : "failed" };
   }
-  // in progress
   const got = d.totalBytes > 0 ? `${size(d.bytesReceived)} of ${size(d.totalBytes)}` : size(d.bytesReceived);
   if (d.paused) return { text: `Paused · ${got} · click to resume`, cls: "" };
   const { rate, left } = timeLeft(d);
@@ -127,12 +179,19 @@ function describe(d) {
 
 // ---- tiles ---------------------------------------------------------------------------------------------------------
 
-function makeTile(id) {
+function makeTile(key) {
   const el = document.createElement("div");
   el.className = "tile";
+  const icw = document.createElement("div");
+  icw.className = "icw";
   const ic = document.createElement("img");
   ic.className = "ic";
   ic.alt = "";
+  const badge = document.createElement("img");
+  badge.className = "badge";
+  badge.alt = "";
+  badge.hidden = true;
+  icw.append(ic, badge);
   const txt = document.createElement("div");
   txt.className = "txt";
   const name = document.createElement("div");
@@ -150,57 +209,82 @@ function makeTile(id) {
   cancel.className = "btn cancel";
   cancel.title = "Cancel";
   cancel.appendChild(svg(CROSS));
-  el.append(ic, txt, folder, cancel);
-  el.addEventListener("click", () => clickTile(id));
-  folder.addEventListener("click", (e) => {
-    e.stopPropagation();
-    clickFolder(id);
+  el.append(icw, txt, folder, cancel);
+  const t = { el, parts: { ic, badge, name, sub, bar, folder, cancel }, e: null, icon: "" };
+  el.addEventListener("click", () => t.e && clickTile(t.e));
+  folder.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (t.e) clickFolder(t.e);
   });
-  cancel.addEventListener("click", (e) => {
-    e.stopPropagation();
-    browser.downloads.cancel(id).then(refresh, refresh);
+  cancel.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (t.e && t.e.src === "firefox") browser.downloads.cancel(t.e.d.id).then(refresh, refresh);
   });
-  const t = { el, parts: { ic, name, sub, bar, folder, cancel }, d: null, icon: "" };
-  tiles.set(id, t);
+  tiles.set(key, t);
   return t;
 }
 
-function update(t, d) {
-  t.d = d;
-  const { ic, name, sub, bar, folder, cancel } = t.parts;
-  const file = baseName(d.filename);
-  if (name.textContent !== file) name.textContent = file;
-  t.el.title = d.filename;
-  const { text, cls } = describe(d);
-  if (sub.textContent !== text) sub.textContent = text;
-  sub.className = "sub" + (cls ? " " + cls : "");
-  t.el.classList.toggle("missing", d.state === "complete" && !d.exists);
-
-  const running = d.state === "in_progress";
-  bar.hidden = !running;
-  if (running) {
-    const known = d.totalBytes > 0;
-    bar.classList.toggle("unknown", !known && !d.paused);
-    bar.firstChild.style.width = known ? `${Math.min(100, (d.bytesReceived / d.totalBytes) * 100)}%` : "0";
-  }
-  cancel.hidden = !running;
-  folder.classList.toggle("on", pending[d.id] === "show");
-  folder.title = running ? (pending[d.id] === "show" ? "Don't show it in Yile when done" : "Show it in Yile when done") : "Show in Yile";
-
-  // Picture: the file's own (yarn-host), else Firefox's icon for its type.
-  const pic = d.state === "complete" && d.exists ? pictures[d.filename] : null;
-  const src = pic || typeIcons.get(d.id) || "";
+function setIcon(t, src) {
   if (src && t.icon !== src) {
-    ic.src = src;
+    t.parts.ic.src = src;
     t.icon = src;
   }
-  if (!pic && !typeIcons.has(d.id)) {
-    typeIcons.set(d.id, "");
-    browser.downloads.getFileIcon(d.id, { size: 32 }).then((url) => {
-      typeIcons.set(d.id, url);
-      if (tiles.get(d.id) === t && t.d) update(t, t.d);
-    }, () => {});
+}
+
+function setBar(bar, running, fraction) {
+  bar.hidden = !running;
+  if (!running) return;
+  const known = fraction != null;
+  bar.classList.toggle("unknown", !known);
+  bar.firstChild.style.width = known ? `${Math.min(100, fraction * 100)}%` : "0";
+}
+
+function update(t, e) {
+  t.e = e;
+  const { ic, badge, name, sub, bar, folder, cancel } = t.parts;
+  let label, desc;
+  if (e.src === "firefox") {
+    const d = e.d;
+    label = baseName(d.filename);
+    desc = describeFirefox(d);
+    t.el.title = d.filename;
+    t.el.classList.toggle("missing", d.state === "complete" && !d.exists);
+    const running = d.state === "in_progress";
+    setBar(bar, running && !(d.paused && !(d.totalBytes > 0)), d.totalBytes > 0 ? d.bytesReceived / d.totalBytes : d.paused ? 0 : null);
+    cancel.hidden = !running;
+    folder.classList.toggle("on", pending[d.id] === "show");
+    folder.title = running ? (pending[d.id] === "show" ? "Don't show it in Yile when done" : "Show it in Yile when done") : "Show in Yile";
+    badge.hidden = true;
+    // Picture: the file's own (yarn-host), else Firefox's icon for its type.
+    const pic = d.state === "complete" && d.exists ? pictures[d.filename] : null;
+    setIcon(t, pic || typeIcons.get(d.id) || "");
+    if (!pic && !typeIcons.has(d.id)) {
+      typeIcons.set(d.id, "");
+      browser.downloads.getFileIcon(d.id, { size: 32 }).then((url) => {
+        typeIcons.set(d.id, url);
+        if (tiles.get(e.key) === t && t.e) update(t, t.e);
+      }, () => {});
+    }
+  } else {
+    const j = e.j;
+    label = jobName(e);
+    desc = describeJob(e);
+    t.el.title = jobFile(e) || j.dir || j.url;
+    t.el.classList.remove("missing");
+    const pct = /(\d+(?:\.\d+)?)\s*%/.exec(j.progress || "");
+    setBar(bar, jobRunning(e), pct ? parseFloat(pct[1]) / 100 : null);
+    cancel.hidden = true;
+    folder.classList.remove("on");
+    folder.title = jobCount(e) > 1 ? "Show the folder in Yile" : "Show in Yile";
+    const pic = j.status === "done" ? pictures[jobFile(e)] : null;
+    const own = `../icons/from-${e.src}.png`;
+    setIcon(t, pic || own);
+    badge.hidden = !pic;
+    if (!badge.hidden && badge.getAttribute("src") !== own) badge.src = own;
   }
+  if (name.textContent !== label) name.textContent = label;
+  if (sub.textContent !== desc.text) sub.textContent = desc.text;
+  sub.className = "sub" + (desc.cls ? " " + desc.cls : "");
 }
 
 // ---- actions ---------------------------------------------------------------------------------------------------------
@@ -218,38 +302,46 @@ async function viaHost(msg, fallback) {
   }
 }
 
-async function clickTile(id) {
-  const t = tiles.get(id);
-  const d = t && t.d;
-  if (!d) return;
+async function clickTile(e) {
+  if (e.src !== "firefox") {
+    const j = e.j;
+    if (j.status === "error") return banner(j.error || "That download failed.");
+    if (j.status !== "done") return;
+    const ok = jobCount(e) > 1 && j.dir ? await viaHost({ type: "show", path: j.dir }) : await viaHost({ type: "open", path: jobFile(e) || j.dir });
+    if (ok) window.close();
+    return;
+  }
+  const d = e.d;
+  const id = d.id;
   if (d.state === "complete") {
     if (!d.exists) return;
     if (await viaHost({ type: "open", path: d.filename }, () => browser.downloads.open(id))) window.close();
   } else if (d.state === "interrupted") {
     if (d.canResume) await browser.downloads.resume(id).catch(() => {});
-    else await browser.downloads.download({ url: d.url }).catch((e) => banner(String(e.message || e)));
+    else await browser.downloads.download({ url: d.url }).catch((err) => banner(String(err.message || err)));
     refresh();
   } else if (d.paused) {
     await browser.downloads.resume(id).catch(() => {});
     refresh();
   } else {
-    const what = pending[id] === "open" ? null : "open";
-    await bg({ type: "whenDone", id, what });
+    await bg({ type: "whenDone", id, what: pending[id] === "open" ? null : "open" });
     refresh();
   }
 }
 
-async function clickFolder(id) {
-  const t = tiles.get(id);
-  const d = t && t.d;
-  if (!d) return;
+async function clickFolder(e) {
+  if (e.src !== "firefox") {
+    const path = jobCount(e) > 1 && e.j.dir ? e.j.dir : jobFile(e) || e.j.dir;
+    if (path && (await viaHost({ type: "show", path }))) window.close();
+    return;
+  }
+  const d = e.d;
   if (d.state === "in_progress") {
-    const what = pending[id] === "show" ? null : "show";
-    await bg({ type: "whenDone", id, what });
+    await bg({ type: "whenDone", id: d.id, what: pending[d.id] === "show" ? null : "show" });
     refresh();
     return;
   }
-  if (await viaHost({ type: "show", path: d.filename }, () => browser.downloads.show(id))) window.close();
+  if (await viaHost({ type: "show", path: d.filename }, () => browser.downloads.show(d.id))) window.close();
 }
 
 $("#clear").addEventListener("click", async () => {
@@ -262,45 +354,131 @@ $("#all").addEventListener("click", async () => {
   if (await viaHost({ type: "downloads_page" })) window.close();
 });
 
+// ---- settings (the gear) ---------------------------------------------------------------------------------------
+
+$("#gear").appendChild(svg(GEAR));
+
+function showSettings(on) {
+  $("#settings").hidden = !on;
+  $("#list").hidden = on;
+  $("#gear").classList.toggle("on", on);
+  if (on) {
+    $("#empty").hidden = true;
+    banner("");
+    for (const src of Object.keys(SOURCES)) checkSource(src);
+  } else {
+    refresh();
+  }
+}
+
+$("#gear").addEventListener("click", () => showSettings($("#settings").hidden));
+
+async function checkSource(src) {
+  const note = $(`#n-${src}`);
+  note.textContent = "checking…";
+  note.className = "note";
+  try {
+    const r = await browser.runtime.sendNativeMessage(SOURCES[src].host, { type: "jobs" });
+    if (r && r.ok) {
+      note.textContent = "found";
+    } else {
+      note.textContent = "too old: update it";
+      note.className = "note bad";
+    }
+  } catch (_) {
+    note.textContent = "not installed, or too old";
+    note.className = "note bad";
+  }
+}
+
+for (const src of Object.keys(SOURCES)) {
+  $(`#s-${src}`).addEventListener("change", async (ev) => {
+    settings[src] = ev.target.checked;
+    await browser.storage.local.set({ [`show_${src}`]: settings[src] });
+    jobs[src].at = 0;
+  });
+}
+
+async function loadSettings() {
+  const s = await browser.storage.local.get(["show_reynard", "show_niffler"]);
+  settings = { reynard: !!s.show_reynard, niffler: !!s.show_niffler };
+  $("#s-reynard").checked = settings.reynard;
+  $("#s-niffler").checked = settings.niffler;
+}
+
 // ---- refreshing --------------------------------------------------------------------------------------------------
+
+// Reynard's / Niffler's list: asked again every second while one of theirs is running, else every 5 seconds.
+async function fetchJobs(src) {
+  const c = jobs[src];
+  const busy = c.list.some((j) => j.status === "running" || j.status === "queued");
+  if (Date.now() - c.at < (busy ? 1000 : 5000)) return;
+  c.at = Date.now();
+  try {
+    const r = await browser.runtime.sendNativeMessage(SOURCES[src].host, { type: "jobs" });
+    if (r && r.ok) {
+      c.list = r.jobs || [];
+      c.skew = r.now ? Date.now() / 1000 - r.now : 0;
+      c.ok = true;
+      return;
+    }
+  } catch (_) {}
+  c.list = [];
+  c.ok = false;
+}
 
 async function refresh() {
   clearTimeout(timer);
   timer = null;
-  const items = (await browser.downloads.search({ orderBy: ["-startTime"], limit: LIMIT })).filter((d) => d.filename);
+  if (!$("#settings").hidden) return;
+  const firefox = (await browser.downloads.search({ orderBy: ["-startTime"], limit: LIMIT })).filter((d) => d.filename);
   pending = (await bg({ type: "pending" })) || {};
+  let entries = firefox.map(fromFirefox);
+  for (const src of Object.keys(SOURCES)) {
+    if (!settings[src]) continue;
+    await fetchJobs(src);
+    entries = entries.concat(jobs[src].list.map((j) => fromJob(src, j, jobs[src].skew)));
+  }
+  entries.sort((a, b) => b.time - a.time);
+  entries = entries.slice(0, LIMIT);
 
   const list = $("#list");
-  const keep = new Set(items.map((d) => d.id));
-  for (const [id, t] of tiles) {
-    if (!keep.has(id)) {
+  const keep = new Set(entries.map((e) => e.key));
+  for (const [key, t] of tiles) {
+    if (!keep.has(key)) {
       t.el.remove();
-      tiles.delete(id);
-      speed.delete(id);
+      tiles.delete(key);
     }
   }
-  items.forEach((d, i) => {
-    const t = tiles.get(d.id) || makeTile(d.id);
-    update(t, d);
+  entries.forEach((e, i) => {
+    const t = tiles.get(e.key) || makeTile(e.key);
+    update(t, e);
     if (list.children[i] !== t.el) list.insertBefore(t.el, list.children[i] || null);
   });
-  $("#empty").hidden = items.length > 0;
-  $("#clear").disabled = !items.some((d) => d.state !== "in_progress");
+  $("#empty").hidden = entries.length > 0;
+  $("#clear").disabled = !firefox.some((d) => d.state !== "in_progress");
 
   // Ask yarn-host for pictures of finished files it hasn't been asked about yet.
-  const need = items.filter((d) => d.state === "complete" && d.exists && !(d.filename in pictures));
+  const need = [];
+  for (const e of entries) {
+    if (e.src === "firefox" && e.d.state === "complete" && e.d.exists && !(e.d.filename in pictures)) {
+      need.push({ path: e.d.filename, key: `${e.d.filename}|${e.d.fileSize}|${e.d.endTime || ""}` });
+    } else if (e.src !== "firefox" && e.j.status === "done" && jobFile(e) && !(jobFile(e) in pictures)) {
+      need.push({ path: jobFile(e), key: `${jobFile(e)}|${e.j.finished || ""}` });
+    }
+  }
   if (need.length) {
-    for (const d of need) pictures[d.filename] = null;
-    const got = await bg({ type: "pictures", items: need.map((d) => ({ path: d.filename, key: `${d.filename}|${d.fileSize}|${d.endTime || ""}` })) });
-    Object.assign(pictures, got || {});
-    for (const d of need) {
-      const t = tiles.get(d.id);
-      if (t && t.d) update(t, t.d);
+    for (const it of need) pictures[it.path] = null;
+    Object.assign(pictures, (await bg({ type: "pictures", items: need })) || {});
+    for (const e of entries) {
+      const t = tiles.get(e.key);
+      if (t && t.e) update(t, t.e);
     }
   }
 
   // Firefox doesn't announce progress, so look again while something is downloading.
-  if (items.some((d) => d.state === "in_progress" && !d.paused)) timer = setTimeout(refresh, 500);
+  const busy = entries.some((e) => (e.src === "firefox" ? e.d.state === "in_progress" && !e.d.paused : jobRunning(e)));
+  if (busy) timer = setTimeout(refresh, 500);
 }
 
 let soon = null;
@@ -313,4 +491,4 @@ browser.downloads.onChanged.addListener(refreshSoon);
 browser.downloads.onErased.addListener(refreshSoon);
 
 bg({ type: "seen" });
-refresh();
+loadSettings().then(refresh, refresh);

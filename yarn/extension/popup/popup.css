@@ -52,7 +52,6 @@ body {
 .ic {
   width: 32px;
   height: 32px;
-  flex: none;
   object-fit: contain;
 }
 .tile.missing .ic { opacity: 0.4; }
@@ -138,3 +137,42 @@ footer button:active { background: var(--press); }
 #clear { border-right: 1px solid var(--line); color: var(--dim); }
 #clear:hover { color: var(--fg); }
 #all { flex: 1; }
+
+/* the file picture, with a small badge for Reynard / Niffler downloads */
+.icw { position: relative; width: 32px; height: 32px; flex: none; }
+.badge {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--bg);
+  padding: 1px;
+}
+
+#gear {
+  width: 42px;
+  border-left: 1px solid var(--line);
+  color: var(--dim);
+  display: grid;
+  place-items: center;
+}
+#gear:hover, #gear.on { color: var(--fg); }
+#gear svg { width: 17px; height: 17px; }
+
+#settings { padding: 10px 14px 4px; }
+.set-head { font-weight: 600; margin-bottom: 6px; }
+.set {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border-radius: 5px;
+}
+.set:hover { background: var(--hover); }
+.set img { width: 18px; height: 18px; }
+.set input { margin: 0; }
+.note { margin-left: auto; font-size: 11.5px; color: var(--dim); }
+.note.bad { color: var(--error); }
+.hint { font-size: 11.5px; color: var(--dim); margin: 8px 4px; }

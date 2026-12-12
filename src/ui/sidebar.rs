@@ -107,11 +107,13 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
     // sidebar scrolls itself, by wheel and near its top / bottom edge, as the folder view does.
     let offset_key = eframe::egui::Id::new("yile_sidebar_scroll_y");
     let offset: f32 = ui.data(|d| d.get_temp(offset_key)).unwrap_or(0.0);
+    let max_key = eframe::egui::Id::new("yile_sidebar_scroll_max");
+    let max: f32 = ui.data(|d| d.get_temp(max_key)).unwrap_or(0.0);
     let dragging = env.drag.is_some() || dragging_side;
     let ext = env.drag.as_ref().and_then(|d| d.ext_pos);
     let mut area = eframe::egui::ScrollArea::vertical().auto_shrink([false, false]);
-    if let Some(step) = crate::ui::pane_view::drag_scroll(ui, ext, dragging, ui.max_rect(), false) {
-        area = area.vertical_scroll_offset((offset + step).max(0.0));
+    if let Some(to) = crate::ui::pane_view::drag_scroll(ui, offset_key.with("edge"), ext, dragging, ui.max_rect(), false, offset, max) {
+        area = area.vertical_scroll_offset(to);
     }
     let scrolled = area.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -400,7 +402,10 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
             }
         });
     });
-    ui.data_mut(|d| d.insert_temp(offset_key, scrolled.state.offset.y));
+    ui.data_mut(|d| {
+        d.insert_temp(offset_key, scrolled.state.offset.y);
+        d.insert_temp(max_key, scrolled.content_size.y - scrolled.inner_rect.height());
+    });
 
     if let Some((si, ii)) = toggle_item {
         if let Some(it) = env.cfg.sections.get_mut(si).and_then(|s| s.items.get_mut(ii)) {

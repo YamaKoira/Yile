@@ -451,12 +451,13 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     // While something is being dragged (files, from Yile or another program, or the selection box), egui ignores the
     // mouse wheel in scroll areas, so Yile scrolls itself: the wheel, and near an edge on its own (faster closer to
     // the edge), like Explorer.
-    if let Some(step) = drag_scroll(ui, env.drag.as_ref().and_then(|d| d.ext_pos), env.drag.is_some() || pane.band.is_some(), full, horizontal) {
-        if horizontal {
-            sa = sa.horizontal_scroll_offset((pane.scroll_x + step).max(0.0));
-        } else {
-            sa = sa.vertical_scroll_offset((pane.scroll_y + step).max(0.0));
-        }
+    // How far it can scroll, as the scroll area measured it last frame (the Details header takes some height).
+    let max_key = base.with("scroll_max");
+    let measured: Option<f32> = ui.data(|d| d.get_temp(max_key));
+    let offset_max = measured.unwrap_or(if horizontal { pane.layout.total_w - full.width() } else { pane.layout.total_h - full.height() });
+    let offset_now = if horizontal { pane.scroll_x } else { pane.scroll_y };
+    if let Some(to) = drag_scroll(ui, base.with("edge_scroll"), env.drag.as_ref().and_then(|d| d.ext_pos), env.drag.is_some() || pane.band.is_some(), full, horizontal, offset_now, offset_max) {
+        sa = if horizontal { sa.horizontal_scroll_offset(to) } else { sa.vertical_scroll_offset(to) };
     }
     let active = env.active;
     let thumb_rows = env.list_thumbs && mode != ViewMode::Icons;
@@ -828,6 +829,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     });
     pane.scroll_x = out_area.state.offset.x;
     pane.scroll_y = out_area.state.offset.y;
+    let room = out_area.content_size - out_area.inner_rect.size();
+    ui.data_mut(|d| d.insert_temp(max_key, if horizontal { room.x } else { room.y }));
     for (path, size) in tile_notes {
         pane.note_thumb_shape(&path, size.x, size.y);
     }
@@ -886,11 +889,28 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
 /// How far to scroll this frame while dragging (None: not dragging, or nothing to do). `ext` is the pointer of a drag
 /// from another program (egui doesn't see that one). The wheel counts while the pointer is over the pane; the edge
 /// zones (40 px inside, and a little outside for drags that started in Yile) scroll by themselves.
-pub fn drag_scroll(ui: &Ui, ext: Option<egui::Pos2>, dragging: bool, area: Rect, horizontal: bool) -> Option<f32> {
+/// Edge scrolling during a drag, per scroll area (`id`): whether the pointer has been well inside the area yet, and
+/// since when it has been waiting in an edge zone.
+#[derive(Clone, Copy, Default)]
+struct EdgeScroll {
+    armed: bool,
+    since: Option<f64>,
+}
+
+/// While something is dragged: the area's new scroll offset (or None to leave it), from the mouse wheel and from
+/// holding the pointer near an edge. `offset` is where it is now, `max` the furthest it can go.
+///
+/// Edge scrolling only starts once the pointer has been well inside the area during this drag, and after a short
+/// pause at the edge, like Explorer: a drag coming in from another window (Yuva beside Yile) crosses the edge zone on
+/// its way in and must not scroll. Nothing moves when there's nothing to scroll (no jitter at the ends).
+pub fn drag_scroll(ui: &Ui, id: egui::Id, ext: Option<egui::Pos2>, dragging: bool, area: Rect, horizontal: bool, offset: f32, max: f32) -> Option<f32> {
     if !dragging {
+        ui.data_mut(|d| d.remove::<EdgeScroll>(id));
         return None;
     }
+    let max = max.max(0.0);
     let p = ext.or_else(|| ui.input(|i| i.pointer.latest_pos()))?;
+    let mut st: EdgeScroll = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     let mut step = 0.0;
     if area.contains(p) {
         let wheel = ui.input(|i| i.smooth_scroll_delta);
@@ -898,25 +918,38 @@ pub fn drag_scroll(ui: &Ui, ext: Option<egui::Pos2>, dragging: bool, area: Rect,
     }
     const ZONE: f32 = 40.0;
     const OUTSIDE: f32 = 30.0;
+    const DWELL: f64 = 0.25; // seconds at the edge before it starts
     const MAX_SPEED: f32 = 1400.0; // points per second, right at the edge
     let (pos, lo, hi, across, across_lo, across_hi) =
         if horizontal { (p.x, area.left(), area.right(), p.y, area.top(), area.bottom()) } else { (p.y, area.top(), area.bottom(), p.x, area.left(), area.right()) };
-    if across >= across_lo && across <= across_hi {
-        let closeness = if pos < lo + ZONE && pos > lo - OUTSIDE {
-            -((lo + ZONE - pos) / ZONE).min(1.0)
-        } else if pos > hi - ZONE && pos < hi + OUTSIDE {
-            ((pos - (hi - ZONE)) / ZONE).min(1.0)
-        } else {
-            0.0
-        };
-        if closeness != 0.0 {
+    let in_band = across >= across_lo && across <= across_hi;
+    if in_band && pos >= lo + ZONE && pos <= hi - ZONE {
+        st.armed = true;
+    }
+    let closeness = if !in_band || max <= 0.0 {
+        0.0
+    } else if pos < lo + ZONE && pos > lo - OUTSIDE && offset > 0.0 {
+        -((lo + ZONE - pos) / ZONE).min(1.0)
+    } else if pos > hi - ZONE && pos < hi + OUTSIDE && offset < max {
+        ((pos - (hi - ZONE)) / ZONE).min(1.0)
+    } else {
+        0.0
+    };
+    if closeness != 0.0 && st.armed {
+        let now = ui.input(|i| i.time);
+        let since = *st.since.get_or_insert(now);
+        if now - since >= DWELL {
             let dt = ui.input(|i| i.stable_dt).min(0.05);
             // Gentle at the zone's start, quick at the edge.
             step += closeness.signum() * closeness * closeness * MAX_SPEED * dt;
-            ui.ctx().request_repaint();
         }
+        ui.ctx().request_repaint();
+    } else {
+        st.since = None;
     }
-    (step != 0.0).then_some(step)
+    ui.data_mut(|d| d.insert_temp(id, st));
+    let new = (offset + step).clamp(0.0, max);
+    ((new - offset).abs() > 0.01).then_some(new)
 }
 
 fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool, allow_thumb: bool) -> (Rect, Option<egui::Vec2>) {
