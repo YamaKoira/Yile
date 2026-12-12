@@ -154,8 +154,11 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         cmds.push(Cmd::FolderIcon(m.targets.clone()));
     }
     ui.separator();
-    if item(ui, if count > 1 { "Rename…" } else { "Rename" }, "F2") {
+    if item(ui, "Rename", "F2") {
         cmds.push(Cmd::Rename);
+    }
+    if item(ui, "Batch rename…", "Shift+F2") {
+        cmds.push(Cmd::BatchRename);
     }
     if item(ui, "Move to Recycle Bin", "Del") {
         cmds.push(Cmd::Trash);

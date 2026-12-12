@@ -24,7 +24,7 @@ come back after a restart, grouping, split view and a keyboard-first workflow.
 - **Views**: Details, List (files flow side by side in uniform columns), Icons (cells stretch to fill the row). Sizes (Ctrl+scroll) are the same in every folder; spacing is Small/Medium/Large; optional small thumbnails in Details/List. Per-folder view memory, and a global default view for folders you haven't set.
 - **Drag and drop**: Shift = move, Ctrl = copy, same drive = move (or ask in a menu, see Settings). Files dragged in from other apps can be dropped onto a specific folder, and bookmarks accept files too.
 - **Open with** from the apps Windows has registered, **7-Zip** actions when 7-Zip is installed, **Templates**: put files in a `Templates` folder next to yile.exe and they show up under New.
-- **Batch rename**: F2 on several items gives them one name ("name (1).ext", "name (2).ext"...), or Advanced: remove first/last characters, remove/add prefix and suffix, find & replace (optional regular expression), case, numbering, with a live old -> new list; clashes are marked before anything happens.
+- **Rename several at once**: F2 with several selected renames in place and they all follow, numbered ("name (1).ext", "name (2).ext"...). **Shift+F2** opens the rename window: remove first/last characters, remove/add prefix and suffix, find & replace (optional regular expression), case, numbering, with a live old -> new list; clashes are marked before anything happens.
 - **Ctrl+Z** undoes renames (a whole batch at once), new items, copies, moves and Recycle Bin deletions. Mouse back/forward buttons work.
 - **Own trash** with a movable sidebar Trash entry; **List view** flows top-to-bottom in columns (scrolls sideways, column width follows the longest name, capped by Label length); end/middle name cutting; Minimal spacing puts names on the thumbnail; Icons tiles take the folder's shape (wide for screenshots, tall for portraits) in every spacing.
 - **Open in new window** (folders, folder background, sidebar) and **Move tab to new window**; Yile's own **Properties** window (size and contents counted in the background, attributes, drive capacity); dialogs open as separate windows; progress bar with Cancel for shredding.
@@ -41,7 +41,7 @@ come back after a restart, grouping, split view and a keyboard-first workflow.
 | Alt+Left/Right/Up, Backspace | back, forward, up |
 | Ctrl+L, F4 | edit path |
 | Ctrl+F | filter |
-| F2, F5 | rename, refresh |
+| F2, Shift+F2, F5 | rename (several: all follow, numbered), rename window, refresh |
 | Del / Shift+Del | trash / delete permanently |
 | Ctrl+Shift+Del | shred (overwrite 3x, then delete; files, folders, multi-select) |
 | Ctrl+C / X / V | copy / cut / paste |

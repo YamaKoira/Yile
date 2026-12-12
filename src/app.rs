@@ -594,8 +594,8 @@ impl YileApp {
         if take_key(ctx, Key::R).is_some_and(|m| m.command) || take_key(ctx, Key::F5).is_some() {
             cmds.push(Cmd::Refresh);
         }
-        if take_key(ctx, Key::F2).is_some() {
-            cmds.push(Cmd::Rename);
+        if let Some(m) = take_key(ctx, Key::F2) {
+            cmds.push(if m.shift { Cmd::BatchRename } else { Cmd::Rename });
         }
         if take_key(ctx, Key::F3).is_some() {
             cmds.push(Cmd::ToggleSplit);
@@ -1197,25 +1197,24 @@ impl YileApp {
                 self.sidebar.add_trash(si);
                 self.sidebar_changed = true;
             }
-            Cmd::Rename if self.ws.pane().selected.len() > 1 => {
-                let p = self.ws.pane();
+            Cmd::BatchRename => {
                 // In the order they're shown (that's the numbering order).
-                let mut order: Vec<usize> = p.listing.shown.iter().copied().filter(|&i| p.listing.raw.get(i).is_some_and(|e| p.selected.contains(&e.id))).collect();
-                for (i, e) in p.listing.raw.iter().enumerate() {
-                    if p.selected.contains(&e.id) && !order.contains(&i) {
-                        order.push(i);
-                    }
-                }
-                let items: Vec<crate::files::batch::Item> = order
+                let items: Vec<crate::files::batch::Item> = self
+                    .ws
+                    .pane()
+                    .selected_in_order()
                     .into_iter()
-                    .map(|i| &p.listing.raw[i])
                     .map(|e| crate::files::batch::Item { path: e.path.clone(), name: e.name.clone(), is_dir: e.is_dir })
                     .collect();
-                self.batch_rename = Some(crate::ui::rename_dlg::BatchRename::new(items));
+                if items.is_empty() {
+                    self.toast("Select what to rename first.", true);
+                } else {
+                    self.batch_rename = Some(crate::ui::rename_dlg::BatchRename::new(items, true));
+                }
             }
             Cmd::Rename => {
                 if !self.ws.pane_mut().begin_rename() {
-                    self.toast("Select a single item to rename.", true);
+                    self.toast("Select what to rename first.", true);
                 }
             }
             Cmd::CancelRename => self.ws.pane_mut().rename = None,
@@ -1742,7 +1741,32 @@ impl YileApp {
         }
         if let Err(e) = validate_name(&new) {
             self.toast(e, true);
-            self.ws.pane_mut().rename = Some(crate::workspace::pane::Rename { id: r.id, original: r.original, text, fresh: true });
+            self.ws.pane_mut().rename = Some(crate::workspace::pane::Rename { id: r.id, original: r.original, text, fresh: true, group: r.group });
+            return;
+        }
+        if !r.group.is_empty() {
+            // Several selected: they all take the typed name, numbered in the order shown, each keeping its extension.
+            let is_dir = r.group.iter().find(|i| i.name == r.original).is_some_and(|i| i.is_dir);
+            let (_, ext) = crate::files::batch::split_name(&r.original, is_dir);
+            let base = if !ext.is_empty() && new.len() > ext.len() && new[new.len() - ext.len()..].eq_ignore_ascii_case(ext) { &new[..new.len() - ext.len()] } else { new.as_str() };
+            let exists = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok();
+            let rows = crate::files::batch::plan(&r.group, Some(base), &Default::default(), &crate::files::batch::Finder::None, &exists);
+            if let Some((it, row)) = r.group.iter().zip(&rows).find(|(_, row)| row.problem.is_some()) {
+                let why = match &row.problem {
+                    Some(crate::files::batch::Problem::Invalid(e)) => e.clone(),
+                    _ => format!("\"{}\" is taken.", row.new_name),
+                };
+                self.toast(format!("Couldn't rename {}: {why}", it.name), true);
+                return;
+            }
+            let pairs: Vec<(PathBuf, PathBuf)> = r
+                .group
+                .iter()
+                .zip(&rows)
+                .filter(|(it, row)| row.changes(it))
+                .map(|(it, row)| (it.path.clone(), it.path.parent().map(|d| d.join(&row.new_name)).unwrap_or_else(|| PathBuf::from(&row.new_name))))
+                .collect();
+            self.apply_batch_rename(pairs);
             return;
         }
         // In search results the item can be in a subfolder; its id is then its path below the searched folder.

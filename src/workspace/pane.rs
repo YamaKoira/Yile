@@ -54,6 +54,9 @@ pub struct Rename {
     pub original: String,
     pub text: String,
     pub fresh: bool,
+    /// Several items selected: they all get the typed name, numbered "name (1)", "name (2)"... in the order shown
+    /// (empty: only this one).
+    pub group: Vec<crate::files::batch::Item>,
 }
 
 pub struct Band {
@@ -508,7 +511,7 @@ impl Pane {
                         self.cursor = Some(id.clone());
                         self.reveal = true;
                         if self.pending_rename {
-                            self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true });
+                            self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true, group: Vec::new() });
                         }
                         self.refresh_selection_summary();
                     }
@@ -738,14 +741,32 @@ impl Pane {
         v
     }
 
-    pub fn begin_rename(&mut self) -> bool {
-        if self.selected.len() != 1 {
-            return false;
+    /// The selected entries in the order they're shown (any not shown, e.g. in a collapsed group, after them).
+    pub fn selected_in_order(&self) -> Vec<&FileEntry> {
+        let l = &self.listing;
+        let mut order: Vec<usize> = l.shown.iter().copied().filter(|&i| l.raw.get(i).is_some_and(|e| self.selected.contains(&e.id))).collect();
+        for (i, e) in l.raw.iter().enumerate() {
+            if self.selected.contains(&e.id) && !order.contains(&i) {
+                order.push(i);
+            }
         }
-        let id = self.selected.iter().next().cloned().unwrap_or_default();
-        let Some(name) = self.listing.get(&id).map(|e| e.name.clone()) else { return false };
+        order.into_iter().map(|i| &l.raw[i]).collect()
+    }
+
+    /// F2: edit the name in place. With several selected, the item under the cursor (or the first) is edited and the
+    /// others follow its new name, numbered.
+    pub fn begin_rename(&mut self) -> bool {
+        let chosen = self.selected_in_order();
+        let Some(first) = chosen.first() else { return false };
+        let target = self.cursor.as_ref().and_then(|c| chosen.iter().find(|e| &e.id == c)).unwrap_or(first);
+        let (id, name) = (target.id.clone(), target.name.clone());
+        let group: Vec<crate::files::batch::Item> = if chosen.len() > 1 {
+            chosen.iter().map(|e| crate::files::batch::Item { path: e.path.clone(), name: e.name.clone(), is_dir: e.is_dir }).collect()
+        } else {
+            Vec::new()
+        };
         self.cursor = Some(id.clone());
-        self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true });
+        self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true, group });
         self.reveal = true;
         true
     }

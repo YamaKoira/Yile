@@ -1,5 +1,6 @@
-//! F2 / Rename on several items: one name for all ("name (1).ext", "name (2).ext"...), or Advanced: rules applied in
-//! order, with a live old -> new list. Clashes are marked before anything happens.
+//! Shift+F2 / Batch rename…: the rename window, opening in Advanced (rules applied in order) for one or more items, with
+//! a live old -> new list. "Simple" gives them all one name ("name (1).ext", "name (2).ext"...). Clashes are marked
+//! before anything happens. (Plain F2 on several items renames in place: see `begin_rename`.)
 
 use crate::{
     files::batch::{self, Case, Finder, Item, NumberAt, Problem, Row, Rules},
@@ -29,9 +30,9 @@ pub enum Outcome {
 const RED: Color32 = Color32::from_rgb(235, 95, 95);
 
 impl BatchRename {
-    pub fn new(items: Vec<Item>) -> Self {
+    pub fn new(items: Vec<Item>, advanced: bool) -> Self {
         let name = items.first().map(|i| batch::split_name(&i.name, i.is_dir).0.to_owned()).unwrap_or_default();
-        BatchRename { items, name, advanced: false, rules: Rules::default(), fresh: true, worked_out: None, rows: Vec::new(), regex_error: None }
+        BatchRename { items, name, advanced, rules: Rules::default(), fresh: true, worked_out: None, rows: Vec::new(), regex_error: None }
     }
 
     fn refresh(&mut self) {
@@ -220,7 +221,7 @@ fn preview_ui(ui: &mut egui::Ui, items: &[Item], rows: &[Row], height: f32) {
 pub fn show(ctx: &Context, d: &mut BatchRename) -> Option<Outcome> {
     d.refresh();
     let mut result = None;
-    let title = format!("Rename {} items", d.items.len());
+    let title = if d.items.len() == 1 { "Rename".to_owned() } else { format!("Rename {} items", d.items.len()) };
     let size = if d.advanced { [700.0, 640.0] } else { [520.0, 440.0] };
     let closed = detached(ctx, "yile_batch_rename", &title, size, |ui| {
         if d.advanced {
@@ -245,33 +246,40 @@ pub fn show(ctx: &Context, d: &mut BatchRename) -> Option<Outcome> {
         let problems = d.rows.iter().filter(|r| r.problem.is_some()).count();
         let ok = changing > 0 && problems == 0 && d.regex_error.is_none();
 
-        // Buttons go at the bottom; the list takes what's left.
-        let list_h = (ui.available_height() - 64.0).max(80.0);
-        preview_ui(ui, &d.items, &d.rows, list_h);
-        ui.add_space(4.0);
-        let summary = if d.regex_error.is_some() {
-            RichText::new("The pattern isn't valid.").color(RED)
-        } else if problems > 0 {
-            RichText::new(format!("{problems} name(s) can't be used (red; hover for why).")).color(RED)
-        } else if changing == 0 {
-            RichText::new("Nothing changes.").weak()
-        } else {
-            RichText::new(format!("{changing} of {} will be renamed. One Undo puts them all back.", d.items.len())).weak()
-        };
-        ui.label(summary);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui.add_enabled(ok, egui::Button::new("Rename")).clicked() {
-                result = Some(Outcome::Apply(d.pairs()));
-            }
-            if ui.button("Cancel").clicked() {
-                result = Some(Outcome::Cancel);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if d.advanced { "Simple" } else { "Advanced…" };
-                if ui.button(label).clicked() {
-                    d.advanced = !d.advanced;
+        // Buttons and the summary are laid out from the bottom up first, so they always fit (the window's height
+        // differs between systems); the list takes what's left.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ok, egui::Button::new("Rename")).clicked() {
+                    result = Some(Outcome::Apply(d.pairs()));
                 }
+                if ui.button("Cancel").clicked() {
+                    result = Some(Outcome::Cancel);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if d.advanced { "Simple" } else { "Advanced…" };
+                    if ui.button(label).clicked() {
+                        d.advanced = !d.advanced;
+                        d.fresh = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            let summary = if d.regex_error.is_some() {
+                RichText::new("The pattern isn't valid.").color(RED)
+            } else if problems > 0 {
+                RichText::new(format!("{problems} name(s) can't be used (red; hover for why).")).color(RED)
+            } else if changing == 0 {
+                RichText::new("Nothing changes.").weak()
+            } else {
+                RichText::new(format!("{changing} of {} will be renamed. One Undo puts them all back.", d.items.len())).weak()
+            };
+            ui.label(summary);
+            ui.add_space(4.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                let list_h = (ui.available_height() - 14.0).max(40.0);
+                preview_ui(ui, &d.items, &d.rows, list_h);
             });
         });
 

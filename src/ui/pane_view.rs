@@ -902,7 +902,9 @@ fn rename_editor(ui: &mut Ui, base: egui::Id, area: Rect, centered: bool, font: 
     let galley = ui.painter().layout_no_wrap(if r.text.is_empty() { "W".into() } else { r.text.clone() }, font.clone(), Color32::WHITE);
     let (mx, my) = (4.0, 2.0);
     let h = (galley.size().y + 2.0 * my + 2.0).min(area.height());
-    let w = (galley.size().x + 2.0 * mx + 14.0).clamp(60.0_f32.min(area.width()), area.width());
+    // Icons: the tile's width with the name centred (a box hugging a short name looked cramped under a big icon).
+    // Rows: the name plus room to type, growing as you type.
+    let w = if centered { area.width() } else { (galley.size().x + 2.0 * mx + 24.0).clamp(60.0_f32.min(area.width()), area.width()) };
     let rect = if centered {
         Rect::from_center_size(pos2(area.center().x, area.top() + h / 2.0), vec2(w, h))
     } else {
@@ -912,6 +914,7 @@ fn rename_editor(ui: &mut Ui, base: egui::Id, area: Rect, centered: bool, font: 
         .id(id)
         .font(font)
         .margin(Margin::symmetric(mx as i8, my as i8))
+        .horizontal_align(if centered { egui::Align::Center } else { egui::Align::Min })
         .desired_width(rect.width() - 2.0 * mx);
     let resp = ui.put(rect, edit);
     if r.fresh {

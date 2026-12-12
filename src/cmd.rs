@@ -46,6 +46,8 @@ pub enum Cmd {
     RunOp(OpRequest),
     // Creating and renaming
     Rename,
+    /// Shift+F2: the rename window (rules, preview), for one or more items.
+    BatchRename,
     CommitRename(String),
     CancelRename,
     NewFolder,
