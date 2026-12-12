@@ -7,6 +7,7 @@ mod config;
 mod files;
 mod fontfix;
 mod foldericons;
+mod instance;
 mod loose;
 mod wallpaper;
 mod yuva;
@@ -47,6 +48,14 @@ fn arg_pos() -> Option<[f32; 2]> {
     Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
 }
 
+/// The path Yile was started with: `yile <path>`, or `yile --tab <path>` (a new tab in the running Yile).
+fn start_arg() -> Option<std::ffi::OsString> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next()?;
+    let path = if first == "--tab" { args.next()? } else { first };
+    (!path.is_empty() && path != "--pos").then_some(path)
+}
+
 /// `yile --version`. Yile has no console window of its own, so on Windows it borrows the one it was started from.
 fn print_version() {
     let text = format!("Yile {}\n", env!("CARGO_PKG_VERSION"));
@@ -74,6 +83,14 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     install_panic_hook();
+    // `--tab <path>`: a running Yile opens it in a new tab; only without one does this Yile open a window.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--tab") {
+        if let Some(path) = start_arg() {
+            if instance::hand_over(std::path::Path::new(&path)) {
+                return Ok(());
+            }
+        }
+    }
     let settings = settings::Settings::load();
     let session = session::Session::load();
     let mut vp = egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_min_inner_size([720.0, 460.0]).with_title("Yile").with_drag_and_drop(true);
@@ -84,7 +101,7 @@ fn main() -> eframe::Result<()> {
     if let Some(w) = session.as_ref().and_then(|s| s.window) {
         vp = vp.with_inner_size([w.w.max(720.0), w.h.max(460.0)]);
         if w.x > -10000.0 && w.y > -10000.0 {
-            let off = if std::env::args_os().nth(1).is_some_and(|a| !a.is_empty()) { 36.0 } else { 0.0 };
+            let off = if start_arg().is_some() { 36.0 } else { 0.0 };
             vp = vp.with_position([w.x + off, w.y + off]);
         }
         if w.maximized {
@@ -96,5 +113,5 @@ fn main() -> eframe::Result<()> {
         vp = vp.with_position([x, y]).with_maximized(false);
     }
     let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
-    eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, std::env::args_os().nth(1).filter(|a| !a.is_empty()).map(std::path::PathBuf::from))))))
+    eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, start_arg().map(std::path::PathBuf::from))))))
 }

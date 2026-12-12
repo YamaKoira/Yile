@@ -25,7 +25,8 @@ come back after a restart, grouping, split view and a keyboard-first workflow.
 - **Drag and drop**: Shift = move, Ctrl = copy, same drive = move (or ask in a menu, see Settings). Files dragged in from other apps can be dropped onto a specific folder, and bookmarks accept files too.
 - **Open with** from the apps Windows has registered, **7-Zip** actions when 7-Zip is installed, **Templates**: put files in a `Templates` folder next to yile.exe and they show up under New.
 - **Rename several at once**: F2 with several selected renames in place and they all follow, numbered ("name (1).ext", "name (2).ext"...). **Shift+F2** opens the rename window: remove first/last characters, remove/add prefix and suffix, find & replace (optional regular expression), case, numbering, with a live old -> new list; clashes are marked before anything happens.
-- **Ctrl+Z** undoes renames (a whole batch at once), new items, copies, moves and Recycle Bin deletions. Mouse back/forward buttons work.
+- **Ctrl+Z** undoes renames (a whole batch at once), new items, copies, moves and Recycle Bin deletions; **Ctrl+Y** (or Ctrl+Shift+Z) redoes renames, moves and deletions.
+- **`yile --tab <path>`** opens the path in a new tab of the Yile that's already open (a file selected in its folder), or a new window when none is. [Reynard](https://github.com/YamaKoira/Reynard) and Niffler use it for their Folder button. Mouse back/forward buttons work.
 - **Own trash** with a movable sidebar Trash entry; **List view** flows top-to-bottom in columns (scrolls sideways, column width follows the longest name, capped by Label length); end/middle name cutting; Minimal spacing puts names on the thumbnail; Icons tiles take the folder's shape (wide for screenshots, tall for portraits) in every spacing.
 - **Open in new window** (folders, folder background, sidebar) and **Move tab to new window**; Yile's own **Properties** window (size and contents counted in the background, attributes, drive capacity); dialogs open as separate windows; progress bar with Cancel for shredding.
 - Links dragged from a browser download the file (Windows' curl.exe), Ctrl keeps a `.url` shortcut; files dragged from 7-Zip and similar land correctly; renaming a folder onto an existing one merges them.
@@ -76,4 +77,4 @@ undo and Restore bring them back to their exact original place. Turn it off in S
 
 ## Not done yet
 
-Folder tree panel, redo, search across folders, installer/file association.
+Folder tree panel, search across folders, installer/file association.

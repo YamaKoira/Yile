@@ -52,6 +52,16 @@ enum Undo {
     YileTrashed(Vec<PathBuf>),
 }
 
+/// What Ctrl+Y does again after an undo (only what can be done again safely; a copy or a new item that Undo sent
+/// to the Recycle Bin is not redone).
+enum Redo {
+    Rename { from: PathBuf, to: PathBuf },
+    Renamed(Vec<(PathBuf, PathBuf)>),
+    /// (where it was before the move, where the move put it)
+    Moved(Vec<(PathBuf, PathBuf)>),
+    Trashed(Vec<PathBuf>),
+}
+
 fn view_key(dir: &std::path::Path) -> String {
     dir.to_string_lossy().to_lowercase()
 }
@@ -96,6 +106,10 @@ pub struct YileApp {
     settings_dirty: bool,
     ext_installed: bool,
     undo: Vec<(String, Undo)>,
+    redo: Vec<(String, Redo)>,
+    /// Sources of operations started by Redo: when they finish, they go back on the undo stack without clearing the
+    /// rest of the redo stack (a new action of your own clears it).
+    redo_sources: Vec<Vec<PathBuf>>,
     view_mem: HashMap<String, ViewSettings>,
     /// Minimal Icons view: each folder's tile shape (width / height), decided from its thumbnails.
     tile_mem: HashMap<String, f32>,
@@ -162,6 +176,7 @@ impl YileApp {
         let wake: Wake = Arc::new(move || ctx.request_repaint());
         crate::loose::set_wake(wake.clone());
         crate::foldericons::set_wake(wake.clone());
+        crate::instance::serve(wake.clone());
         let (scanner, scan_rx) = Scanner::new(wake.clone());
         let (op_tx, op_rx) = channel();
         let (drives_tx, drives_rx) = channel();
@@ -213,6 +228,8 @@ impl YileApp {
             settings_dirty: false,
             ext_installed: false,
             undo: Vec::new(),
+            redo: Vec::new(),
+            redo_sources: Vec::new(),
             view_mem: crate::config::read_json("folder_views.json").unwrap_or_default(),
             tile_mem: crate::config::read_json("tile_shapes.json").unwrap_or_default(),
             view_mem_dirty: false,
@@ -533,8 +550,14 @@ impl YileApp {
                 copy = true;
             }
         }
-        if take_key(ctx, Key::Z).is_some_and(|m| m.command && !m.shift) {
-            cmds.push(Cmd::Undo);
+        // Ctrl+Z undoes; Ctrl+Y, or Ctrl+Shift+Z as in many programs, redoes.
+        match take_key(ctx, Key::Z) {
+            Some(m) if m.command && !m.shift => cmds.push(Cmd::Undo),
+            Some(m) if m.command && m.shift => cmds.push(Cmd::Redo),
+            _ => {}
+        }
+        if take_key(ctx, Key::Y).is_some_and(|m| m.command) {
+            cmds.push(Cmd::Redo);
         }
         if take_key(ctx, Key::X).is_some_and(|m| m.command) {
             cut = true;
@@ -1352,6 +1375,7 @@ impl YileApp {
                 }
             }
             Cmd::Undo => self.undo(),
+            Cmd::Redo => self.redo(),
             Cmd::ZoomIcons(f) => {
                 self.settings.icon_size = (self.settings.icon_size * f).clamp(32.0, 256.0);
                 self.settings_dirty = true;
@@ -1473,7 +1497,13 @@ impl YileApp {
         }
     }
 
+    /// A new action of your own: it can be undone, and what was undone before can't be redone any more.
     fn undo_push(&mut self, label: &str, u: Undo) {
+        self.redo.clear();
+        self.undo_push_keep_redo(label, u);
+    }
+
+    fn undo_push_keep_redo(&mut self, label: &str, u: Undo) {
         self.undo.push((label.to_owned(), u));
         if self.undo.len() > 50 {
             self.undo.remove(0);
@@ -1485,6 +1515,19 @@ impl YileApp {
         if !req.record {
             return;
         }
+        // Started by Redo: back on the undo stack, the rest of the redo stack stays.
+        if let Some(i) = self.redo_sources.iter().position(|s| *s == req.sources) {
+            self.redo_sources.remove(i);
+            let saved = std::mem::take(&mut self.redo);
+            self.record_undo_inner(r);
+            self.redo = saved;
+            return;
+        }
+        self.record_undo_inner(r);
+    }
+
+    fn record_undo_inner(&mut self, r: &OpResult) {
+        let req = &r.request;
         match (req.kind, &req.dest) {
             (OpKind::Copy, _) if !r.created.is_empty() => self.undo_push(&format!("Copy of {} item(s)", r.created.len()), Undo::Copied(r.created.clone())),
             (OpKind::Move, Some(d)) => {
@@ -1524,6 +1567,7 @@ impl YileApp {
                         crate::foldericons::follow_move(&to, &from);
                     }
                     self.toast(format!("Undid: {label}"), false);
+                    self.redo.push((label, Redo::Rename { from, to }));
                     let now = Instant::now();
                     for p in self.ws.tab_mut().panes.iter_mut() {
                         p.mark_changed(now);
@@ -1551,6 +1595,7 @@ impl YileApp {
                         self.toast(format!("Can't undo the rename: {e}"), true);
                     } else {
                         self.toast(format!("Undid: {label}"), false);
+                        self.redo.push((label, Redo::Renamed(pairs)));
                     }
                     let now = Instant::now();
                     for p in self.ws.tab_mut().panes.iter_mut() {
@@ -1570,6 +1615,10 @@ impl YileApp {
             }
             Undo::Moved(pairs) => {
                 let mut by_dir: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+                let forward: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(now, _)| now.exists()).map(|(now, orig)| (orig.clone(), now.clone())).collect();
+                if !forward.is_empty() {
+                    self.redo.push((label.clone(), Redo::Moved(forward)));
+                }
                 for (now, orig) in pairs {
                     if now.exists() {
                         if let Some(parent) = orig.parent() {
@@ -1590,9 +1639,112 @@ impl YileApp {
                 self.toast(format!("Undid: {label}"), false);
             }
             Undo::Trashed(paths) => {
+                self.redo.push((label.clone(), Redo::Trashed(paths.clone())));
                 self.spawn_op(op(OpKind::Restore, paths, None));
                 self.toast(format!("Undid: {label}"), false);
             }
+        }
+    }
+
+    /// Paths sent by `yile --tab` (Reynard, Niffler): each opens in a new tab, a file selected in its folder, and
+    /// the window comes to the front.
+    fn take_handed_over(&mut self, ctx: &Context) {
+        let paths = crate::instance::incoming();
+        if paths.is_empty() {
+            return;
+        }
+        for raw in paths {
+            let p = crate::workspace::pane::clean_path_text(&raw.to_string_lossy());
+            let (dir, select) = if p.is_file() {
+                (p.parent().map(|d| d.to_path_buf()).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            } else {
+                (nearest_existing(&p), None)
+            };
+            self.ws.open_tab(dir, self.settings.default_view.clone(), &self.scanner, true);
+            self.ws.pane_mut().pending_select = select;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Ctrl+Y: does the last undone action again.
+    fn redo(&mut self) {
+        let Some((label, r)) = self.redo.pop() else {
+            self.toast("Nothing to redo.", false);
+            return;
+        };
+        let now = Instant::now();
+        match r {
+            Redo::Rename { from, to } => {
+                if !from.exists() {
+                    self.toast("Can't redo the rename: the file has changed since.", true);
+                } else if to.exists() && !from.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy()) {
+                    self.toast("Can't redo the rename: the name is taken now.", true);
+                } else if let Err(e) = std::fs::rename(&from, &to) {
+                    self.toast(format!("Can't redo the rename: {e}"), true);
+                } else {
+                    if to.is_dir() {
+                        crate::foldericons::follow_move(&from, &to);
+                    }
+                    self.undo_push_keep_redo(&label, Undo::Rename { from, to });
+                    self.toast(format!("Redid: {label}"), false);
+                }
+            }
+            Redo::Renamed(pairs) => {
+                let todo: Vec<(PathBuf, PathBuf)> = pairs.into_iter().filter(|(from, _)| from.exists()).collect();
+                let blocked = todo.iter().any(|(_, to)| to.exists() && !todo.iter().any(|(f, _)| f.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy())));
+                if todo.is_empty() {
+                    self.toast("Can't redo the rename: the files have changed since.", true);
+                } else if blocked {
+                    self.toast("Can't redo the rename: a name is taken now.", true);
+                } else {
+                    let (done, errors) = crate::files::batch::run(&todo);
+                    for (from, to) in &done {
+                        if to.is_dir() {
+                            crate::foldericons::follow_move(from, to);
+                        }
+                    }
+                    if let Some(e) = errors.first() {
+                        self.toast(format!("Can't redo the rename: {e}"), true);
+                    } else {
+                        self.toast(format!("Redid: {label}"), false);
+                    }
+                    if !done.is_empty() {
+                        self.undo_push_keep_redo(&label, Undo::Renamed(done));
+                    }
+                }
+            }
+            Redo::Moved(pairs) => {
+                let mut by_dir: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+                for (orig, moved_to) in pairs {
+                    if orig.exists() {
+                        if let Some(parent) = moved_to.parent() {
+                            by_dir.entry(parent.to_path_buf()).or_default().push(orig);
+                        }
+                    }
+                }
+                if by_dir.is_empty() {
+                    self.toast("Nothing left to redo.", false);
+                }
+                for (dir, srcs) in by_dir {
+                    self.redo_sources.push(srcs.clone());
+                    self.spawn_op(OpRequest { kind: OpKind::Move, sources: srcs, dest: Some(dir), record: true });
+                    self.toast(format!("Redid: {label}"), false);
+                }
+            }
+            Redo::Trashed(paths) => {
+                let existing: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
+                if existing.is_empty() {
+                    self.toast("Nothing left to redo.", false);
+                } else {
+                    self.redo_sources.push(existing.clone());
+                    self.spawn_op(OpRequest { kind: OpKind::Trash, sources: existing, dest: None, record: true });
+                    self.toast(format!("Redid: {label}"), false);
+                }
+            }
+        }
+        for p in self.ws.tab_mut().panes.iter_mut() {
+            p.mark_changed(now);
         }
     }
 
@@ -1859,6 +2011,7 @@ impl eframe::App for YileApp {
             platform::ext_drag_install(self.hwnd, self.wake.clone());
         }
         self.poll(ctx);
+        self.take_handed_over(ctx);
         let mut cmds: Vec<Cmd> = Vec::new();
         let (mouse_back, mouse_fwd) = ctx.input(|i| (i.pointer.button_pressed(PointerButton::Extra1), i.pointer.button_pressed(PointerButton::Extra2)));
         if mouse_back {

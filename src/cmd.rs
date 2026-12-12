@@ -94,6 +94,7 @@ pub enum Cmd {
     NewFromTemplate(PathBuf),
     OpenTemplatesFolder,
     Undo,
+    Redo,
     // View
     SetView(ViewMode),
     SetSort(SortKey),
