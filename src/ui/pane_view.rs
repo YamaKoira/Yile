@@ -100,8 +100,8 @@ impl Metrics {
 
 const COL_GAP: f32 = 6.0;
 
-/// The picture box of a Minimal Icons tile: the icon size on the long side, the folder's tile shape (width /
-/// height; 0 = not decided, square).
+/// The picture box of an Icons tile: the icon size on the long side, the folder's tile shape (width / height; 0 = not
+/// decided, square).
 pub fn tile_box(icon_size: f32, tile: f32) -> egui::Vec2 {
     let a = if tile > 0.0 { tile } else { 1.0 };
     if a >= 1.0 { vec2(icon_size, (icon_size / a).round()) } else { vec2((icon_size * a).round(), icon_size) }
@@ -117,7 +117,8 @@ fn build_layout(listing: &Listing, view: &ViewSettings, width: f32, height: f32,
         }
         ViewMode::Icons => {
             let b = tile_box(m.icon_size, tile);
-            let (min_w, h) = if m.minimal { (b.x + 10.0, b.y + 10.0) } else { (m.icon_size + 16.0 + 12.0 * m.step, m.icon_size + 34.0 + 8.0 * m.step) };
+            // The name goes under the picture outside Minimal: tall tiles keep enough width for it.
+            let (min_w, h) = if m.minimal { (b.x + 10.0, b.y + 10.0) } else { (b.x.max(56.0) + 16.0 + 12.0 * m.step, b.y + 34.0 + 8.0 * m.step) };
             c.cols = (((width - 8.0) / min_w).floor() as usize).max(1);
             // Spread the leftover width over the cells instead of leaving a gap on the right.
             c.cell_w = (width - 8.0) / c.cols as f32;
@@ -554,9 +555,11 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let hovered = resp.hovered() && env.drag.is_none();
             let rounding = if mode == ViewMode::Icons { 8.0 } else { 3.0 };
             let inner = if mode == ViewMode::Icons { rect.shrink(2.0) } else { rect.shrink2(vec2(2.0, 0.5)) };
+            // Being renamed: only the edit box shows, no highlight or outline around it (they made a doubled frame).
+            let renaming = pane.rename.as_ref().is_some_and(|r| r.id == *id);
             // Hover and selection fade in and out (briefly: clicks still feel immediate).
-            let hover_t = ui.ctx().animate_bool_with_time(base.with(("hover", id)), (hovered || drop_target) && !selected, 0.10);
-            let select_t = ui.ctx().animate_bool_with_time(base.with(("select", id)), selected, 0.08);
+            let hover_t = ui.ctx().animate_bool_with_time(base.with(("hover", id)), (hovered || drop_target) && !selected && !renaming, 0.10);
+            let select_t = ui.ctx().animate_bool_with_time(base.with(("select", id)), selected && !renaming, 0.08);
             if hover_t > 0.0 {
                 ui.painter().rect_filled(inner, rounding, theme::hover_fill(&visuals).gamma_multiply(hover_t));
             }
@@ -566,7 +569,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             }
             if drop_target {
                 ui.painter().rect_stroke(inner, rounding, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
-            } else if is_cursor {
+            } else if is_cursor && !renaming {
                 ui.painter().rect_stroke(inner, rounding, Stroke::new(1.0_f32, accent.gamma_multiply(0.7)), eframe::egui::StrokeKind::Middle);
             }
             let dimmed = e.hidden || (!env.cut.is_empty() && env.cut.contains(&e.path));
@@ -575,7 +578,6 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             // Secondary text stays readable on the selection highlight.
             let sec_color = if selected { visuals.strong_text_color() } else { dim };
             let kind = fileicon::kind_of(&e.ext, e.is_dir);
-            let renaming = pane.rename.as_ref().is_some_and(|r| r.id == *id);
             // Search results: hovering tells where the item is.
             let tip = match &e.folder {
                 Some(f) if !f.is_empty() => format!("{name}\nin {f}"),
@@ -590,12 +592,12 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let drag_starting = resp.drag_started_by(PointerButton::Primary);
             if mode == ViewMode::Icons {
                 let top = if m.minimal { 5.0 } else { 8.0 };
-                // Minimal tiles take the folder's shape (wide for screenshots, tall for portraits).
-                let bsz = if m.minimal { tile_box(isz, tile_shown) } else { vec2(isz, isz) };
+                // Tiles take the folder's shape (wide for screenshots, tall for portraits).
+                let bsz = tile_box(isz, tile_shown);
                 let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + top + bsz.y / 2.0), bsz);
                 let (drawn, thumb_size) = paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
                 if let Some(t) = thumb_size {
-                    if m.minimal && pane.wants_tile_samples() {
+                    if pane.wants_tile_samples() {
                         tile_notes.push((e.path.clone(), t));
                     }
                 }
@@ -608,8 +610,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                     util::name_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), Color32::WHITE);
                 } else if renaming {
                     if let Some(r) = pane.rename.as_mut() {
-                        let er = Rect::from_center_size(pos2(rect.center().x, icon_rect.bottom() + 14.0), vec2(rect.width() - 6.0, 22.0));
-                        rename_editor(ui, base, er, r, e.is_dir, &mut evs);
+                        let area = Rect::from_min_max(pos2(rect.left() + 3.0, icon_rect.bottom() + 2.0), pos2(rect.right() - 3.0, icon_rect.bottom() + 26.0));
+                        rename_editor(ui, base, area, true, FontId::proportional(13.0), r, e.is_dir, &mut evs);
                     }
                 } else {
                     util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(13.0), text_color);
@@ -641,8 +643,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 }
                 if renaming {
                     if let Some(r) = pane.rename.as_mut() {
-                        let er = Rect::from_min_max(pos2(name_x - 4.0, rect.top() + 1.0), pos2(name_right.max(name_x + 120.0), rect.bottom() - 1.0));
-                        rename_editor(ui, base, er, r, e.is_dir, &mut evs);
+                        let area = Rect::from_min_max(pos2(name_x - 4.0, rect.top()), pos2(name_right.max(name_x + 120.0), rect.bottom()));
+                        rename_editor(ui, base, area, false, text_font.clone(), r, e.is_dir, &mut evs);
                     }
                 } else {
                     util::name_elided(ui.painter(), pos2(name_x, rect.center().y), name_right - name_x, name, text_font.clone(), text_color);
@@ -803,7 +805,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     for (path, size) in tile_notes {
         pane.note_thumb_shape(&path, size.x, size.y);
     }
-    if m.minimal && mode == ViewMode::Icons {
+    if mode == ViewMode::Icons {
         pane.decide_tile_shape();
         if pane.wants_tile_samples() {
             // Keep looking until it decides (thumbnails arrive between frames).
@@ -892,9 +894,25 @@ fn folder_is_loose(env: &PaneEnv, e: &crate::model::FileEntry) -> bool {
     e.is_dir && env.loose && crate::loose::query(&e.path, e.modified)
 }
 
-fn rename_editor(ui: &mut Ui, base: egui::Id, rect: Rect, r: &mut Rename, is_dir: bool, evs: &mut Vec<Ev>) {
+/// The inline rename box: as tall as the text and as wide as the name (plus room to type), like Explorer's, inside
+/// `area` (rows: left-aligned and centred vertically; Icons: centred under the picture).
+#[allow(clippy::too_many_arguments)]
+fn rename_editor(ui: &mut Ui, base: egui::Id, area: Rect, centered: bool, font: FontId, r: &mut Rename, is_dir: bool, evs: &mut Vec<Ev>) {
     let id = base.with("rename_edit");
-    let edit = egui::TextEdit::singleline(&mut r.text).id(id).margin(Margin::symmetric(4, 2)).desired_width(rect.width());
+    let galley = ui.painter().layout_no_wrap(if r.text.is_empty() { "W".into() } else { r.text.clone() }, font.clone(), Color32::WHITE);
+    let (mx, my) = (4.0, 2.0);
+    let h = (galley.size().y + 2.0 * my + 2.0).min(area.height());
+    let w = (galley.size().x + 2.0 * mx + 14.0).clamp(60.0_f32.min(area.width()), area.width());
+    let rect = if centered {
+        Rect::from_center_size(pos2(area.center().x, area.top() + h / 2.0), vec2(w, h))
+    } else {
+        Rect::from_min_size(pos2(area.left(), area.center().y - h / 2.0), vec2(w, h))
+    };
+    let edit = egui::TextEdit::singleline(&mut r.text)
+        .id(id)
+        .font(font)
+        .margin(Margin::symmetric(mx as i8, my as i8))
+        .desired_width(rect.width() - 2.0 * mx);
     let resp = ui.put(rect, edit);
     if r.fresh {
         resp.request_focus();

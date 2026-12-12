@@ -42,6 +42,8 @@ use std::{
 
 enum Undo {
     Rename { from: PathBuf, to: PathBuf },
+    /// A batch rename (from -> to), undone together.
+    Renamed(Vec<(PathBuf, PathBuf)>),
     Created(Vec<PathBuf>),
     Copied(Vec<PathBuf>),
     Moved(Vec<(PathBuf, PathBuf)>),
@@ -107,6 +109,7 @@ pub struct YileApp {
     pub shreds: Vec<Arc<Progress>>,
     props: Option<PropsWin>,
     folder_icon: Option<crate::ui::foldericon_dlg::FolderIconDlg>,
+    batch_rename: Option<crate::ui::rename_dlg::BatchRename>,
     note_tx: Sender<(String, bool, bool)>,
     note_rx: Receiver<(String, bool, bool)>,
     ephemeral: bool,
@@ -221,6 +224,7 @@ impl YileApp {
             shreds: Vec::new(),
             props: None,
             folder_icon: None,
+            batch_rename: None,
             note_tx,
             note_rx,
             ephemeral: start_arg.is_some(),
@@ -1193,6 +1197,22 @@ impl YileApp {
                 self.sidebar.add_trash(si);
                 self.sidebar_changed = true;
             }
+            Cmd::Rename if self.ws.pane().selected.len() > 1 => {
+                let p = self.ws.pane();
+                // In the order they're shown (that's the numbering order).
+                let mut order: Vec<usize> = p.listing.shown.iter().copied().filter(|&i| p.listing.raw.get(i).is_some_and(|e| p.selected.contains(&e.id))).collect();
+                for (i, e) in p.listing.raw.iter().enumerate() {
+                    if p.selected.contains(&e.id) && !order.contains(&i) {
+                        order.push(i);
+                    }
+                }
+                let items: Vec<crate::files::batch::Item> = order
+                    .into_iter()
+                    .map(|i| &p.listing.raw[i])
+                    .map(|e| crate::files::batch::Item { path: e.path.clone(), name: e.name.clone(), is_dir: e.is_dir })
+                    .collect();
+                self.batch_rename = Some(crate::ui::rename_dlg::BatchRename::new(items));
+            }
             Cmd::Rename => {
                 if !self.ws.pane_mut().begin_rename() {
                     self.toast("Select a single item to rename.", true);
@@ -1512,6 +1532,34 @@ impl YileApp {
                     return;
                 }
             }
+            Undo::Renamed(pairs) => {
+                let back: Vec<(PathBuf, PathBuf)> = pairs.iter().rev().filter(|(_, to)| to.exists()).map(|(from, to)| (to.clone(), from.clone())).collect();
+                let blocked = back.iter().any(|(_, from)| {
+                    from.exists() && !back.iter().any(|(t, _)| t.to_string_lossy().eq_ignore_ascii_case(&from.to_string_lossy()))
+                });
+                if back.is_empty() {
+                    self.toast("Can't undo the rename: the files have changed since.", true);
+                } else if blocked {
+                    self.toast("Can't undo the rename: an old name is taken now.", true);
+                } else {
+                    let (done, errors) = crate::files::batch::run(&back);
+                    for (from, to) in &done {
+                        if to.is_dir() {
+                            crate::foldericons::follow_move(from, to);
+                        }
+                    }
+                    if let Some(e) = errors.first() {
+                        self.toast(format!("Can't undo the rename: {e}"), true);
+                    } else {
+                        self.toast(format!("Undid: {label}"), false);
+                    }
+                    let now = Instant::now();
+                    for p in self.ws.tab_mut().panes.iter_mut() {
+                        p.mark_changed(now);
+                    }
+                    return;
+                }
+            }
             Undo::Created(paths) | Undo::Copied(paths) => {
                 let existing: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
                 if existing.is_empty() {
@@ -1658,6 +1706,34 @@ impl YileApp {
         }
     }
 
+    fn apply_batch_rename(&mut self, pairs: Vec<(PathBuf, PathBuf)>) {
+        if pairs.is_empty() {
+            return;
+        }
+        let (done, errors) = crate::files::batch::run(&pairs);
+        for (from, to) in &done {
+            if to.is_dir() {
+                crate::foldericons::follow_move(from, to);
+            }
+        }
+        if let Some(e) = errors.first() {
+            let more = if errors.len() > 1 { format!(" (and {} more)", errors.len() - 1) } else { String::new() };
+            let what = if done.is_empty() { "Nothing was renamed" } else { "Some couldn't be renamed" };
+            self.toast(format!("{what}: {e}{more}"), true);
+        }
+        if !done.is_empty() {
+            let names: Vec<String> = done.iter().filter_map(|(_, to)| to.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+            self.undo_push(&format!("Rename of {} item(s)", done.len()), Undo::Renamed(done));
+            let p = self.ws.pane_mut();
+            p.pending_select_many = names;
+        }
+        let now = Instant::now();
+        for p in self.ws.tab_mut().panes.iter_mut() {
+            p.mark_changed(now);
+        }
+        self.ws.pane_mut().reload(&self.scanner, true);
+    }
+
     fn commit_rename(&mut self, text: String) {
         let Some(r) = self.ws.pane_mut().rename.take() else { return };
         let new = text.trim().to_owned();
@@ -1683,6 +1759,18 @@ impl YileApp {
             self.spawn_op(OpRequest { kind: OpKind::Merge, sources: vec![from], dest: Some(to), record: false });
             return;
         }
+        let (to, new_id) = if to.exists() && !r.original.eq_ignore_ascii_case(&new) && !to.is_dir() && !from.is_dir() {
+            // A file onto an existing name: it gets " (1)", " (2)"... instead.
+            let (stem, ext) = crate::files::batch::split_name(&new, false);
+            let free = (1..).map(|n| format!("{stem} ({n}){ext}")).find(|n| std::fs::symlink_metadata(dir.join(n)).is_err()).unwrap_or_default();
+            let id = match std::path::Path::new(&r.id).parent().filter(|p| !p.as_os_str().is_empty()) {
+                Some(rel) => rel.join(&free).to_string_lossy().into_owned(),
+                None => free.clone(),
+            };
+            (dir.join(&free), id)
+        } else {
+            (to, new_id)
+        };
         if to.exists() && !r.original.eq_ignore_ascii_case(&new) {
             // Don't trap the user in the editor: leave it and point at the item that already has that name.
             self.toast(format!("\"{new}\" already exists here."), true);
@@ -1887,6 +1975,14 @@ impl eframe::App for YileApp {
                     }
                 }
                 self.folder_icon = None;
+            }
+        }
+        if let Some(d) = self.batch_rename.as_mut() {
+            if let Some(outcome) = crate::ui::rename_dlg::show(ctx, d) {
+                self.batch_rename = None;
+                if let crate::ui::rename_dlg::Outcome::Apply(pairs) = outcome {
+                    self.apply_batch_rename(pairs);
+                }
             }
         }
         if let Some(c) = &self.confirm {

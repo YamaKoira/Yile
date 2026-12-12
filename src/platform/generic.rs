@@ -147,3 +147,6 @@ pub fn pick_picture(title: &str, start_dir: Option<&Path>) -> Result<Option<Path
     }
     Err("No file chooser found (install zenity or kdialog).".into())
 }
+
+/// Windows only: tells egui the left button came up after a drag out (see windows_impl.rs).
+pub fn release_stuck_left_button(_hwnd: isize, _x: i32, _y: i32) {}

@@ -110,6 +110,8 @@ pub struct Pane {
     pub rename: Option<Rename>,
     pub reveal: bool,
     pub pending_select: Option<String>,
+    /// Select these (ids) once the folder is reloaded (after a batch rename).
+    pub pending_select_many: Vec<String>,
     pub pending_rename: bool,
     pub layout: LayoutCache,
     pub reset_scroll: bool,
@@ -195,6 +197,7 @@ impl Pane {
             rename: None,
             reveal: false,
             pending_select: None,
+            pending_select_many: Vec::new(),
             pending_rename: false,
             layout: LayoutCache::default(),
             reset_scroll: false,
@@ -487,6 +490,16 @@ impl Pane {
                 }
                 self.rebuild();
                 self.prune_selection();
+                if !self.pending_select_many.is_empty() {
+                    let ids: Vec<String> = std::mem::take(&mut self.pending_select_many).into_iter().filter(|id| self.listing.by_id.contains_key(id)).collect();
+                    if let Some(first) = ids.first().cloned() {
+                        self.selected = ids.into_iter().collect();
+                        self.anchor = Some(first.clone());
+                        self.cursor = Some(first);
+                        self.reveal = true;
+                        self.refresh_selection_summary();
+                    }
+                }
                 if let Some(id) = self.pending_select.take() {
                     if let Some(name) = self.listing.get(&id).map(|e| e.name.clone()) {
                         self.selected.clear();

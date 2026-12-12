@@ -1,6 +1,6 @@
 [package]
 name = "yile"
-version = "0.7.13"
+version = "0.7.15"
 edition = "2021"
 description = "A fast, local-only file manager for Windows"
 license = "MIT"
@@ -16,6 +16,8 @@ notify = { version = "6", default-features = false }
 # Reads font measurements, to line fallback fonts up on the same baseline.
 ttf-parser = "0.25"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico"] }
+# Batch rename: find & replace with a regular expression.
+regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
 
 [target.'cfg(unix)'.dependencies]
 # Only so the project also builds and runs on Linux for development.
