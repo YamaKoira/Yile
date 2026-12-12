@@ -25,13 +25,69 @@ pub fn file_name_from_url(url: &str) -> String {
         i += 1;
     }
     let decoded = String::from_utf8_lossy(&bytes).into_owned();
-    let mut name: String = decoded.chars().map(|c| if "<>:\"/\\|?*".contains(c) || (c as u32) < 32 { '_' } else { c }).collect();
-    name = name.trim().trim_end_matches('.').to_owned();
+    let name = safe_name(&decoded);
     if name.is_empty() {
-        name = "download".into();
+        return "download".into();
     }
     name.chars().take(120).collect()
 }
+
+/// A name with the characters Windows doesn't allow replaced, and no trailing dots or spaces.
+pub fn safe_name(name: &str) -> String {
+    let name: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || (c as u32) < 32 { '_' } else { c }).collect();
+    name.trim().trim_end_matches('.').to_owned()
+}
+
+/// The page a browser drag came from: the "SourceURL:" line in the header of its "HTML Format" data.
+pub fn source_url_from_cf_html(text: &str) -> Option<String> {
+    text.lines()
+        .take_while(|l| !l.trim_start().starts_with('<'))
+        .find_map(|l| l.strip_prefix("SourceURL:"))
+        .map(|u| u.trim().to_owned())
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+}
+
+/// The referrer sent with a download: the page it was dragged from, or else the site's own front page (many image
+/// hosts refuse requests that don't seem to come from their site).
+pub fn referer_for(url: &str, page: Option<&str>) -> String {
+    if let Some(p) = page {
+        return p.to_owned();
+    }
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    format!("{scheme}://{host}/")
+}
+
+/// The file extension a server's Content-Type stands for (for links without one in their name).
+fn extension_for(content_type: &str) -> Option<&'static str> {
+    let t = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    Some(match t.as_str() {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/bmp" => "bmp",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "audio/mpeg" => "mp3",
+        "application/pdf" => "pdf",
+        "application/zip" => "zip",
+        _ => return None,
+    })
+}
+
+/// The server sent a web page although the link's name says it's something else (a picture, a video...): the site
+/// only gives the file to its own pages, or shows a check first. Saving that page under the picture's name is what
+/// made "broken" files.
+pub fn got_page_instead(name: &str, content_type: &str) -> bool {
+    let t = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    t == "text/html" && !ext.is_empty() && !matches!(ext.as_str(), "html" | "htm" | "php" | "asp" | "aspx" | "jsp")
+}
+
+/// What a browser says it is: some sites turn away anything that doesn't look like one.
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
 
 pub fn shortcut_text(url: &str) -> String {
     format!("[InternetShortcut]\r\nURL={url}\r\n")
@@ -49,14 +105,21 @@ pub fn make_shortcut(url: &str, dir: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-/// Blocking; run it on a worker thread.
-pub fn download(url: &str, dir: &Path) -> Result<PathBuf, String> {
+/// Blocking; run it on a worker thread. `page` is where the link was dragged from (sent as the referrer).
+pub fn download(url: &str, dir: &Path, page: Option<&str>) -> Result<PathBuf, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("Only http and https links can be downloaded.".into());
     }
-    let target = unique_path(dir, &file_name_from_url(url), false);
-    let mut cmd = std::process::Command::new("curl.exe");
-    cmd.args(["-L", "--fail", "-sS", "--max-redirs", "10", "--connect-timeout", "20", "-A", "Mozilla/5.0", "-o"]).arg(&target).arg(url);
+    let name = file_name_from_url(url);
+    let target = unique_path(dir, &name, false);
+    let mut cmd = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    cmd.args(["-L", "--fail", "-sS", "--max-redirs", "10", "--connect-timeout", "20", "-A", USER_AGENT])
+        .arg("-e")
+        .arg(referer_for(url, page))
+        // Print the type of what arrived, to tell a file from a web page sent in its place.
+        .args(["-w", "%{content_type}", "-o"])
+        .arg(&target)
+        .arg(url);
     cmd.stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -65,6 +128,20 @@ pub fn download(url: &str, dir: &Path) -> Result<PathBuf, String> {
     }
     let out = cmd.output().map_err(|e| format!("Couldn't run curl.exe (needs Windows 10 or newer): {e}"))?;
     if out.status.success() && target.exists() {
+        let content_type = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if got_page_instead(&name, &content_type) {
+            let _ = std::fs::remove_file(&target);
+            return Err("the site sent a web page instead of the file (it only gives it to the browser). Drag the picture itself into Yile instead of its link.".into());
+        }
+        // A link without an extension: name the file after what arrived ("download" + image/png = download.png).
+        if Path::new(&name).extension().is_none() {
+            if let Some(ext) = extension_for(&content_type) {
+                let named = unique_path(dir, &format!("{name}.{ext}"), false);
+                if std::fs::rename(&target, &named).is_ok() {
+                    return Ok(named);
+                }
+            }
+        }
         Ok(target)
     } else {
         let _ = std::fs::remove_file(&target);
@@ -83,6 +160,25 @@ mod tests {
         assert_eq!(file_name_from_url("http://cdn.example.com/video.webm"), "video.webm");
         assert_eq!(file_name_from_url("https://example.com/"), "example.com");
         assert_eq!(file_name_from_url("https://x.org/a:b*c.txt"), "a_b_c.txt");
+    }
+
+    #[test]
+    fn a_web_page_in_place_of_a_picture_is_caught() {
+        assert!(got_page_instead("71e39a.jpg", "text/html; charset=UTF-8"));
+        assert!(!got_page_instead("71e39a.jpg", "image/jpeg"));
+        assert!(!got_page_instead("index.php", "text/html"));
+        assert!(!got_page_instead("download", "text/html"), "no extension: nothing to contradict");
+        assert_eq!(extension_for("image/png"), Some("png"));
+        assert_eq!(extension_for("text/html"), None);
+    }
+
+    #[test]
+    fn the_referrer_is_the_page_or_the_site() {
+        let html = "Version:0.9\r\nStartHTML:000000189\r\nEndHTML:000000500\r\nSourceURL:https://gelbooru.com/index.php?page=post&s=view&id=1\r\n<html><body>SourceURL:https://evil.test/</body></html>";
+        assert_eq!(source_url_from_cf_html(html).as_deref(), Some("https://gelbooru.com/index.php?page=post&s=view&id=1"));
+        assert_eq!(source_url_from_cf_html("Version:0.9\r\n<html>"), None);
+        assert_eq!(referer_for("https://img4.gelbooru.com/images/71/e3/x.jpg", None), "https://img4.gelbooru.com/");
+        assert_eq!(referer_for("https://img4.gelbooru.com/x.jpg", Some("https://gelbooru.com/p")), "https://gelbooru.com/p");
     }
 
     #[test]

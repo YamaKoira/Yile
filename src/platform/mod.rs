@@ -46,6 +46,8 @@ pub struct ExtDragInfo {
     /// The files were copied into a private staging folder because the source (7-Zip, browsers...) only makes them
     /// available during the drop; moving them out of there is the actual copy.
     pub staged: bool,
+    /// A dropped link: the page it was dragged from (the browser's "HTML Format" says), sent as the referrer.
+    pub referer: Option<String>,
 }
 
 #[derive(Clone, Debug)]

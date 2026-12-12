@@ -718,8 +718,9 @@ impl YileApp {
                     Some(DropTarget::Folder(dest)) => d.paths.is_empty() || drive_key(&d.from_dir) != drive_key(dest),
                     _ => false,
                 };
-                // Holding Shift/Ctrl changes the action, and the label says what will really happen.
-                let copy = if ctrl { true } else if shift { false } else { default_copy };
+                // Holding Shift/Ctrl changes the action, and the label says what will really happen. A link is
+                // downloaded unless Ctrl is held (then it's saved as a shortcut), whatever the folder.
+                let copy = if d.url { ctrl } else if ctrl { true } else if shift { false } else { default_copy };
                 if let Some(DropTarget::Folder(_)) = &d.hover {
                     platform::ext_drag_set_effect(default_copy);
                 }
@@ -870,14 +871,14 @@ impl YileApp {
                             self.ws.tab().panes.get(idx).map(|p| p.dir.clone()).unwrap_or_else(|| self.ws.pane().dir.clone())
                         }
                     };
-                    self.handle_url_drop(url, dest, info.ctrl);
+                    self.handle_url_drop(url, dest, info.ctrl, info.referer.clone());
                 }
             }
         }
     }
 
     /// A link dropped from a browser: download it (curl.exe), or with Ctrl keep it as an internet shortcut.
-    fn handle_url_drop(&mut self, url: String, dest: PathBuf, keep_link: bool) {
+    fn handle_url_drop(&mut self, url: String, dest: PathBuf, keep_link: bool, page: Option<String>) {
         if keep_link {
             match urldrop::make_shortcut(&url, &dest) {
                 Ok(p) => {
@@ -899,7 +900,7 @@ impl YileApp {
         self.toast("Downloading…", false);
         let (tx, wake) = (self.note_tx.clone(), self.wake.clone());
         let _ = std::thread::Builder::new().name("yile-download".into()).spawn(move || {
-            let msg = match urldrop::download(&url, &dest) {
+            let msg = match urldrop::download(&url, &dest, page.as_deref()) {
                 Ok(p) => (format!("Downloaded {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false, true),
                 Err(e) => (format!("Download failed: {e}"), true, true),
             };

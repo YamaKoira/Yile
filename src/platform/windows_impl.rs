@@ -932,6 +932,112 @@ unsafe fn url_text(data: &IDataObject) -> Option<String> {
     None
 }
 
+/// The page a link was dragged from: browsers put it in the "SourceURL:" line of their "HTML Format" data.
+unsafe fn drag_source_page(data: &IDataObject) -> Option<String> {
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    let fmt = FORMATETC { cfFormat: reg_format(w!("HTML Format")), ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let mut stg = data.GetData(&fmt).ok()?;
+    let hg = stg.u.hGlobal;
+    let ptr = GlobalLock(hg) as *const u8;
+    let mut out = None;
+    if !ptr.is_null() {
+        // The header is near the start; no need to read a whole page.
+        let len = GlobalSize(hg).min(4096);
+        let bytes = std::slice::from_raw_parts(ptr, len);
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(len);
+        out = crate::urldrop::source_url_from_cf_html(&String::from_utf8_lossy(&bytes[..end]));
+        let _ = GlobalUnlock(hg);
+    }
+    ReleaseStgMedium(&mut stg);
+    out
+}
+
+/// Files offered as "virtual files": a list of names (FileGroupDescriptorW) and each file's bytes (FileContents),
+/// handed over on request. Firefox and Chrome do this for a dragged picture (the picture they already have, so nothing
+/// is downloaded again, and sites that only serve their files to the browser work), as do Outlook and others. Written
+/// into a private folder like `stage`. A browser link comes this way as a lone .url shortcut: that one is left to the
+/// link download instead (None).
+unsafe fn virtual_files(data: &IDataObject) -> Option<Vec<PathBuf>> {
+    use windows::Win32::System::Com::TYMED_ISTREAM;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::UI::Shell::{FD_FILESIZE, FILEDESCRIPTORW, FILEGROUPDESCRIPTORW};
+    let fmt = FORMATETC { cfFormat: reg_format(w!("FileGroupDescriptorW")), ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let mut stg = data.GetData(&fmt).ok()?;
+    let hg = stg.u.hGlobal;
+    let group = GlobalLock(hg) as *const FILEGROUPDESCRIPTORW;
+    // (name, is a folder, size if known)
+    let mut items: Vec<(String, bool, Option<usize>)> = Vec::new();
+    if !group.is_null() {
+        let n = std::ptr::read_unaligned(std::ptr::addr_of!((*group).cItems)) as usize;
+        let first = std::ptr::addr_of!((*group).fgd) as *const FILEDESCRIPTORW;
+        for i in 0..n.min(1000) {
+            let d: FILEDESCRIPTORW = std::ptr::read_unaligned(first.add(i));
+            let name_buf = d.cFileName;
+            let len = name_buf.iter().position(|&c| c == 0).unwrap_or(name_buf.len());
+            let name = String::from_utf16_lossy(&name_buf[..len]);
+            let flags = d.dwFlags;
+            let size = (flags & FD_FILESIZE.0 as u32 != 0).then(|| ((d.nFileSizeHigh as u64) << 32 | d.nFileSizeLow as u64) as usize);
+            items.push((name, d.dwFileAttributes & 0x10 != 0, size));
+        }
+        let _ = GlobalUnlock(hg);
+    }
+    ReleaseStgMedium(&mut stg);
+    if items.is_empty() || items.iter().all(|(n, dir, _)| !dir && n.to_ascii_lowercase().ends_with(".url")) {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("yile-drop-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+    std::fs::create_dir_all(&dir).ok()?;
+    let contents = reg_format(w!("FileContents"));
+    let mut out: Vec<PathBuf> = Vec::new();
+    for (i, (name, is_dir, size)) in items.iter().enumerate() {
+        // Names can include sub-folders ("album\01.jpg"); keep them inside the staging folder.
+        let rel: PathBuf = name.split(['\\', '/']).filter(|s| !s.is_empty() && *s != "." && *s != "..").map(crate::urldrop::safe_name).collect();
+        let Some(top) = rel.components().next().map(|c| dir.join(c.as_os_str())) else { continue };
+        let path = dir.join(&rel);
+        if *is_dir {
+            let _ = std::fs::create_dir_all(&path);
+        } else {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let fmt = FORMATETC { cfFormat: contents, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: i as i32, tymed: (TYMED_HGLOBAL.0 | TYMED_ISTREAM.0) as u32 };
+            let Ok(mut stg) = data.GetData(&fmt) else { continue };
+            let mut bytes: Vec<u8> = Vec::new();
+            if stg.tymed == TYMED_HGLOBAL.0 as u32 {
+                let hg = stg.u.hGlobal;
+                let ptr = GlobalLock(hg) as *const u8;
+                if !ptr.is_null() {
+                    let total = GlobalSize(hg);
+                    let len = size.map_or(total, |s| s.min(total));
+                    bytes.extend_from_slice(std::slice::from_raw_parts(ptr, len));
+                    let _ = GlobalUnlock(hg);
+                }
+            } else if stg.tymed == TYMED_ISTREAM.0 as u32 {
+                let stream: &Option<windows::Win32::System::Com::IStream> = &stg.u.pstm;
+                if let Some(stream) = stream.as_ref() {
+                    let mut buf = vec![0u8; 256 * 1024];
+                    loop {
+                        let mut got = 0u32;
+                        let hr = stream.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut got));
+                        if hr.is_err() || got == 0 {
+                            break;
+                        }
+                        bytes.extend_from_slice(&buf[..got as usize]);
+                    }
+                }
+            }
+            ReleaseStgMedium(&mut stg);
+            if std::fs::write(&path, &bytes).is_err() {
+                continue;
+            }
+        }
+        if !out.contains(&top) {
+            out.push(top);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Copies files into a private folder inside the drop callback, while the source still has them available.
 fn stage(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
     let dir = std::env::temp_dir().join(format!("yile-drop-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
@@ -973,7 +1079,7 @@ fn pick_effect(keys: MODIFIERKEYS_FLAGS) -> DROPEFFECT {
 }
 
 fn info(paths: Vec<PathBuf>, pt: &POINTL, keys: MODIFIERKEYS_FLAGS, is_url: bool, staged: bool) -> ExtDragInfo {
-    ExtDragInfo { paths, client_px: client_px(pt), ctrl: keys.0 & MK_CONTROL.0 != 0, shift: keys.0 & MK_SHIFT.0 != 0, is_url, staged }
+    ExtDragInfo { paths, client_px: client_px(pt), ctrl: keys.0 & MK_CONTROL.0 != 0, shift: keys.0 & MK_SHIFT.0 != 0, is_url, staged, referer: None }
 }
 
 #[implement(IDropTarget)]
@@ -991,7 +1097,8 @@ impl IDropTarget_Impl for ExtTarget_Impl {
                 paths = unsafe { hdrop_paths(d) };
             }
             is_url = !has_files && unsafe { url_text(d) }.is_some();
-            accept = has_files || is_url;
+            // Virtual files only (Outlook attachments...): accepted too; a browser picture also has its link.
+            accept = has_files || is_url || has_format(d, reg_format(w!("FileGroupDescriptorW")));
         }
         {
             let mut st = EXT.lock().unwrap();
@@ -1044,9 +1151,15 @@ impl IDropTarget_Impl for ExtTarget_Impl {
                     }
                     EXT.lock().unwrap().events.push(ExtEvent::Dropped(info(paths, pt, keys, false, staged)));
                 }
+            } else if let Some(files) = unsafe { virtual_files(d) } {
+                // A picture dragged from a browser (its own copy of it), or other virtual files.
+                eff = DROPEFFECT_COPY;
+                EXT.lock().unwrap().events.push(ExtEvent::Dropped(info(files, pt, keys, false, true)));
             } else if let Some(url) = unsafe { url_text(d) } {
                 eff = DROPEFFECT_COPY;
-                EXT.lock().unwrap().events.push(ExtEvent::DroppedUrl(info(Vec::new(), pt, keys, true, false), url));
+                let mut i = info(Vec::new(), pt, keys, true, false);
+                i.referer = unsafe { drag_source_page(d) };
+                EXT.lock().unwrap().events.push(ExtEvent::DroppedUrl(i, url));
             }
         }
         {
