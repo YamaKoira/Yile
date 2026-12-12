@@ -446,6 +446,16 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             sa = sa.horizontal_scroll_offset((pane.scroll_x - dy).max(0.0));
         }
     }
+    // While something is being dragged (files, from Yile or another program, or the selection box), egui ignores the
+    // mouse wheel in scroll areas, so Yile scrolls itself: the wheel, and near an edge on its own (faster closer to
+    // the edge), like Explorer.
+    if let Some(step) = drag_scroll(ui, env.drag.as_ref().and_then(|d| d.ext_pos), env.drag.is_some() || pane.band.is_some(), full, horizontal) {
+        if horizontal {
+            sa = sa.horizontal_scroll_offset((pane.scroll_x + step).max(0.0));
+        } else {
+            sa = sa.vertical_scroll_offset((pane.scroll_y + step).max(0.0));
+        }
+    }
     let active = env.active;
     let thumb_rows = env.list_thumbs && mode != ViewMode::Icons;
     let out_area = sa.show_viewport(ui, |ui, viewport| {
@@ -810,6 +820,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         pane.bg_menu_open = bg_menu_shown;
     });
     pane.scroll_x = out_area.state.offset.x;
+    pane.scroll_y = out_area.state.offset.y;
     for (path, size) in tile_notes {
         pane.note_thumb_shape(&path, size.x, size.y);
     }
@@ -865,6 +876,42 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
 
 /// Draws the file-type icon, or its thumbnail (fitted, with a faint backdrop) when one is ready. Returns where it
 /// went and the thumbnail's size (if it was one). Icons stay square inside a non-square box.
+/// How far to scroll this frame while dragging (None: not dragging, or nothing to do). `ext` is the pointer of a drag
+/// from another program (egui doesn't see that one). The wheel counts while the pointer is over the pane; the edge
+/// zones (40 px inside, and a little outside for drags that started in Yile) scroll by themselves.
+fn drag_scroll(ui: &Ui, ext: Option<egui::Pos2>, dragging: bool, area: Rect, horizontal: bool) -> Option<f32> {
+    if !dragging {
+        return None;
+    }
+    let p = ext.or_else(|| ui.input(|i| i.pointer.latest_pos()))?;
+    let mut step = 0.0;
+    if area.contains(p) {
+        let wheel = ui.input(|i| i.smooth_scroll_delta);
+        step -= if horizontal { wheel.x + wheel.y } else { wheel.y };
+    }
+    const ZONE: f32 = 40.0;
+    const OUTSIDE: f32 = 30.0;
+    const MAX_SPEED: f32 = 1400.0; // points per second, right at the edge
+    let (pos, lo, hi, across, across_lo, across_hi) =
+        if horizontal { (p.x, area.left(), area.right(), p.y, area.top(), area.bottom()) } else { (p.y, area.top(), area.bottom(), p.x, area.left(), area.right()) };
+    if across >= across_lo && across <= across_hi {
+        let closeness = if pos < lo + ZONE && pos > lo - OUTSIDE {
+            -((lo + ZONE - pos) / ZONE).min(1.0)
+        } else if pos > hi - ZONE && pos < hi + OUTSIDE {
+            ((pos - (hi - ZONE)) / ZONE).min(1.0)
+        } else {
+            0.0
+        };
+        if closeness != 0.0 {
+            let dt = ui.input(|i| i.stable_dt).min(0.05);
+            // Gentle at the zone's start, quick at the edge.
+            step += closeness.signum() * closeness * closeness * MAX_SPEED * dt;
+            ui.ctx().request_repaint();
+        }
+    }
+    (step != 0.0).then_some(step)
+}
+
 fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool, allow_thumb: bool) -> (Rect, Option<egui::Vec2>) {
     let thumb = if allow_thumb { env.thumbs.as_mut().and_then(|t| t.get(e)) } else { None };
     if let Some((tid, tsize, alpha)) = thumb {
