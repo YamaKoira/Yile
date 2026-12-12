@@ -1,0 +1,49 @@
+# Yarn
+
+A thread connecting Firefox to Yile. Yarn is a toolbar button that shows your last 10 Firefox downloads, a bit
+denser than Firefox's own panel, and uses Yile where Firefox would use Explorer.
+
+- **Click a download** to open it. While it's still downloading, a click makes it open when done ("Opens when done
+  · 12 s"); click again to cancel that.
+- **Folder button**: shows the file in Yile, selected and scrolled to. While downloading: shows it once it's done.
+- **✕** cancels a running download. Failed or cancelled ones: click to try again. Paused: click to resume.
+- **Clear** removes finished, failed and cancelled downloads from Firefox's list (the files stay where they are),
+  like Firefox's own "Clear Downloads".
+- **Show all downloads** opens Firefox's downloads page.
+- The **icon** is grey when idle, orange while downloading, green when something finished and red when something
+  failed (green and red stay until you open the popup).
+- Pictures: images and videos show a thumbnail and programs (.exe) their own icon, as in Explorer. Other files get
+  Firefox's icon for their type.
+
+Firefox's own download panel and Save As window are untouched; Yarn only sits beside them. Files opened or shown
+from Firefox's own panel still go to Explorer: add-ons can't change that.
+
+## Parts
+
+| Folder              | What                                                                                     |
+|---------------------|------------------------------------------------------------------------------------------|
+| `yarn/extension/`   | The Firefox add-on (Firefox only).                                                       |
+| `yarn/host/`        | `yarn-host.exe`, the small helper Firefox starts for the add-on: it opens files, starts `yile --tab <file>`, makes the file pictures and opens Firefox's downloads page (add-ons may not open `about:downloads` themselves). |
+
+`make-release.bat` builds `yarn-host.exe` together with `yile.exe` and packs the add-on as
+`target\release\Yarn-extension-<version>.zip`. Yarn's version follows Yile's.
+
+## Installing
+
+1. Put `yarn-host.exe` next to `yile.exe` and `install.bat`, and run `install.bat`. It copies `yarn-host.exe` into
+   `C:\Program Files\Yile`, writes `yarn_host.json` there, and registers it with Firefox
+   (`HKLM\Software\Mozilla\NativeMessagingHosts\yarn_host`). `uninstall.bat` removes that again.
+2. Add the add-on to Firefox:
+   - **Trying it out (any Firefox):** `about:debugging#/runtime/this-firefox`, *Load Temporary Add-on*, pick
+     `yarn/extension/manifest.json`. It's gone when Firefox closes.
+   - **For good:** upload `Yarn-extension-<version>.zip` to addons.mozilla.org as an *unlisted* add-on and install
+     the signed file you get back. (Developer Edition / Nightly / ESR can also install the zip unsigned with
+     `xpinstall.signatures.required` set to `false`.)
+
+Without `yarn-host`, the list still works, but opening and showing fall back to Firefox's own way (Explorer) and the
+popup says so.
+
+## Icons
+
+`yarn/extension/icons/make-icons.py` draws them: one file per state (idle, working, finished, error), each with a
+cream tray for dark toolbars and a slate one for light toolbars. The add-on picks the tray by Firefox's theme.

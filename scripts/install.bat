@@ -54,6 +54,18 @@ for %%S in (install.bat uninstall.bat make-default.bat restore-default.bat) do (
     if exist "%SOURCE_DIR%%%S" copy /Y "%SOURCE_DIR%%%S" "%INSTALL_DIR%\%%S" >nul
 )
 
+:: Yarn's helper (the Firefox add-on talks to it): copied beside yile.exe and registered with Firefox.
+if not exist "%SOURCE_DIR%yarn-host.exe" goto no_yarn
+copy /Y "%SOURCE_DIR%yarn-host.exe" "%INSTALL_DIR%\yarn-host.exe" >nul
+if errorlevel 1 (
+    echo WARNING: couldn't copy yarn-host.exe ^(is Firefox using it right now? try again in a moment^).
+    goto no_yarn
+)
+powershell -NoProfile -Command "$m = [ordered]@{ name='yarn_host'; description='Yarn (Firefox downloads to Yile)'; path=(Join-Path $env:INSTALL_DIR 'yarn-host.exe'); type='stdio'; allowed_extensions=@('yarn@yile-yamakoira') }; [IO.File]::WriteAllText((Join-Path $env:INSTALL_DIR 'yarn_host.json'), ($m | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))"
+reg add "HKLM\Software\Mozilla\NativeMessagingHosts\yarn_host" /ve /t REG_SZ /d "%INSTALL_DIR%\yarn_host.json" /f >nul
+echo Yarn's helper is registered with Firefox.
+:no_yarn
+
 :: Optional extras shipped beside the installer.
 if exist "%SOURCE_DIR%ffmpeg.exe" copy /Y "%SOURCE_DIR%ffmpeg.exe" "%INSTALL_DIR%\ffmpeg.exe" >nul
 if exist "%SOURCE_DIR%Templates" xcopy /E /I /Y /Q "%SOURCE_DIR%Templates" "%INSTALL_DIR%\Templates" >nul

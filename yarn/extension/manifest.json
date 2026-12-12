@@ -1,0 +1,31 @@
+{
+  "manifest_version": 2,
+  "name": "Yarn",
+  "version": "0.7.26",
+  "description": "Your recent downloads, a thread away from Yile: open a file, or show it in Yile.",
+  "icons": {
+    "96": "icon.png"
+  },
+  "permissions": [
+    "downloads",
+    "nativeMessaging"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "browser_action": {
+    "default_icon": "icons/yarn-idle-dark.svg",
+    "default_title": "Yarn",
+    "default_popup": "popup/popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "yarn@yile-yamakoira",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  }
+}

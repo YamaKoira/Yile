@@ -50,6 +50,7 @@ if errorlevel 2 exit /b 0
 if exist "%INSTALL_DIR%\restore-default.bat" call "%INSTALL_DIR%\restore-default.bat" /silent
 
 reg delete "HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /f >nul 2>&1
+reg delete "HKLM\Software\Mozilla\NativeMessagingHosts\yarn_host" /f >nul 2>&1
 reg delete "HKLM\Software\Classes\Directory\shell\Yile" /f >nul 2>&1
 reg delete "HKLM\Software\Classes\Directory\Background\shell\Yile" /f >nul 2>&1
 reg delete "HKLM\Software\Classes\Drive\shell\Yile" /f >nul 2>&1
