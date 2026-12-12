@@ -4,7 +4,7 @@
 
 use crate::{
     files::batch::{self, Case, Finder, Item, NumberAt, Problem, Row, Rules},
-    ui::dialogs::detached,
+    ui::dialogs::detached_min,
 };
 use eframe::egui::{self, Color32, Context, RichText};
 use std::path::PathBuf;
@@ -222,8 +222,9 @@ pub fn show(ctx: &Context, d: &mut BatchRename) -> Option<Outcome> {
     d.refresh();
     let mut result = None;
     let title = if d.items.len() == 1 { "Rename".to_owned() } else { format!("Rename {} items", d.items.len()) };
-    let size = if d.advanced { [700.0, 640.0] } else { [520.0, 440.0] };
-    let closed = detached(ctx, "yile_batch_rename", &title, size, |ui| {
+    // The smallest size still shows every rule, the buttons and a few rows of the list.
+    let (size, min) = if d.advanced { ([700.0, 640.0], [600.0, 520.0]) } else { ([520.0, 440.0], [420.0, 300.0]) };
+    let closed = detached_min(ctx, "yile_batch_rename", &title, size, min, |ui| {
         if d.advanced {
             rules_ui(ui, &mut d.rules, &d.regex_error);
         } else {
@@ -249,7 +250,8 @@ pub fn show(ctx: &Context, d: &mut BatchRename) -> Option<Outcome> {
         // Buttons and the summary are laid out from the bottom up first, so they always fit (the window's height
         // differs between systems); the list takes what's left.
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(2.0);
+            // Room under the buttons, so they don't sit on the window's edge.
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.add_enabled(ok, egui::Button::new("Rename")).clicked() {
                     result = Some(Outcome::Apply(d.pairs()));
@@ -258,6 +260,7 @@ pub fn show(ctx: &Context, d: &mut BatchRename) -> Option<Outcome> {
                     result = Some(Outcome::Cancel);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
                     let label = if d.advanced { "Simple" } else { "Advanced…" };
                     if ui.button(label).clicked() {
                         d.advanced = !d.advanced;

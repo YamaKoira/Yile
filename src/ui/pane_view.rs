@@ -610,8 +610,16 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                     util::name_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), Color32::WHITE);
                 } else if renaming {
                     if let Some(r) = pane.rename.as_mut() {
-                        let area = Rect::from_min_max(pos2(rect.left() + 3.0, icon_rect.bottom() + 2.0), pos2(rect.right() - 3.0, icon_rect.bottom() + 26.0));
-                        rename_editor(ui, base, area, true, FontId::proportional(13.0), r, e.is_dir, &mut evs);
+                        if m.minimal {
+                            // Where the name strip was, over the bottom of the picture (under it there's no room: the
+                            // next row or group header starts right there).
+                            // The tile's width, not the picture's: a folder icon in a wide tile is narrow.
+                            let area = Rect::from_min_max(pos2(rect.left() + 3.0, drawn.bottom() - 22.0), pos2(rect.right() - 3.0, drawn.bottom() - 1.0));
+                            rename_editor(ui, base, area, true, FontId::proportional(12.0), r, e.is_dir, &mut evs);
+                        } else {
+                            let area = Rect::from_min_max(pos2(rect.left() + 3.0, icon_rect.bottom() + 2.0), pos2(rect.right() - 3.0, icon_rect.bottom() + 26.0));
+                            rename_editor(ui, base, area, true, FontId::proportional(13.0), r, e.is_dir, &mut evs);
+                        }
                     }
                 } else {
                     util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(13.0), text_color);

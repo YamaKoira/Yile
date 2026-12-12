@@ -51,8 +51,13 @@ pub fn toasts(ctx: &Context, list: &mut Vec<Toast>) {
 /// A dialog in its own OS window (so it can sit anywhere, even outside the main window). It opens centred on Yile
 /// and is an owned window of Yile's (on Windows): it stays above Yile, minimises with it, and can't get lost behind
 /// it, without covering other programs.
-pub fn detached(ctx: &Context, id: &str, title: &str, size: [f32; 2], mut add: impl FnMut(&mut egui::Ui)) -> bool {
-    let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([300.0, 140.0]);
+pub fn detached(ctx: &Context, id: &str, title: &str, size: [f32; 2], add: impl FnMut(&mut egui::Ui)) -> bool {
+    detached_min(ctx, id, title, size, [300.0, 140.0], add)
+}
+
+/// `detached` with its own smallest size (for dialogs whose contents need the room).
+pub fn detached_min(ctx: &Context, id: &str, title: &str, size: [f32; 2], min: [f32; 2], mut add: impl FnMut(&mut egui::Ui)) -> bool {
+    let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size(min);
     if let Some(parent) = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().outer_rect) {
         let c = parent.center();
         builder = builder.with_position([c.x - size[0] / 2.0, c.y - size[1] / 2.0]);
