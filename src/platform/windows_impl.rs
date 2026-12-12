@@ -1319,3 +1319,31 @@ pub fn set_file_attrs(path: &Path, readonly: Option<bool>, hidden: Option<bool>)
         SetFileAttributesW(&h(path), FILE_FLAGS_AND_ATTRIBUTES(a)).map_err(err)
     }
 }
+
+// ---- after a drag out: let egui know the button came up --------------------------------------------------------
+
+/// Windows runs a drag out of Yile inside its own modal loop (DoDragDrop), and that loop swallows the
+/// left-button release: neither winit nor egui ever sees it. egui then keeps believing the button is held,
+/// so the next drag can't start until one click resets it (the same fix as Yuva's).
+///
+/// A button-up alone isn't enough: after dropping on another app the pointer is outside Yile's window, and
+/// egui ignores button events while the pointer is outside. So first a mouse move to a point inside the
+/// window (`x`, `y` in client pixels), then the button-up. Windows reports the real pointer position again
+/// with the next real mouse move.
+pub fn release_stuck_left_button(hwnd: isize, x: i32, y: i32) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    if hwnd == 0 {
+        return;
+    }
+    let lparam = ((((y as i16) as u16 as u32) << 16) | ((x as i16) as u16 as u32)) as i32 as isize;
+    // SAFETY: plain Win32 calls with this process's own window handle.
+    unsafe {
+        PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam);
+        PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam);
+    }
+}

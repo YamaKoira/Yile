@@ -707,7 +707,13 @@ impl YileApp {
                 let paths = d.paths.clone();
                 self.drag = None;
                 platform::set_drag_toggle(self.settings.drag_toggle.mode());
-                match platform::native_drag(self.hwnd, &paths) {
+                // Where the drag started (on the file, inside the window), in client pixels.
+                let (inside_pos, ppp) = ctx.input(|i| (i.pointer.press_origin().unwrap_or(i.content_rect().center()), i.pixels_per_point()));
+                let outcome = platform::native_drag(self.hwnd, &paths);
+                // Windows' drag loop ate the button release: tell egui, or the next drag needs a click first.
+                platform::release_stuck_left_button(self.hwnd, (inside_pos.x * ppp) as i32, (inside_pos.y * ppp) as i32);
+                ctx.request_repaint();
+                match outcome {
                     Ok(DragOutcome::Cancelled) => {}
                     Ok(_) => {
                         let now = Instant::now();
