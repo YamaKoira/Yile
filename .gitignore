@@ -2,4 +2,5 @@ target/
 *.tmp
 .history/
 scripts/yile.exe
+scripts/yile-host.exe
 ROADMAP.md
