@@ -136,10 +136,14 @@ pub struct YileApp {
     pub path_focus: bool,
     pub filter_focus: bool,
     pub crumb_menu: Option<CrumbMenu>,
+    /// The drag just left the window: one frame without the in-window label, then Windows takes over the drag.
+    drag_out_armed: bool,
     pub show_settings: bool,
     pub ops_running: usize,
     pub pane_rects: Vec<Rect>,
     pub sidebar_width: f32,
+    /// Split view: the left pane's share of the width.
+    pub split_ratio: f32,
     scanner: Scanner,
     scan_rx: Receiver<ScanEvent>,
     watcher: DirWatcher,
@@ -176,6 +180,7 @@ impl YileApp {
         let wake: Wake = Arc::new(move || ctx.request_repaint());
         crate::loose::set_wake(wake.clone());
         crate::foldericons::set_wake(wake.clone());
+        crate::animated::set_wake(wake.clone());
         crate::instance::serve(wake.clone());
         let (scanner, scan_rx) = Scanner::new(wake.clone());
         let (op_tx, op_rx) = channel();
@@ -212,6 +217,7 @@ impl YileApp {
         let thumbs = Thumbs::new(wake.clone());
         thumbs.set_on_drive(settings.thumb_cache_on_drive);
         let sidebar_width = session.as_ref().map(|s| s.sidebar_width).filter(|w| *w > 100.0).unwrap_or(220.0);
+        let split_ratio = session.as_ref().map(|s| s.split_ratio).filter(|r| (0.1..=0.9).contains(r)).unwrap_or(0.5);
         Self {
             last_settings: settings.clone(),
             settings,
@@ -254,10 +260,12 @@ impl YileApp {
             path_focus: false,
             filter_focus: false,
             crumb_menu: None,
+            drag_out_armed: false,
             show_settings: false,
             ops_running: 0,
             pane_rects: Vec::new(),
             sidebar_width,
+            split_ratio,
             scanner,
             scan_rx,
             watcher,
@@ -362,7 +370,7 @@ impl YileApp {
     }
 
     fn snapshot(&self) -> Session {
-        Session { tabs: self.ws.snapshot(), active_tab: self.ws.active, window: self.window, sidebar_width: self.sidebar_width }
+        Session { tabs: self.ws.snapshot(), active_tab: self.ws.active, window: self.window, sidebar_width: self.sidebar_width, split_ratio: self.split_ratio }
     }
 
     fn save_session(&mut self, force: bool) {
@@ -380,6 +388,16 @@ impl YileApp {
 
     fn poll(&mut self, ctx: &Context) {
         let now = Instant::now();
+        // Animated pictures were found: listings grouped by media type sort them into their own group.
+        if crate::animated::take_changed() {
+            for tab in self.ws.tabs.iter_mut() {
+                for p in tab.panes.iter_mut() {
+                    if p.view.group == crate::model::view::GroupBy::MediaType {
+                        p.dirty = true;
+                    }
+                }
+            }
+        }
         while let Ok(ev) = self.scan_rx.try_recv() {
             let id = match &ev {
                 ScanEvent::Chunk { pane, .. } | ScanEvent::Done { pane, .. } => *pane,
@@ -755,12 +773,22 @@ impl YileApp {
         if let Some(d) = &self.drag {
             let inside = ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| i.content_rect().contains(p)));
             if !inside && self.settings.native_drag_out && ctx.input(|i| i.pointer.primary_down()) {
+                // Windows' drag loop blocks this thread, so whatever was on screen stays frozen until the drop.
+                // Draw one frame without the label first, so it isn't left stuck at the window's edge.
+                if !self.drag_out_armed {
+                    self.drag_out_armed = true;
+                    ctx.request_repaint();
+                    return;
+                }
+                self.drag_out_armed = false;
+                let label = dialogs::drag_items_label(d);
+                let accent = ui::theme::accent(ctx.global_style().visuals.dark_mode);
                 let paths = d.paths.clone();
                 self.drag = None;
                 platform::set_drag_toggle(self.settings.drag_toggle.mode());
                 // Where the drag started (on the file, inside the window), in client pixels.
                 let (inside_pos, ppp) = ctx.input(|i| (i.pointer.press_origin().unwrap_or(i.content_rect().center()), i.pixels_per_point()));
-                let outcome = platform::native_drag(self.hwnd, &paths);
+                let outcome = platform::native_drag(self.hwnd, &paths, &label, [accent.r(), accent.g(), accent.b()]);
                 // Windows' drag loop ate the button release: tell egui, or the next drag needs a click first.
                 platform::release_stuck_left_button(self.hwnd, (inside_pos.x * ppp) as i32, (inside_pos.y * ppp) as i32);
                 ctx.request_repaint();
@@ -776,6 +804,7 @@ impl YileApp {
                 }
                 return;
             }
+            self.drag_out_armed = false;
             let from_dir = d.from_dir.clone();
             let copy = match &d.hover {
                 Some(DropTarget::Folder(dest)) => self.drop_is_copy(&from_dir, dest, mods) != d.flipped,
@@ -2205,6 +2234,15 @@ impl eframe::App for YileApp {
             if out.apply {
                 if let Err(e) = w.apply() {
                     apply_err = Some(e);
+                }
+            }
+            if out.change_app {
+                // Windows' own chooser (modal); afterwards show what it is now.
+                if let Some(first) = w.paths.first().cloned() {
+                    if let Err(e) = platform::change_default_app(&first) {
+                        apply_err = Some(e);
+                    }
+                    w.refresh_opens_with();
                 }
             }
             if let Some(e) = apply_err {

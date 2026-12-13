@@ -23,6 +23,14 @@ pub fn open_with(_path: &Path) -> Result<(), String> {
     Err("Open with is only available on Windows.".into())
 }
 
+pub fn change_default_app(_path: &Path) -> Result<(), String> {
+    Err("Changing the default app is only available on Windows.".into())
+}
+
+pub fn default_app_name(_ext: &str) -> Option<String> {
+    None
+}
+
 pub fn show_properties(_hwnd: isize, _paths: &[PathBuf]) -> Result<(), String> {
     Err("The Properties dialog is only available on Windows.".into())
 }
@@ -52,7 +60,7 @@ pub fn native_menu(_hwnd: isize, _paths: &[PathBuf], _extended: bool) -> Result<
     Err("The Windows shell menu is only available on Windows.".into())
 }
 
-pub fn native_drag(_hwnd: isize, _paths: &[PathBuf]) -> Result<DragOutcome, String> {
+pub fn native_drag(_hwnd: isize, _paths: &[PathBuf], _label: &str, _accent: [u8; 3]) -> Result<DragOutcome, String> {
     Err("Dragging out of the window is only available on Windows.".into())
 }
 

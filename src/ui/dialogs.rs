@@ -56,8 +56,20 @@ pub fn detached(ctx: &Context, id: &str, title: &str, size: [f32; 2], add: impl 
 }
 
 /// `detached` with its own smallest size (for dialogs whose contents need the room).
-pub fn detached_min(ctx: &Context, id: &str, title: &str, size: [f32; 2], min: [f32; 2], mut add: impl FnMut(&mut egui::Ui)) -> bool {
+pub fn detached_min(ctx: &Context, id: &str, title: &str, size: [f32; 2], min: [f32; 2], add: impl FnMut(&mut egui::Ui)) -> bool {
+    detached_with(ctx, id, title, size, min, true, add)
+}
+
+/// `detached` that keeps its size (no resizing, no maximise).
+pub fn detached_fixed(ctx: &Context, id: &str, title: &str, size: [f32; 2], add: impl FnMut(&mut egui::Ui)) -> bool {
+    detached_with(ctx, id, title, size, size, false, add)
+}
+
+fn detached_with(ctx: &Context, id: &str, title: &str, size: [f32; 2], min: [f32; 2], resizable: bool, mut add: impl FnMut(&mut egui::Ui)) -> bool {
     let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size(min);
+    if !resizable {
+        builder = builder.with_resizable(false).with_maximize_button(false).with_max_inner_size(size);
+    }
     if let Some(parent) = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().outer_rect) {
         let c = parent.center();
         builder = builder.with_position([c.x - size[0] / 2.0, c.y - size[1] / 2.0]);
@@ -130,18 +142,53 @@ pub fn confirm(ctx: &Context, c: &Confirm) -> Option<bool> {
 pub fn crumb_menu(ctx: &Context, menu: &mut Option<CrumbMenu>, cmds: &mut Vec<Cmd>) {
     let Some(m) = menu.as_ref() else { return };
     let mut nav = None;
-    let area = egui::Area::new(egui::Id::new("yile_crumb_menu")).fixed_pos(m.pos).order(Order::Foreground).show(ctx, |ui| {
+    let mut close_after = false;
+    // egui remembers an area's (and a scroll area's) size by its id. With one id for every chevron, each menu
+    // inherited the size of an earlier one: too wide with the scrollbar in the middle, or too small. So the id
+    // is unique per opening and the width is measured from the names themselves.
+    let key = (m.path.clone(), m.opened);
+    let font = egui::FontId::proportional(14.0);
+    let longest = ctx.fonts_mut(|f| m.items.iter().map(|n| f.layout_no_wrap(n.clone(), font.clone(), Color32::WHITE).size().x).fold(0.0_f32, f32::max));
+    let screen = ctx.content_rect();
+    // Room for the selectable's padding and the scrollbar; never wider than the window allows.
+    let width = (longest + 40.0).clamp(190.0, (screen.right() - m.pos.x - 16.0).clamp(190.0, 520.0));
+    let room_below = (screen.bottom() - m.pos.y - 24.0).max(120.0);
+    let height = 380.0_f32.min(room_below);
+    let area = egui::Area::new(egui::Id::new(("yile_crumb_menu", &key))).fixed_pos(m.pos).order(Order::Foreground).show(ctx, |ui| {
         Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_min_width(190.0);
-            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+            ui.set_width(width);
+            egui::ScrollArea::vertical().id_salt(("yile_crumb_scroll", &key)).auto_shrink([false, true]).max_height(height).show(ui, |ui| {
+              ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                 if m.items.is_empty() {
                     ui.label(RichText::new("No subfolders").weak());
                 }
                 for name in &m.items {
-                    if ui.selectable_label(false, name).clicked() {
-                        nav = Some(m.path.join(name));
+                    let r = ui.add(egui::Button::selectable(false, egui::RichText::new(name).font(font.clone())).truncate());
+                    let target = m.path.join(name);
+                    if r.clicked() {
+                        nav = Some(target.clone());
+                    } else if r.middle_clicked() {
+                        cmds.push(Cmd::OpenInNewTab(target.clone()));
+                        close_after = true;
                     }
+                    r.context_menu(|ui| {
+                        if ui.button("Open").clicked() {
+                            nav = Some(target.clone());
+                            ui.close();
+                        }
+                        if ui.button("Open in new tab").clicked() {
+                            cmds.push(Cmd::OpenInNewTab(target.clone()));
+                            close_after = true;
+                            ui.close();
+                        }
+                        if ui.button("Open in new window").clicked() {
+                            cmds.push(Cmd::OpenInNewWindow(target.clone()));
+                            close_after = true;
+                            ui.close();
+                        }
+                    });
                 }
+              });
             });
         });
     });
@@ -151,7 +198,7 @@ pub fn crumb_menu(ctx: &Context, menu: &mut Option<CrumbMenu>, cmds: &mut Vec<Cm
     if let Some(p) = nav {
         cmds.push(Cmd::Navigate(p));
         *menu = None;
-    } else if clicked_outside || esc {
+    } else if clicked_outside || esc || close_after {
         *menu = None;
     }
 }
@@ -439,9 +486,9 @@ pub fn drop_menu(ctx: &Context, m: &DropMenu) -> Option<Option<bool>> {
 }
 
 /// The little label that follows the pointer while dragging files.
-pub fn drag_ghost(ctx: &Context, d: &DragState, copy: bool) {
-    let Some(p) = d.ext_pos.or_else(|| ctx.input(|i| i.pointer.latest_pos())) else { return };
-    let items = if d.url {
+/// What is being dragged, as the drag label says it ("photo.png", "3 items").
+pub fn drag_items_label(d: &DragState) -> String {
+    if d.url {
         "Web link".to_owned()
     } else if d.paths.is_empty() {
         "Files".to_owned()
@@ -449,7 +496,12 @@ pub fn drag_ghost(ctx: &Context, d: &DragState, copy: bool) {
         d.paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     } else {
         format!("{} items", d.paths.len())
-    };
+    }
+}
+
+pub fn drag_ghost(ctx: &Context, d: &DragState, copy: bool) {
+    let Some(p) = d.ext_pos.or_else(|| ctx.input(|i| i.pointer.latest_pos())) else { return };
+    let items = drag_items_label(d);
     let action = match &d.hover {
         Some(DropTarget::Folder(f)) => {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string());
@@ -480,6 +532,8 @@ pub struct PropsOut {
     pub close: bool,
     pub apply: bool,
     pub native: bool,
+    /// "Change…" next to Opens with.
+    pub change_app: bool,
 }
 
 pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: &[crate::platform::DriveInfo]) -> PropsOut {
@@ -488,7 +542,9 @@ pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: 
     let title = format!("{} Properties", w.name);
     let counts = w.counts.lock().unwrap().clone();
     let drive = w.drive.as_ref().and_then(|d| drives.iter().find(|x| &x.path == d)).cloned();
-    let closed = detached(ctx, "yile_props", &title, [420.0, 560.0], |ui| {
+    // A fixed size: the contents scroll if they ever need more room.
+    let closed = detached_fixed(ctx, "yile_props", &title, [440.0, 600.0], |ui| {
+      egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
             let first = w.paths.first().cloned().unwrap_or_default();
@@ -518,7 +574,20 @@ pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: 
                 ui.end_row();
             };
             row(ui, "Type", w.kind.clone());
+            if let Some(app) = w.opens_with.clone() {
+                ui.label(RichText::new("Opens with").weak());
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(app).truncate());
+                    if ui.small_button("Change…").on_hover_text("Pick the app that opens this type of file").clicked() {
+                        out.change_app = true;
+                    }
+                });
+                ui.end_row();
+            }
             row(ui, "Location", w.location.clone());
+            if let Some((width, height)) = w.dimensions {
+                row(ui, "Dimensions", format!("{width} × {height}"));
+            }
             let size = if counts.done { format!("{}  ({} bytes)", format_size(counts.bytes), counts.bytes) } else { format!("{}  (counting…)", format_size(counts.bytes)) };
             row(ui, "Size", size);
             if w.paths.iter().any(|p| p.is_dir()) || w.paths.len() > 1 {
@@ -565,6 +634,7 @@ pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: 
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             out.close = true;
         }
+      });
     });
     if closed {
         out.close = true;

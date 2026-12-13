@@ -25,7 +25,8 @@ enum Source {
     Video,
     /// What Windows itself shows (Explorer's thumbnail / icon): .exe icons, and shortcuts' targets with the arrow.
     Shell,
-    /// Linux: a .desktop launcher's own icon (its Icon= line).
+    /// A .desktop launcher's own icon (its Icon= line). On Windows only a picture given by its path can be found
+    /// (icon names point into Linux icon themes), otherwise the launcher keeps its drawn icon.
     Desktop,
 }
 
@@ -34,7 +35,7 @@ fn source_of(ext: &str) -> Option<Source> {
         "jpg" | "jpeg" | "jpe" | "png" | "webp" | "gif" | "bmp" | "ico" => Some(Source::Image),
         "webm" | "mp4" | "mkv" | "avi" | "mov" | "m4v" | "wmv" | "flv" | "mpg" | "mpeg" => Some(Source::Video),
         "exe" | "lnk" | "url" if cfg!(windows) => Some(Source::Shell),
-        "desktop" if cfg!(not(windows)) => Some(Source::Desktop),
+        "desktop" => Some(Source::Desktop),
         _ => None,
     }
 }
@@ -434,6 +435,19 @@ fn desktop_icon(path: &Path) -> Option<PathBuf> {
     if as_path.is_absolute() {
         return as_path.is_file().then(|| as_path.to_path_buf());
     }
+    // "Icon=icon.png" next to the launcher (portable apps, extracted AppImages).
+    let is_picture = |p: &Path| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "png" | "jpg" | "jpeg" | "bmp" | "ico" | "webp"));
+    if is_picture(as_path) {
+        if let Some(beside) = path.parent().map(|d| d.join(as_path)).filter(|p| p.is_file()) {
+            return Some(beside);
+        }
+    }
+    if cfg!(windows) {
+        // Icon names refer to Linux icon themes, which aren't here.
+        return None;
+    }
+    // A name given with its extension ("firefox.png") is looked up without it.
+    let icon = if is_picture(as_path) { as_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(icon) } else { icon };
     let mut data_dirs: Vec<PathBuf> = Vec::new();
     if let Some(home) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))) {
         data_dirs.push(home);

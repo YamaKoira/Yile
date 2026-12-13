@@ -35,7 +35,7 @@ pub fn kind_of(ext: &str, is_dir: bool) -> Kind {
         "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "hpp" | "cs" | "java" | "go" | "html" | "css" | "json" | "toml" | "yaml"
         | "yml" | "xml" | "sh" | "php" | "lua" | "kt" | "sql" => Kind::Code,
         "txt" | "md" | "log" | "ini" | "cfg" | "conf" | "nfo" => Kind::Text,
-        "exe" | "msi" | "bat" | "cmd" | "ps1" | "com" | "lnk" | "dll" | "sys" => Kind::Exe,
+        "exe" | "msi" | "bat" | "cmd" | "ps1" | "com" | "lnk" | "dll" | "sys" | "desktop" | "appimage" => Kind::Exe,
         "iso" | "img" | "vhd" | "vhdx" | "bin" => Kind::Disk,
         "ttf" | "otf" | "woff" | "woff2" => Kind::Font,
         _ => Kind::Other,

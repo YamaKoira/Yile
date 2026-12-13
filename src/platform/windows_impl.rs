@@ -321,6 +321,41 @@ pub fn open_path(path: &Path) -> Res<()> {
 /// "Choose another app": the same Open With window Explorer shows. (The old ShellExecute "openas" verb fails on
 /// Windows 10 and 11 with error 31, "no association".)
 pub fn open_with(path: &Path) -> Res<()> {
+    open_with_flags(path, 0x1 | 0x4) // OAIF_ALLOW_REGISTRATION | OAIF_EXEC
+}
+
+/// Properties' "Change…": Windows' own "How do you want to open .xyz files from now on?" (the choice is Windows' to
+/// record, as with Explorer's Change button). Doesn't open the file.
+pub fn change_default_app(path: &Path) -> Res<()> {
+    // OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_FORCE_REGISTRATION
+    open_with_flags(path, 0x1 | 0x2 | 0x20)
+}
+
+/// The name of the app that opens files of this type by default ("Photos", "Yuva"...).
+pub fn default_app_name(ext: &str) -> Option<String> {
+    #[link(name = "shlwapi")]
+    extern "system" {
+        fn AssocQueryStringW(flags: u32, kind: u32, assoc: *const u16, extra: *const u16, out: *mut u16, len: *mut u32) -> i32;
+    }
+    const ASSOCF_INIT_IGNOREUNKNOWN: u32 = 0x400;
+    const ASSOCSTR_FRIENDLYAPPNAME: u32 = 4;
+    if ext.is_empty() {
+        return None;
+    }
+    let assoc = wide(&format!(".{ext}"));
+    let mut buf = vec![0u16; 512];
+    let mut len = buf.len() as u32;
+    // SAFETY: the buffers outlive the call and `len` says how big `buf` is.
+    let hr = unsafe { AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, assoc.as_ptr(), std::ptr::null(), buf.as_mut_ptr(), &mut len) };
+    if hr != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    let name = String::from_utf16_lossy(&buf[..end]).trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+fn open_with_flags(path: &Path, flags: u32) -> Res<()> {
     #[repr(C)]
     struct OpenAsInfo {
         file: *const u16,
@@ -331,12 +366,10 @@ pub fn open_with(path: &Path) -> Res<()> {
     extern "system" {
         fn SHOpenWithDialog(hwnd: isize, info: *const OpenAsInfo) -> i32;
     }
-    const OAIF_ALLOW_REGISTRATION: u32 = 0x1; // shows "Always use this app"
-    const OAIF_EXEC: u32 = 0x4; // opens the file with the chosen app
     const CANCELLED: i32 = 0x8007_04C7_u32 as i32; // HRESULT_FROM_WIN32(ERROR_CANCELLED)
 
     let file = wide(&path.to_string_lossy());
-    let info = OpenAsInfo { file: file.as_ptr(), class: std::ptr::null(), flags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC };
+    let info = OpenAsInfo { file: file.as_ptr(), class: std::ptr::null(), flags };
     let _com = Com::new();
     // SAFETY: `info` and the string it points to live until the call returns.
     let hr = unsafe { SHOpenWithDialog(OUR_HWND.load(Ordering::Relaxed), &info) };
@@ -761,13 +794,132 @@ pub fn native_menu(hwnd: isize, paths: &[PathBuf], extended: bool) -> Res<()> {
 #[implement(IDropSource)]
 struct DropSource;
 
+/// Is the primary mouse button really held right now? OLE's key state can lag behind just after the window was
+/// brought back, which ended a fresh drag on the spot.
+fn primary_button_down() -> bool {
+    use windows::Win32::UI::{Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON}, WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON}};
+    unsafe {
+        let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        (GetAsyncKeyState(key.0 as i32) as u16 & 0x8000) != 0
+    }
+}
+
+/// The drag label as a bitmap for the shell's drag image: white text on an accent pill, with a transparent margin
+/// so it sits below-right of the cursor (where the in-window label sits).
+fn drag_label_image(label: &str, accent: [u8; 3]) -> Option<windows::Win32::UI::Shell::SHDRAGIMAGE> {
+    use windows::Win32::{
+        Foundation::{COLORREF, RECT, SIZE},
+        Graphics::Gdi::{
+            CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GdiFlush, GetDC, GetDeviceCaps, ReleaseDC,
+            SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CALCRECT,
+            DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, FW_SEMIBOLD, HDC, HGDIOBJ, LOGPIXELSY, TRANSPARENT,
+        },
+        UI::Shell::SHDRAGIMAGE,
+    };
+    if label.is_empty() {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(HWND::default());
+        let dpi = GetDeviceCaps(screen, LOGPIXELSY).max(96);
+        ReleaseDC(HWND::default(), screen);
+        let scale = dpi as f32 / 96.0;
+        let px = |v: f32| (v * scale).round() as i32;
+
+        let dc = CreateCompatibleDC(HDC::default());
+        if dc.is_invalid() {
+            return None;
+        }
+        let font = CreateFontW(-px(14.0), 0, 0, 0, FW_SEMIBOLD.0 as i32, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, w!("Segoe UI"));
+        let old_font = SelectObject(dc, HGDIOBJ::from(font));
+        let mut text: Vec<u16> = label.chars().take(80).collect::<String>().encode_utf16().collect();
+        let mut measure = RECT::default();
+        DrawTextW(dc, &mut text, &mut measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        let (pad_x, pad_y, margin) = (px(10.0), px(6.0), px(16.0));
+        let pill_w = (measure.right - measure.left) + pad_x * 2;
+        let pill_h = (measure.bottom - measure.top) + pad_y * 2;
+        let (w, h) = (margin + pill_w, margin + pill_h);
+
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            // Negative: rows from the top down.
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let Ok(bitmap) = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, windows::Win32::Foundation::HANDLE::default(), 0) else {
+            SelectObject(dc, old_font);
+            let _ = DeleteObject(HGDIOBJ::from(font));
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        if bits.is_null() {
+            let _ = DeleteObject(HGDIOBJ::from(bitmap));
+            SelectObject(dc, old_font);
+            let _ = DeleteObject(HGDIOBJ::from(font));
+            let _ = DeleteDC(dc);
+            return None;
+        }
+        let old_bitmap = SelectObject(dc, HGDIOBJ::from(bitmap));
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+
+        // The pill with rounded corners (BGRA, opaque), everything else fully transparent.
+        let radius = px(6.0) as f32;
+        let inside = |x: i32, y: i32| -> bool {
+            let (lx, ly) = ((x - margin) as f32 + 0.5, (y - margin) as f32 + 0.5);
+            if lx < 0.0 || ly < 0.0 || lx > pill_w as f32 || ly > pill_h as f32 {
+                return false;
+            }
+            let cx = lx.clamp(radius, pill_w as f32 - radius);
+            let cy = ly.clamp(radius, pill_h as f32 - radius);
+            (lx - cx).powi(2) + (ly - cy).powi(2) <= radius * radius
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                if inside(x, y) {
+                    pixels[i] = accent[2];
+                    pixels[i + 1] = accent[1];
+                    pixels[i + 2] = accent[0];
+                    pixels[i + 3] = 255;
+                } else {
+                    pixels[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+        }
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0x00FF_FFFF));
+        let mut where_ = RECT { left: margin + pad_x, top: margin + pad_y, right: w - pad_x, bottom: h - pad_y };
+        DrawTextW(dc, &mut text, &mut where_, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        let _ = GdiFlush();
+        // GDI text clears the alpha byte of the pixels it touches: make the pill opaque again.
+        for y in 0..h {
+            for x in 0..w {
+                if inside(x, y) {
+                    pixels[((y * w + x) * 4 + 3) as usize] = 255;
+                }
+            }
+        }
+        SelectObject(dc, old_bitmap);
+        SelectObject(dc, old_font);
+        let _ = DeleteObject(HGDIOBJ::from(font));
+        let _ = DeleteDC(dc);
+        Some(SHDRAGIMAGE { sizeDragImage: SIZE { cx: w, cy: h }, ptOffset: POINT { x: 0, y: 0 }, hbmpDragImage: bitmap, crColorKey: COLORREF(0xFFFF_FFFF) })
+    }
+}
+
 impl IDropSource_Impl for DropSource_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS) -> windows::core::HRESULT {
         // Right-click toggles copy / move (see the toggle module below).
         toggle::query(keys.0);
         if escape.as_bool() {
             windows::Win32::Foundation::DRAGDROP_S_CANCEL
-        } else if keys.0 & MK_LBUTTON.0 == 0 {
+        } else if keys.0 & MK_LBUTTON.0 == 0 && !primary_button_down() {
             windows::Win32::Foundation::DRAGDROP_S_DROP
         } else {
             S_OK
@@ -951,7 +1103,7 @@ mod toggle {
 }
 
 /// Starts a real OLE drag of `paths` (Explorer, browsers, chat apps... can accept the drop). Blocks until it ends.
-pub fn native_drag(_hwnd: isize, paths: &[PathBuf]) -> Res<DragOutcome> {
+pub fn native_drag(_hwnd: isize, paths: &[PathBuf], label: &str, accent: [u8; 3]) -> Res<DragOutcome> {
     unsafe {
         let _ = OleInitialize(None);
         let pidls = parse_pidls(paths)?;
@@ -966,6 +1118,17 @@ pub fn native_drag(_hwnd: isize, paths: &[PathBuf]) -> Res<DragOutcome> {
         let parent = parse_pidls(&[paths[0].parent().map(Path::to_path_buf).unwrap_or_default()])?;
         let data: IDataObject = SHCreateDataObject(Some(parent.0[0] as *const _), Some(&children), None::<&IDataObject>).map_err(err)?;
         let source: IDropSource = DropSource.into();
+        // The "2 items" label that follows the cursor inside Yile can't leave the window, so outside it Windows
+        // carries the same label as its own drag image (shown over Explorer, the desktop and other apps that
+        // support drag images), next to the cursor like Explorer's.
+        if let Some(img) = drag_label_image(label, accent) {
+            let helper: Option<windows::Win32::UI::Shell::IDragSourceHelper> =
+                CoCreateInstance(&windows::Win32::UI::Shell::CLSID_DragDropHelper, None, CLSCTX_ALL).ok();
+            // On success the helper owns the bitmap; otherwise it's ours to free.
+            if !helper.is_some_and(|helper| helper.InitializeFromBitmap(&img, &data).is_ok()) {
+                let _ = windows::Win32::Graphics::Gdi::DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ::from(img.hbmpDragImage));
+            }
+        }
         let mut effect = DROPEFFECT(0);
         toggle::begin();
         let hr = DoDragDrop(&data, &source, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &mut effect);

@@ -56,15 +56,31 @@ pub fn media_bucket(kind: crate::ui::fileicon::Kind) -> (i64, String) {
     let (r, l) = match kind {
         Folder => (0, "Folders"),
         Image => (1, "Images"),
-        Video => (2, "Videos"),
-        Audio => (3, "Audio"),
-        Document | Sheet | Slides | Pdf | Text => (4, "Documents"),
-        Archive => (5, "Archives"),
-        Code => (6, "Code"),
-        Exe => (7, "Programs"),
-        Disk | Font | Other => (8, "Other"),
+        Video => (3, "Videos"),
+        Audio => (4, "Audio"),
+        Document | Sheet | Slides | Pdf | Text => (5, "Documents"),
+        Archive => (6, "Archives"),
+        Code => (7, "Code"),
+        Exe => (8, "Programs"),
+        Disk | Font | Other => (9, "Other"),
     };
     (r, l.to_owned())
+}
+
+/// "Group by media type" for one entry: animated GIF / PNG / WebP get their own group next to Images, and
+/// Photoshop files (an image icon, but not pictures to look at) go with Other.
+fn media_key(e: &FileEntry) -> (i64, String) {
+    use crate::ui::fileicon::{kind_of, Kind};
+    let kind = kind_of(&e.ext, e.is_dir);
+    if kind == Kind::Image {
+        if matches!(e.ext.as_str(), "psd" | "psb") {
+            return media_bucket(Kind::Other);
+        }
+        if crate::animated::is_animated(&e.path, &e.ext, e.size, e.modified) {
+            return (2, "Animated images".to_owned());
+        }
+    }
+    media_bucket(kind)
 }
 
 pub fn name_bucket(name: &str) -> (i64, String) {
@@ -103,7 +119,7 @@ pub fn group_key(e: &FileEntry, by: GroupBy, d: &DateCtx) -> (i64, String) {
             let (r, l) = date_bucket(e.modified, d.today);
             (r, l.into())
         }
-        GroupBy::MediaType => media_bucket(crate::ui::fileicon::kind_of(&e.ext, e.is_dir)),
+        GroupBy::MediaType => media_key(e),
     }
 }
 

@@ -93,6 +93,15 @@ impl Metrics {
     pub fn font(&self) -> f32 {
         (self.row_size * 0.78).clamp(11.0, 26.0)
     }
+    /// Icons view: the name's size grows a little with big tiles (13 points looked tiny under a 256-point picture).
+    pub fn tile_font(&self) -> f32 {
+        (13.0 + (self.icon_size - 96.0) * 0.02).clamp(12.5, 15.5)
+    }
+    /// Icons view: a tile is never narrower than this, whatever the folder's shape, so tall (portrait) tiles still
+    /// have room for a readable name.
+    pub fn tile_min_name_w(&self) -> f32 {
+        (self.icon_size * 0.8).max(56.0)
+    }
     pub fn row_icon(&self, eff_h: f32) -> f32 {
         (self.row_size * 0.9).round().min(eff_h - 2.0).max(12.0)
     }
@@ -118,7 +127,7 @@ fn build_layout(listing: &Listing, view: &ViewSettings, width: f32, height: f32,
         ViewMode::Icons => {
             let b = tile_box(m.icon_size, tile);
             // The name goes under the picture outside Minimal: tall tiles keep enough width for it.
-            let (min_w, h) = if m.minimal { (b.x + 10.0, b.y + 10.0) } else { (b.x.max(56.0) + 16.0 + 12.0 * m.step, b.y + 34.0 + 8.0 * m.step) };
+            let (min_w, h) = if m.minimal { (b.x + 10.0, b.y + 10.0) } else { (b.x.max(m.tile_min_name_w()) + 16.0 + 12.0 * m.step, b.y + 21.0 + m.tile_font() + 8.0 * m.step) };
             c.cols = (((width - 8.0) / min_w).floor() as usize).max(1);
             // Spread the leftover width over the cells instead of leaving a gap on the right.
             c.cell_w = (width - 8.0) / c.cols as f32;
@@ -664,19 +673,19 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                             let area = Rect::from_min_max(pos2(rect.left() + 3.0, drawn.bottom() - 22.0), pos2(rect.right() - 3.0, drawn.bottom() - 1.0));
                             rename_editor(ui, base, area, true, FontId::proportional(12.0), r, e.is_dir, &mut evs);
                         } else {
-                            let area = Rect::from_min_max(pos2(rect.left() + 3.0, icon_rect.bottom() + 2.0), pos2(rect.right() - 3.0, icon_rect.bottom() + 26.0));
-                            rename_editor(ui, base, area, true, FontId::proportional(13.0), r, e.is_dir, &mut evs);
+                            let area = Rect::from_min_max(pos2(rect.left() + 3.0, icon_rect.bottom() + 2.0), pos2(rect.right() - 3.0, icon_rect.bottom() + 13.0 + m.tile_font()));
+                            rename_editor(ui, base, area, true, FontId::proportional(m.tile_font()), r, e.is_dir, &mut evs);
                         }
                     }
                 } else {
-                    util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(13.0), text_color);
+                    util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(m.tile_font()), text_color);
                 }
                 if right_clicked || drag_starting {
                     hit = if m.minimal {
                         drawn.expand(2.0)
                     } else {
-                        let tw = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(13.0), text_color).size().x.min(rect.width() - 10.0);
-                        let label = Rect::from_center_size(pos2(rect.center().x, icon_rect.bottom() + 13.0), vec2(tw + 8.0, 20.0));
+                        let tw = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(m.tile_font()), text_color).size().x.min(rect.width() - 10.0);
+                        let label = Rect::from_center_size(pos2(rect.center().x, icon_rect.bottom() + 4.0 + m.tile_font() * 0.7), vec2(tw + 8.0, m.tile_font() + 7.0));
                         drawn.union(label).expand(2.0)
                     };
                 }

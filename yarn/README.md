@@ -34,10 +34,12 @@ from Firefox's own panel still go to Explorer: add-ons can't change that.
    `C:\Program Files\Yile`, writes `yarn_host.json` there, and registers it with Firefox
    (`HKLM\Software\Mozilla\NativeMessagingHosts\yarn_host`). `uninstall.bat` removes that again.
 2. Add the add-on to Firefox:
+   - **Signed, ready to install:** each release on the [Releases page](https://github.com/YamaKoira/Yile/releases)
+     has the Mozilla-signed Yarn `.xpi` attached. Open it in Firefox (or drag it onto a Firefox window) and confirm.
    - **Trying it out (any Firefox):** `about:debugging#/runtime/this-firefox`, *Load Temporary Add-on*, pick
      `yarn/extension/manifest.json`. It's gone when Firefox closes.
-   - **For good:** upload `Yarn-extension-<version>.zip` to addons.mozilla.org as an *unlisted* add-on and install
-     the signed file you get back. (Developer Edition / Nightly / ESR can also install the zip unsigned with
+   - **Signing your own build:** upload `Yarn-extension-<version>.zip` to addons.mozilla.org as an *unlisted*
+     add-on and install the signed file you get back. (Developer Edition / Nightly / ESR can also install the zip unsigned with
      `xpinstall.signatures.required` set to `false`.)
 
 Without `yarn-host`, the list still works, but opening and showing fall back to Firefox's own way (Explorer) and the

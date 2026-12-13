@@ -294,9 +294,15 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         x += 26.0;
     }
     let n = list.len();
+    // Everything stays inside the bar: a name too long for it (a single huge folder name, say) is cut with "…"
+    // instead of running over the filter and view buttons.
+    let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
+    let right_edge = rect.right() - 6.0;
     for i in start..n {
         let c = &list[i];
-        let r = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(widths[i], rect.height() - 6.0));
+        let w = widths[i].min((right_edge - chev - x).max(36.0));
+        let cut = w < widths[i];
+        let r = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(w, rect.height() - 6.0));
         let resp = ui.interact(r, ui.id().with(("crumb", i)), Sense::click());
         let mut over = false;
         if let (Some(d), Some(p)) = (drag.as_mut(), ptr) {
@@ -306,22 +312,31 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
             }
         }
         if resp.hovered() || over {
-            ui.painter().rect_filled(r, 4.0, theme::hover_fill(&v));
+            painter.rect_filled(r, 4.0, theme::hover_fill(&v));
         }
         if over {
-            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, accent), eframe::egui::StrokeKind::Middle);
+            painter.rect_stroke(r, 4.0, Stroke::new(1.5, accent), eframe::egui::StrokeKind::Middle);
         }
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, &c.label, font.clone(), if i == n - 1 { v.strong_text_color() } else { v.text_color() });
+        let color = if i == n - 1 { v.strong_text_color() } else { v.text_color() };
+        if cut {
+            let mut job = egui::text::LayoutJob::simple_singleline(c.label.clone(), font.clone(), color);
+            job.wrap = egui::text::TextWrapping { max_width: w - 14.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            let galley = painter.layout_job(job);
+            painter.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, color);
+        } else {
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, &c.label, font.clone(), color);
+        }
+        let resp = if cut { resp.on_hover_text(&c.label) } else { resp };
         if resp.clicked() {
             cmds.push(Cmd::Navigate(c.path.clone()));
         }
-        x += widths[i];
+        x += w;
         let cr = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(chev, rect.height() - 6.0));
         let cresp = ui.interact(cr, ui.id().with(("crumb_chev", i)), Sense::click());
         if cresp.hovered() {
-            ui.painter().rect_filled(cr, 4.0, theme::hover_fill(&v));
+            painter.rect_filled(cr, 4.0, theme::hover_fill(&v));
         }
-        crate::ui::glyphs::paint(ui.painter(), cr.shrink2(vec2(2.0, 5.0)), Glyph::ChevronRight, v.weak_text_color());
+        crate::ui::glyphs::paint(&painter, cr.shrink2(vec2(2.0, 5.0)), Glyph::ChevronRight, v.weak_text_color());
         if cresp.clicked() {
             let same = crumb_menu.as_ref().is_some_and(|m| m.path == c.path);
             *crumb_menu = if same {

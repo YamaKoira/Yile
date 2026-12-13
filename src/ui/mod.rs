@@ -56,12 +56,20 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         app.pane_rects.clear();
         let section_titles: Vec<String> = app.sidebar.sections.iter().map(|s| if s.kind == crate::sidebar_cfg::SectionKind::Normal { s.title.clone() } else { String::new() }).collect();
         let mut new_active = None;
+        // Split view: the divider between the panes can be dragged (double-click: back to halves).
+        const GAP: f32 = 6.0;
+        const MIN_PANE: f32 = 180.0;
+        let usable = (full.width() - GAP).max(1.0);
+        let min_ratio = (MIN_PANE / usable).min(0.5);
+        let ratio = app.split_ratio.clamp(min_ratio, 1.0 - min_ratio);
+        let left_w = (usable * ratio).round();
         for i in 0..n {
             let rect = if n == 1 {
                 full
+            } else if i == 0 {
+                Rect::from_min_size(full.min, vec2(left_w, full.height()))
             } else {
-                let half = (full.width() - 6.0) / 2.0;
-                Rect::from_min_size(pos2(full.left() + i as f32 * (half + 6.0), full.top()), vec2(half, full.height()))
+                Rect::from_min_max(pos2(full.left() + left_w + GAP, full.top()), full.max)
             };
             app.pane_rects.push(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
@@ -77,8 +85,20 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             }
         }
         if n > 1 {
-            let x = full.left() + (full.width() - 6.0) / 2.0 + 3.0;
-            ui.painter().line_segment([pos2(x, full.top()), pos2(x, full.bottom())], Stroke::new(1.0_f32, theme::border(&v)));
+            let x = full.left() + left_w + GAP / 2.0;
+            let grip = Rect::from_center_size(pos2(x, full.center().y), vec2(GAP + 4.0, full.height()));
+            let resp = ui.interact(grip, egui::Id::new("yile_split_divider"), egui::Sense::click_and_drag());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            if resp.dragged() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    app.split_ratio = ((p.x - GAP / 2.0 - full.left()) / usable).clamp(min_ratio, 1.0 - min_ratio);
+                }
+            } else if resp.double_clicked() {
+                app.split_ratio = 0.5;
+            }
+            let active_line = resp.hovered() || resp.dragged();
+            let stroke = if active_line { Stroke::new(2.0_f32, theme::accent(v.dark_mode)) } else { Stroke::new(1.0_f32, theme::border(&v)) };
+            ui.painter().line_segment([pos2(x, full.top()), pos2(x, full.bottom())], stroke);
         }
         if let Some(i) = new_active {
             app.ws.tab_mut().active = i;

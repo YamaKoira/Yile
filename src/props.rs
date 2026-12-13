@@ -38,6 +38,29 @@ pub struct PropsWin {
     pub drive: Option<PathBuf>,
     /// The item's own picture (what Explorer shows: thumbnail, program or shortcut icon), loaded once.
     pub picture: Option<Option<eframe::egui::TextureHandle>>,
+    /// One file: the app that opens it by default (Windows), shown with a Change… button.
+    pub opens_with: Option<String>,
+    /// One picture: its size in pixels.
+    pub dimensions: Option<(u32, u32)>,
+}
+
+fn ext_of(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Width and height of a picture, from its header (nothing is decoded).
+fn picture_size(path: &Path) -> Option<(u32, u32)> {
+    match ext_of(path).as_str() {
+        "jpg" | "jpeg" | "jpe" | "png" | "gif" | "webp" | "bmp" | "ico" => image::image_dimensions(path).ok(),
+        // Photoshop: the header holds height then width (big-endian) at bytes 14..22.
+        "psd" => {
+            use std::io::Read;
+            let mut head = [0u8; 22];
+            fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+            (&head[..4] == b"8BPS").then(|| (u32::from_be_bytes([head[18], head[19], head[20], head[21]]), u32::from_be_bytes([head[14], head[15], head[16], head[17]])))
+        }
+        _ => None,
+    }
 }
 
 fn walk(path: &Path, c: &Arc<Mutex<Counts>>, cancel: &AtomicBool) {
@@ -108,8 +131,17 @@ impl PropsWin {
             ro0: ro,
             hidden0: hidden,
             drive: is_root.then(|| first.clone()),
+            opens_with: if single && first.is_file() { platform::default_app_name(&ext_of(&first)) } else { None },
+            dimensions: if single && first.is_file() { picture_size(&first) } else { None },
             paths,
             picture: None,
+        }
+    }
+
+    /// After "Change…": ask Windows again which app it is now.
+    pub fn refresh_opens_with(&mut self) {
+        if let Some(first) = self.paths.first() {
+            self.opens_with = platform::default_app_name(&ext_of(first));
         }
     }
 

@@ -21,7 +21,8 @@ What it is:
 
 **Browsing**
 - Details, List and Icons views (Ctrl+1 / 2 / 3), with Ctrl+scroll zoom synced across every folder.
-- Grouping by name, type, media type, size or date, and sorting with folders first.
+- Grouping by name, type, media type (animated GIF / PNG / WebP get their own group), size or date, and sorting
+  with folders first.
 - Each folder remembers its own view, and folders that are mostly pictures or videos open in Icons view.
 - Thumbnails for pictures, videos (with ffmpeg) and the icons of programs and shortcuts (`.lnk`; `.desktop` on Linux). They're cached in a hidden `.yuva` folder
   on each drive (shared with Yuva, my image viewer), or in Yile's own folder for the
@@ -29,8 +30,9 @@ What it is:
 - Folders that have files directly inside them (not only subfolders) get a small sheet-of-paper mark.
 - Custom folder icons, kept inside the folder or in the drive's `.yuva` folder. Nothing touches `desktop.ini`.
 - Tabs that can be reordered, dragged out into a new window, or reopened after closing (Ctrl+Shift+T), plus a split
-  view with two panes (F3).
-- Breadcrumbs with a menu on each arrow, and a path bar you can type into (Ctrl+L).
+  view with two panes (F3); drag the line between them to resize (double-click: back to halves).
+- Breadcrumbs with a menu on each arrow (right-click or middle-click a folder there to open it in a new tab or
+  window), and a path bar you can type into (Ctrl+L).
 - A filter box that can also search every subfolder (Ctrl+F). Search results show which folder each file was found in,
   and can open in a view of their own.
 - A Home folder of your own choosing (mine isn't the Windows user folder).
@@ -107,6 +109,10 @@ It's a toolbar button with your last 10 downloads, a bit denser than Firefox's o
 
 Firefox's own download panel and Save As window are untouched; Yarn sits beside them. See
 [yarn/README.md](yarn/README.md) for the details and for the test copy (`yarn-dev.bat`) that needs no signing.
+
+**Signed Yarn:** a Mozilla-signed `.xpi` that any Firefox installs for good is attached to each release on the
+[Releases page](https://github.com/YamaKoira/Yile/releases). Open it in Firefox (or drag it onto a Firefox window)
+and confirm.
 
 ## Building
 

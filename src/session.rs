@@ -31,6 +31,8 @@ pub struct Session {
     pub active_tab: usize,
     pub window: Option<WindowState>,
     pub sidebar_width: f32,
+    /// Split view: how much of the width the left pane gets (0 = not set yet: half).
+    pub split_ratio: f32,
 }
 
 impl Session {
@@ -62,6 +64,7 @@ mod tests {
             active_tab: 0,
             window: Some(WindowState { x: 1.0, y: 2.0, w: 900.0, h: 600.0, maximized: false }),
             sidebar_width: 210.0,
+            split_ratio: 0.5,
         };
         let back: Session = serde_json::from_str(&s.to_json()).unwrap();
         assert_eq!(s, back);
