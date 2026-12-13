@@ -2,31 +2,51 @@
 setlocal
 cd /d "%~dp0"
 
+rem =====================================================================
+rem  Builds a ready-to-install release\ folder:
+rem    yile.exe, yarn-host.exe          the programs
+rem    install.bat, uninstall.bat,
+rem    make-default.bat, restore-default.bat
+rem    Yarn-extension-VERSION.zip       the Firefox add-on (sign it on addons.mozilla.org)
+rem    README.md, Templates\ (if there is one)
+rem  Run release\install.bat to install.
+rem =====================================================================
+
 :: Never let a test build (yarn-dev.bat) leak into a release.
 set "YARN_EXT_ID="
 
 cargo build --release
-set "BUILD_EXIT=%ERRORLEVEL%"
+if errorlevel 1 goto failed
 
-if "%BUILD_EXIT%"=="0" (
-    echo.
-    echo Build completed successfully: target\release\yile.exe and target\release\yarn-host.exe
-    call :pack_yarn
-) else (
-    echo.
-    echo Build failed with exit code %BUILD_EXIT%.
+if exist release rmdir /s /q release
+mkdir release
+copy /Y target\release\yile.exe release\ >nul
+if errorlevel 1 goto failed
+copy /Y target\release\yarn-host.exe release\ >nul
+if errorlevel 1 goto failed
+for %%S in (install.bat uninstall.bat make-default.bat restore-default.bat) do copy /Y scripts\%%S release\ >nul
+copy /Y README.md release\ >nul
+if exist Templates xcopy /E /I /Y /Q Templates release\Templates >nul
+
+:: The Yarn add-on as a zip, to load in Firefox or sign on addons.mozilla.org (unlisted).
+set "VER="
+for /f "delims=" %%V in ('powershell -NoProfile -Command "(Get-Content -Raw -LiteralPath yarn\extension\manifest.json | ConvertFrom-Json).version"') do set "VER=%%V"
+if defined VER (
+    tar.exe -a -c -f "release\Yarn-extension-%VER%.zip" -C yarn\extension --exclude make-icons.py .
+    if errorlevel 1 echo Packing the Yarn add-on failed.
 )
 
 echo.
+echo Release folder ready: %CD%\release
+dir /b release
+echo.
+echo Run release\install.bat to install it.
+echo.
 pause
-exit /b %BUILD_EXIT%
-
-:: The Yarn add-on as a zip, to load in Firefox or sign on addons.mozilla.org (unlisted).
-:pack_yarn
-set "VER="
-for /f "delims=" %%V in ('powershell -NoProfile -Command "(Get-Content -Raw -LiteralPath yarn\extension\manifest.json | ConvertFrom-Json).version"') do set "VER=%%V"
-if not defined VER exit /b 0
-del /q "target\release\Yarn-extension-*.zip" 2>nul
-tar.exe -a -c -f "target\release\Yarn-extension-%VER%.zip" -C yarn\extension --exclude make-icons.py .
-if errorlevel 1 (echo Packing the Yarn add-on failed.) else (echo Yarn add-on: target\release\Yarn-extension-%VER%.zip)
 exit /b 0
+
+:failed
+echo.
+echo Build failed.
+pause
+exit /b 1

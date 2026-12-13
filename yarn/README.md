@@ -25,12 +25,12 @@ from Firefox's own panel still go to Explorer: add-ons can't change that.
 | `yarn/extension/`   | The Firefox add-on (Firefox only).                                                       |
 | `yarn/host/`        | `yarn-host.exe`, the small helper Firefox starts for the add-on: it opens files, starts `yile --tab <file>`, makes the file pictures and opens Firefox's downloads page (add-ons may not open `about:downloads` themselves). |
 
-`make-release.bat` builds `yarn-host.exe` together with `yile.exe` and packs the add-on as
-`target\release\Yarn-extension-<version>.zip`. Yarn's version follows Yile's.
+`make-release.bat` builds `yarn-host.exe` together with `yile.exe` into `release\`, with the add-on packed as
+`release\Yarn-extension-<version>.zip`. Yarn's version follows Yile's.
 
 ## Installing
 
-1. Put `yarn-host.exe` next to `yile.exe` and `install.bat`, and run `install.bat`. It copies `yarn-host.exe` into
+1. Run `release\install.bat` (it has `yarn-host.exe` beside it). It copies `yarn-host.exe` into
    `C:\Program Files\Yile`, writes `yarn_host.json` there, and registers it with Firefox
    (`HKLM\Software\Mozilla\NativeMessagingHosts\yarn_host`). `uninstall.bat` removes that again.
 2. Add the add-on to Firefox:

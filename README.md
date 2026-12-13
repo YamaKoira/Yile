@@ -1,80 +1,138 @@
 # Yile
 
-A fast, **local-only** file manager for Windows, written in Rust with egui. No network drives, no network
-connections, no telemetry. Inspired by Dolphin and Thunar, built around what Explorer lacks: tabs that
-come back after a restart, grouping, split view and a keyboard-first workflow.
+**Born from sheer frustration.**
 
-## Features (0.5.1)
+A fast, local-only file manager for Windows, written in Rust with [egui](https://github.com/emilk/egui).
 
-- **Tabs** with full session restore (tabs, folders, view settings, window size and position). Middle-click closes, Ctrl+Shift+T reopens.
-- **Split view** (F3), per tab. Drag between panes, or Copy/Move to other pane from the menu.
-- **Views**: Details (resizable, sortable columns), List, Icons (Ctrl+scroll to zoom).
-- **Grouping** by name, type, size or date, with collapsible headers; natural sorting (file2 before file10).
-- **Fast**: scanning runs on a worker thread, lists are virtualised, folders refresh themselves (file watching).
-- **Selection**: mouse, Shift/Ctrl, rubber band, keyboard, type-to-select, filter box (`*.png` globs work; the button next to it searches every subfolder too, results stream in with a Folder column).
-- **Real Windows behaviour**: copy/move/delete go through the Shell (progress dialog, conflict prompts, Recycle Bin),
-  Explorer's own context menu under "More options…" (Shift+F10), Properties, Open with, drag files out to other apps,
-  Cut/Copy/Paste with the real clipboard.
-- **Breadcrumb path bar** with sub-folder drop-downs; click empty space (or Ctrl+L) to type a path.
-- **Sidebar you can shape**: collapsible groups, your own groups, separators, drag to reorder entries, groups and drives, drop a folder on a group to add it, nested sub-groups, bookmarks for files (e.g. a start.bat), remove anything except the Drives group (Settings can restore the defaults).
-- **Thumbnails** in Icons view (jpg, png, webp, gif, bmp, ico, exe icons; videos if ffmpeg is next to yile.exe or on PATH), generated in the background and cached in `.yuva\thumbs` at the root of each drive (the system drive uses a local cache).
-- **Edit**: right-click text and script files (.bat, .cmd, .ps1, .txt, .ini, .json…) > "Edit" opens them in a text editor instead of running them (Settings > Text editor; blank = Notepad).
-- **Play in Yuva**: right-click sound files, or folders with songs somewhere inside, > "Play in Yuva" or "Add to queue" sends them to [Yuva](https://github.com/YamaKoira/Yuva)'s music player (Settings > Yuva says where yuva.exe is; blank finds `C:\Program Files\Yuva`).
-- **Folder icons**: right-click folder(s) > Folder icon… picks a picture (png, jpg, ico, gif, webp, bmp) for the normal look and, optionally, for "has loose files". Kept inside the folder (hidden `.yuva`) or in the drive's icon index; shown in every view and the sidebar.
-- **Views**: Details, List (files flow side by side in uniform columns), Icons (cells stretch to fill the row). Sizes (Ctrl+scroll) are the same in every folder; spacing is Small/Medium/Large; optional small thumbnails in Details/List. Per-folder view memory, and a global default view for folders you haven't set.
-- **Drag and drop**: Shift = move, Ctrl = copy, same drive = move (or ask in a menu, see Settings). Files dragged in from other apps can be dropped onto a specific folder, and bookmarks accept files too.
-- **Open with** from the apps Windows has registered, **7-Zip** actions when 7-Zip is installed, **Templates**: put files in a `Templates` folder next to yile.exe and they show up under New.
-- **Rename several at once**: F2 with several selected renames in place and they all follow, numbered ("name (1).ext", "name (2).ext"...). **Shift+F2** opens the rename window: remove first/last characters, remove/add prefix and suffix, find & replace (optional regular expression), case, numbering, with a live old -> new list; clashes are marked before anything happens.
-- **Ctrl+Z** undoes renames (a whole batch at once), new items, copies, moves and Recycle Bin deletions; **Ctrl+Y** (or Ctrl+Shift+Z) redoes renames, moves and deletions.
-- **`yile --tab <path>`** opens the path in a new tab of the Yile that's already open (a file selected in its folder), or a new window when none is. [Reynard](https://github.com/YamaKoira/Reynard) and Niffler use it for their Folder button. Mouse back/forward buttons work.
-- **Own trash** with a movable sidebar Trash entry; **List view** flows top-to-bottom in columns (scrolls sideways, column width follows the longest name, capped by Label length); end/middle name cutting; Minimal spacing puts names on the thumbnail; Icons tiles take the folder's shape (wide for screenshots, tall for portraits) in every spacing.
-- **Open in new window** (folders, folder background, sidebar) and **Move tab to new window**; Yile's own **Properties** window (size and contents counted in the background, attributes, drive capacity); dialogs open as separate windows; progress bar with Cancel for shredding.
-- Links dragged from a browser download the file (Windows' curl.exe), Ctrl keeps a `.url` shortcut; files dragged from 7-Zip and similar land correctly; renaming a folder onto an existing one merges them.
-- Group by **Media type** (images, videos, documents...).
+![Yile](docs/screenshot.png)
 
-## Keys
+Explorer chokes on big folders. File Pilot forgets where you were, Explorer++ can't group, Files is a Windows 11
+clone, and the rest feel like they're having an identity crisis. Several earlier attempts at writing my own ended in
+"yeah, this ain't happening". This one didn't: Yile has replaced Explorer for me.
 
-| | |
+What it is:
+
+- **Fast.** It lists big folders without freezing, loads thumbnails in the background, and stays lighter than Explorer.
+- **Local-only.** No network drives, no network connections, no cloud anything. Your disks, nothing else.
+- **Built around how I actually move files:** two panes, tabs, a sidebar I can arrange myself, and drag and drop that
+  behaves.
+
+## Features
+
+**Browsing**
+- Details, List and Icons views (Ctrl+1 / 2 / 3), with Ctrl+scroll zoom synced across every folder.
+- Grouping by name, type, media type, size or date, and sorting with folders first.
+- Each folder remembers its own view, and folders that are mostly pictures or videos open in Icons view.
+- Thumbnails for pictures, videos (with ffmpeg) and the icons of programs. They're cached in a hidden `.yuva` folder
+  on each drive (shared with Yuva, my image viewer), or in Yile's own folder for the
+  system drive.
+- Folders that have files directly inside them (not only subfolders) get a small sheet-of-paper mark.
+- Custom folder icons, kept inside the folder or in the drive's `.yuva` folder. Nothing touches `desktop.ini`.
+- Tabs that can be reordered, dragged out into a new window, or reopened after closing (Ctrl+Shift+T), plus a split
+  view with two panes (F3).
+- Breadcrumbs with a menu on each arrow, and a path bar you can type into (Ctrl+L).
+- A filter box that can also search every subfolder (Ctrl+F).
+- A Home folder of your own choosing (mine isn't the Windows user folder).
+
+**Files**
+- Copy, move, rename and delete go through Windows' own file operations: the same progress window, conflict prompts
+  and long-path handling as Explorer.
+- Undo and redo (Ctrl+Z, Ctrl+Y) for moves, copies, renames, new items and deletes.
+- Batch rename (Shift+F2), with find and replace (regular expressions too) and a preview.
+- Yile's own trash per drive (optional, the Recycle Bin otherwise), restorable and listed together in one view.
+- Shred: overwrite and delete, folders included (Ctrl+Shift+Delete).
+- New files from templates (a `Templates` folder next to `yile.exe`), Open with, 7-Zip menu entries, Set as
+  wallpaper (every monitor or one, with fit options), and Properties (Yile's own or Windows').
+
+**Drag and drop**
+- Same drive moves, another drive copies, Shift forces a move and Ctrl a copy. Right-clicking while dragging flips
+  it, or you can have it ask every time.
+- Drags in from Explorer, 7-Zip, browsers (a dragged picture, or a link, which gets downloaded) and out into any app.
+- Drop files onto a program or script (.exe, .bat, .cmd, .ps1, .sh, .lua, .py) to start it with those files, like
+  Explorer does.
+- The view scrolls when you hold a drag near its edge, but not when a drag from another window merely passes over it.
+
+**Sidebar**
+- Sections you can rename, reorder, collapse and remove. Drives are always there.
+- Bookmarks for folders and files, with nested groups and separators.
+- A Trash entry.
+
+**Windows**
+- `make-default.bat` makes Yile open the folders and drives that other programs open (`restore-default.bat` gives
+  them back to Explorer). Explorer's own Win+E and taskbar stay Explorer.
+- "Open in Yile" in the right-click menu of folders, folder backgrounds and drives.
+- `yile --tab <path>` opens the path in a new tab of the Yile that's already running and brings it to the front. If
+  the path is a file, Yile opens its folder with the file selected. This is how Reynard, Niffler and Yarn show their
+  downloads.
+
+## Keyboard
+
+| Keys | |
 |---|---|
-| Ctrl+T / Ctrl+W / Ctrl+Shift+T | new / close / reopen tab |
-| Ctrl+Tab, Alt+1..9 | switch tab |
-| F3, F6 | split view, switch pane |
-| Alt+Left/Right/Up, Backspace | back, forward, up |
-| Ctrl+L, F4 | edit path |
-| Ctrl+F | filter |
-| F2, Shift+F2, F5 | rename (several: all follow, numbered), rename window, refresh |
-| Del / Shift+Del | trash / delete permanently |
-| Ctrl+Shift+Del | shred (overwrite 3x, then delete; files, folders, multi-select) |
-| Ctrl+C / X / V | copy / cut / paste |
-| Ctrl+Shift+N | new folder |
-| Ctrl+Shift+C | copy path |
-| Ctrl+H | hidden files |
-| Ctrl+1/2/3 | Details / List / Icons |
-| Ctrl+Z | undo |
-| Ctrl+scroll | zoom |
-| Enter, Ctrl+Enter, Alt+Enter | open, open in new tab, properties |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close tab, reopen closed tab |
+| Ctrl+Tab, Alt+1…9 | Next tab, go to tab |
+| F3, F6 | Split view, switch pane |
+| Ctrl+1 / 2 / 3 | Details / List / Icons |
+| Ctrl+L, F4, Alt+D | Type a path |
+| Ctrl+F | Filter (and search) |
+| Alt+Left / Right / Up, Backspace | Back / forward / up |
+| Enter, Ctrl+Enter, Alt+Enter | Open, open in a new tab, Properties |
+| F2, Shift+F2 | Rename, batch rename |
+| Ctrl+Shift+N | New folder |
+| Ctrl+C / X / V, Ctrl+Shift+C | Copy / cut / paste, copy path |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Delete, Shift+Delete, Ctrl+Shift+Delete | Trash, delete, shred |
+| Ctrl+H | Show hidden files |
+| Ctrl+R, F5 | Refresh |
+| Shift+F10 | Windows' own right-click menu |
 
-## Building and installing
+## Yarn: Firefox downloads, a thread away
 
-    scripts\build-dev.bat        :: debug build
-    scripts\make-release.bat     :: release build, then assembles the release\ folder
+<img src="yarn/extension/icons/yarn-finished-dark.svg" width="48" align="right" alt="">
 
-`release\install.bat` copies Yile to `%ProgramFiles%\Yile`, adds a Start Menu shortcut and an "Open in Yile" entry
-to the folder/drive right-click menu, and offers to make Yile the default file manager. That last step
-(`make-default.bat`) points the "open" action of folders and drives at Yile, so programs that open a folder
-(browsers' "show in folder", "Open containing folder"...) use it. It backs up what it replaces and
-`restore-default.bat` / `uninstall.bat` put it back. Win+E and the taskbar still launch Explorer; Windows doesn't
-allow replacing those cleanly.
+Yarn is Yile's Firefox add-on. It lives in [`yarn/`](yarn/README.md) and is built and installed together with Yile.
 
-Yile also accepts a path on the command line (`yile.exe D:\Photos`, or a file path to open its folder with the file selected).
+It's a toolbar button with your last 10 downloads, a bit denser than Firefox's own panel:
 
-Settings, session, bookmarks and `crash.log` (if it ever panics) live in `%APPDATA%\Yama\Yile\config`.
-Network paths (`\\server\share`, mapped network drives) are refused on purpose.
+- Click a download to open it, or use its folder button to show it in Yile, selected and scrolled to.
+- While it's still downloading, a click opens it, or shows it in Yile, once it's done.
+- Pictures, videos and programs get their real thumbnails and icons.
+- Clear, Show all downloads, and a toolbar icon that's orange while downloading, green when done and red when
+  something failed.
+- Optionally, downloads from Reynard (yt-dlp) and Niffler (gallery-dl) too, mixed in by time.
 
-**Templates**: files in `Templates` next to yile.exe, or in `%APPDATA%\Yama\Yile\config\Templates`, appear under New.
-**Trash**: Delete moves items into `<drive>\.yuva\trash` (the system drive uses a folder in your local app data);
-undo and Restore bring them back to their exact original place. Turn it off in Settings to use the Recycle Bin.
+Firefox's own download panel and Save As window are untouched; Yarn sits beside them. See
+[yarn/README.md](yarn/README.md) for the details and for the test copy (`yarn-dev.bat`) that needs no signing.
 
-## Not done yet
+## Building
 
-Folder tree panel, search across folders, installer/file association.
+You need [Rust](https://rustup.rs) (stable, with the MSVC toolchain on Windows).
+
+- `build-dev.bat`: a quick development build in `target\debug`.
+- `make-release.bat`: an optimized build in a ready-to-install `release\` folder, with `yile.exe`, `yarn-host.exe`,
+  the install scripts, this README and the Yarn add-on as a zip.
+
+It also builds and runs on Linux (`cargo run`), for development. Windows is what it's made for.
+
+## Installing
+
+Run `release\install.bat` (it asks for admin rights). It:
+
+1. Closes Yile if it's running (politely first, so your tabs are saved).
+2. Copies Yile to `C:\Program Files\Yile` and adds it to the Start menu, Win+R (`yile`) and the right-click menus.
+3. Registers `yarn-host.exe` with Firefox for Yarn.
+4. Offers to make Yile the default file manager.
+
+`uninstall.bat` removes all of that again, and can also delete your settings. Settings, tabs and bookmarks are kept
+in `%APPDATA%\Yama\Yile`.
+
+Optional extras, used when they're there:
+
+- **ffmpeg**, for video thumbnails: next to `yile.exe` (install.bat copies an `ffmpeg.exe` that sits beside it) or on
+  your PATH.
+- **7-Zip**, for the archive menu entries.
+- **Yuva**, my image viewer, for "Play in Yuva" on sound files.
+
+## License
+
+MIT.
