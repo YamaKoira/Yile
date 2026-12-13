@@ -288,8 +288,9 @@ fn key(p: &Path) -> String {
 }
 
 /// Works out every row. `exists` tells whether a path is taken on disk (swapped out in tests).
-/// Simple mode (`simple` = Some(name)): several items become "name (1).ext", "name (2).ext"... skipping numbers that
-/// something outside the batch already has; a single item gets "name.ext", or "name (1).ext" if that's taken.
+/// Simple mode (`simple` = Some(name)): several items in one folder become "name (1).ext", "name (2).ext"... skipping
+/// numbers that something outside the batch already has; an item alone in its folder (one item, or search results
+/// from different folders) gets "name.ext", or "name (1).ext" if that's taken.
 pub fn plan(items: &[Item], simple: Option<&str>, rules: &Rules, finder: &Finder, exists: &dyn Fn(&Path) -> bool) -> Vec<Row> {
     let sources: HashSet<String> = items.iter().map(|i| key(&i.path)).collect();
     // Taken by something that isn't part of the batch (batch items move out of the way).
@@ -300,32 +301,46 @@ pub fn plan(items: &[Item], simple: Option<&str>, rules: &Rules, finder: &Finder
     match simple {
         Some(base) => {
             let base = base.trim();
-            if items.len() == 1 {
-                let it = &items[0];
-                let (_, ext) = split_name(&it.name, it.is_dir);
-                let mut name = format!("{base}{ext}");
-                if !name.eq_ignore_ascii_case(&it.name) && taken_outside(&target_of(it, &name)) {
-                    let mut n = 1;
-                    loop {
-                        name = format!("{base} ({n}){ext}");
-                        if !taken_outside(&target_of(it, &name)) {
-                            break;
-                        }
-                        n += 1;
-                    }
+            // Numbering is per folder: in search results the items can be in different folders, and those can all
+            // have the plain name. Only items sharing a folder are numbered, with that folder's own counter.
+            names.resize(items.len(), String::new());
+            let mut folders: Vec<(String, Vec<usize>)> = Vec::new();
+            for (i, it) in items.iter().enumerate() {
+                let dir = it.path.parent().map(key).unwrap_or_default();
+                match folders.iter_mut().find(|(d, _)| *d == dir) {
+                    Some((_, v)) => v.push(i),
+                    None => folders.push((dir, vec![i])),
                 }
-                names.push(name);
-            } else {
-                // One counter for the whole batch; a number is skipped if any item's name with it is taken.
-                let mut n = 1u64;
-                for it in items {
+            }
+            for (_, idx) in &folders {
+                if let [only] = idx[..] {
+                    let it = &items[only];
                     let (_, ext) = split_name(&it.name, it.is_dir);
-                    loop {
-                        let name = format!("{base} ({n}){ext}");
-                        n += 1;
-                        if !taken_outside(&target_of(it, &name)) || base.is_empty() {
-                            names.push(name);
-                            break;
+                    let mut name = format!("{base}{ext}");
+                    if !name.eq_ignore_ascii_case(&it.name) && taken_outside(&target_of(it, &name)) {
+                        let mut n = 1;
+                        loop {
+                            name = format!("{base} ({n}){ext}");
+                            if !taken_outside(&target_of(it, &name)) {
+                                break;
+                            }
+                            n += 1;
+                        }
+                    }
+                    names[only] = name;
+                } else {
+                    // One counter for the folder; a number is skipped if the item's name with it is taken.
+                    let mut n = 1u64;
+                    for &i in idx {
+                        let it = &items[i];
+                        let (_, ext) = split_name(&it.name, it.is_dir);
+                        loop {
+                            let name = format!("{base} ({n}){ext}");
+                            n += 1;
+                            if !taken_outside(&target_of(it, &name)) || base.is_empty() {
+                                names[i] = name;
+                                break;
+                            }
                         }
                     }
                 }
@@ -431,6 +446,21 @@ mod tests {
         let rows = plan(&items(&["a.jpg", "b.png", "c"]), Some("Trip"), &r, &Finder::None, &|_| false);
         assert_eq!(names(&rows), ["Trip (1).jpg", "Trip (2).png", "Trip (3)"]);
         assert!(rows.iter().all(|r| r.problem.is_none()));
+    }
+
+    #[test]
+    fn simple_numbers_per_folder() {
+        // Search results: items in different folders keep the plain name; only ones sharing a folder are numbered.
+        let r = Rules::default();
+        let mk = |p: &str| Item { path: PathBuf::from(p), name: Path::new(p).file_name().unwrap().to_string_lossy().into_owned(), is_dir: false };
+        let it = vec![mk("/a/x.jpg"), mk("/b/y.jpg"), mk("/c/z.png"), mk("/c/w.png")];
+        let rows = plan(&it, Some("Cover"), &r, &Finder::None, &|_| false);
+        assert_eq!(names(&rows), ["Cover.jpg", "Cover.jpg", "Cover (1).png", "Cover (2).png"]);
+        assert!(rows.iter().all(|r| r.problem.is_none()));
+        // Alone in its folder but the name is taken there: " (1)", as for a single rename.
+        let taken = |p: &Path| p == Path::new("/a/Cover.jpg");
+        let rows = plan(&it[..2], Some("Cover"), &r, &Finder::None, &taken);
+        assert_eq!(names(&rows), ["Cover (1).jpg", "Cover.jpg"]);
     }
 
     #[test]
