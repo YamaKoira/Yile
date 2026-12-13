@@ -258,21 +258,38 @@ fn columns(left: f32, right: f32, v: &ViewSettings, search: bool) -> Cols {
     let mut r = right - 12.0;
     let size = (r - v.col_size, r);
     r -= v.col_size + 10.0;
-    let ty = (details && width >= 640.0).then(|| {
+    // Which of the optional columns fit. Normally Date before Type; in search results the folder a file was found in
+    // comes first of all (it's what tells results apart), then Date, then Type.
+    let (show_folder, folder_w, show_modified, show_type) = if details && search {
+        const NAME_MIN: f32 = 180.0;
+        let mut room = r - left - NAME_MIN;
+        let folder_w = v.col_folder.min(room - 10.0).max(0.0);
+        let show_folder = folder_w >= 90.0;
+        if show_folder {
+            room -= folder_w + 10.0;
+        }
+        let show_modified = room >= v.col_modified + 10.0;
+        if show_modified {
+            room -= v.col_modified + 10.0;
+        }
+        (show_folder, folder_w, show_modified, room >= v.col_type + 10.0)
+    } else {
+        (false, 0.0, details && width >= 460.0, details && width >= 640.0)
+    };
+    let ty = show_type.then(|| {
         let c = (r - v.col_type, r);
         r -= v.col_type + 10.0;
         c
     });
-    let modified = (details && width >= 460.0).then(|| {
+    let modified = show_modified.then(|| {
         let c = (r - v.col_modified, r);
         r -= v.col_modified + 10.0;
         c
     });
-    // Next to the name, and kept longer than the others when the window gets narrow: it's what tells results apart.
-    let folder = (details && search && r - left >= 260.0).then(|| {
-        let w = v.col_folder.min(r - left - 160.0);
-        let c = (r - w, r);
-        r -= w + 10.0;
+    // Next to the name.
+    let folder = show_folder.then(|| {
+        let c = (r - folder_w, r);
+        r -= folder_w + 10.0;
         c
     });
     Cols { size, ty, modified, folder, name_right: r }
@@ -295,6 +312,8 @@ pub struct PaneEnv<'a> {
     pub loose: bool,
     /// Files dropped onto a program or script start it with them.
     pub launch_drops: bool,
+    /// Search results in this view instead of the folder's own (Settings > Search results); None = the folder's.
+    pub search_view: Option<ViewMode>,
 }
 
 pub struct PaneOut {
@@ -338,21 +357,31 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         util::text_elided(ui.painter(), pos2(r.left() + 10.0, r.center().y), r.width() - 20.0, &pane.dir.to_string_lossy(), FontId::proportional(13.0), if env.active { visuals.text_color() } else { dim });
     }
 
+    // What's drawn: the folder's own view, or while searching the one chosen for search results. Only for drawing:
+    // the folder keeps (and remembers) its own view.
+    let view = {
+        let mut v = pane.view.clone();
+        if let (true, Some(m)) = (pane.search.is_some(), env.search_view) {
+            v.mode = m;
+        }
+        v
+    };
+
     // Ctrl+scroll zooms: the icon size in Icons view, the row size (text and icons) in Details/List. Synced everywhere.
     if ui.rect_contains_pointer(full) {
         let z = ui.input(|i| i.zoom_delta());
         if (z - 1.0).abs() > 0.001 {
-            env.cmds.push(if pane.view.mode == ViewMode::Icons { Cmd::ZoomIcons(z) } else { Cmd::ZoomRows(z) });
+            env.cmds.push(if view.mode == ViewMode::Icons { Cmd::ZoomIcons(z) } else { Cmd::ZoomRows(z) });
         }
     }
 
     let width = ui.available_width();
-    let mode = pane.view.mode;
+    let mode = view.mode;
     let eff_h = if mode == ViewMode::List { m.list_h() } else { m.details_h() };
     let text_font = FontId::proportional(m.font());
     let name_off = 12.0 + m.row_icon(eff_h) + 8.0;
     let searching = pane.search.is_some();
-    let cols = columns(full.left(), full.left() + width, &pane.view, searching);
+    let cols = columns(full.left(), full.left() + width, &view, searching);
 
     if mode == ViewMode::Details {
         let (hr, _) = ui.allocate_exact_size(vec2(width, COL_HEADER_H), Sense::hover());
@@ -427,7 +456,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     let tile_shown = ui.ctx().animate_value_with_time(egui::Id::new(("yile_tile", pane.id, &pane.dir)), tile_shown, 0.2);
     let key = LayoutKey { gen: pane.listing.gen, w: width as u32, h: if horizontal { avail_h as u32 } else { 0 }, mode: mode as u8, row: m.row_size.to_bits(), icon: m.icon_size.to_bits(), step: m.step.to_bits(), label: m.label_chars as u32, minimal: m.minimal, tile: tile_shown.to_bits() };
     if pane.layout.key != key {
-        pane.layout = build_layout(&pane.listing, &pane.view, width, avail_h, m, tile_shown);
+        pane.layout = build_layout(&pane.listing, &view, width, avail_h, m, tile_shown);
         pane.layout.key = key;
     }
 
@@ -1027,5 +1056,28 @@ fn rename_editor(ui: &mut Ui, base: egui::Id, area: Rect, centered: bool, font: 
         evs.push(Ev::RenameCancel);
     } else if enter || resp.lost_focus() {
         evs.push(Ev::RenameCommit(r.text.clone()));
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    fn shown(width: f32, search: bool) -> (bool, bool, bool) {
+        let v = ViewSettings { mode: ViewMode::Details, ..ViewSettings::default() };
+        let c = columns(0.0, width, &v, search);
+        (c.folder.is_some(), c.modified.is_some(), c.ty.is_some())
+    }
+
+    #[test]
+    fn search_results_keep_the_folder_column_longest() {
+        // Wide: everything.
+        assert_eq!(shown(1200.0, true), (true, true, true));
+        // Narrower: Type goes first, then Date; the folder stays.
+        assert_eq!(shown(800.0, true), (true, true, false));
+        assert_eq!(shown(560.0, true), (true, false, false));
+        // Plain folders are unchanged: no folder column, Date before Type.
+        assert_eq!(shown(1200.0, false), (false, true, true));
+        assert_eq!(shown(500.0, false), (false, true, false));
     }
 }

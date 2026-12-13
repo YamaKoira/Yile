@@ -3,7 +3,8 @@
 //!
 //! Answers come from one background worker and are remembered. A folder in the file list is checked again when its
 //! modified time changes (adding, removing or renaming something inside changes it); sidebar folders are re-checked
-//! every so often. The UI thread never touches the disk for this, so a sleeping drive can't stall it.
+//! every so often, right away when Yile changed them (recheck), and straight from the listing when they're open in a
+//! pane (learn). The UI thread never touches the disk for this, so a sleeping drive can't stall it.
 //!
 //! Not counted: hidden or system files, `.yuva`, `desktop.ini`, `Thumbs.db`. Network folders are never checked.
 
@@ -101,6 +102,34 @@ pub fn query_periodic(dir: &Path) -> bool {
             false
         }
     }
+}
+
+/// A folder Yile just changed (a copy, move, delete or trash finished): check it again now, instead of letting the
+/// sidebar show the old answer for up to half a minute.
+pub fn recheck(dir: &Path) {
+    if !crate::platform::is_network_path(dir) {
+        ask(dir);
+    }
+}
+
+/// The folder open in a pane, whose listing is complete: its answer is known without touching the disk. Keeps the
+/// sidebar's mark for that folder in step the moment the listing changes.
+pub fn learn(dir: &Path, loose: bool) {
+    let s = state();
+    let mut known = s.known.lock().unwrap();
+    let changed = known.get(dir).is_none_or(|k| k.loose != loose);
+    known.insert(dir.to_path_buf(), Known { loose, mtime: None, checked: Instant::now() });
+    drop(known);
+    if changed {
+        if let Some(wake) = s.wake.lock().unwrap().as_ref() {
+            wake();
+        }
+    }
+}
+
+/// Whether a listed entry counts as a loose file (the same rules as has_loose_files).
+pub fn counts(name: &str, is_dir: bool, hidden: bool) -> bool {
+    !is_dir && !hidden && !ignored(name)
 }
 
 /// Files that don't count as "loose".

@@ -101,7 +101,16 @@ fn main() -> eframe::Result<()> {
     }
     let centered = settings.window_start == settings::WindowStart::Centered;
     if let Some(w) = session.as_ref().and_then(|s| s.window) {
-        vp = vp.with_inner_size([w.w.max(720.0), w.h.max(460.0)]);
+        let (mut width, mut height) = (w.w.max(720.0), w.h.max(460.0));
+        // Centered: at most 80% of the screen each way, so a window last snapped to half the screen (or nearly
+        // full-screen) doesn't hang over the edges once it's in the middle.
+        if centered {
+            if let Some((sw, sh)) = platform::primary_work_area() {
+                width = width.min(sw * 0.8).max(720.0_f32.min(sw));
+                height = height.min(sh * 0.8).max(460.0_f32.min(sh));
+            }
+        }
+        vp = vp.with_inner_size([width, height]);
         // Settings > Startup: back where it was (a second window a little lower right, so it doesn't hide the first),
         // or centered (eframe does that, below).
         if !centered && w.x > -10000.0 && w.y > -10000.0 {

@@ -242,6 +242,52 @@ pub fn raise_window() {
     }
 }
 
+/// The main monitor's usable area (without the taskbar), in the logical points egui sizes windows in. Read before
+/// the window exists, for "Start centered".
+pub fn primary_work_area() -> Option<(f32, f32)> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct MonitorInfo {
+        size: u32,
+        monitor: Rect,
+        work: Rect,
+        flags: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromPoint(pt: Point, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+        fn IsProcessDPIAware() -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
+    // SAFETY: plain Win32 calls; `info` is a MONITORINFO with its size set.
+    unsafe {
+        let monitor = MonitorFromPoint(Point { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() };
+        if monitor == 0 || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let (w, h) = ((info.work.right - info.work.left) as f32, (info.work.bottom - info.work.top) as f32);
+        // Not DPI-aware yet (winit turns that on later), Windows answers in logical points already; if aware, in pixels.
+        let scale = if IsProcessDPIAware() != 0 { GetDpiForSystem().max(96) as f32 / 96.0 } else { 1.0 };
+        (w > 0.0 && h > 0.0).then(|| (w / scale, h / scale))
+    }
+}
+
 pub fn open_path(path: &Path) -> Res<()> {
     shell_execute(w!("open"), path)
 }

@@ -133,6 +133,10 @@ pub struct Settings {
     pub loose_files: bool,
     /// New tabs start with "Include subfolders" on in the filter box.
     pub search_subfolders: bool,
+    /// Search results (the filter with "Include subfolders") in the folder's own view, as filtering does...
+    pub search_view_default: bool,
+    /// ...or always in this one.
+    pub search_view: crate::model::view::ViewMode,
     /// Where the Folder icon window keeps new icons by default.
     pub folder_icon_storage: crate::foldericons::Storage,
     pub thumb_cache_on_drive: bool,
@@ -171,6 +175,8 @@ impl Default for Settings {
             thumbnails: true,
             loose_files: true,
             search_subfolders: false,
+            search_view_default: true,
+            search_view: crate::model::view::ViewMode::Details,
             folder_icon_storage: crate::foldericons::Storage::Folder,
             thumb_cache_on_drive: true,
             confirm_trash: false,

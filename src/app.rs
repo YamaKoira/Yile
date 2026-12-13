@@ -111,6 +111,8 @@ pub struct YileApp {
     /// rest of the redo stack (a new action of your own clears it).
     redo_sources: Vec<Vec<PathBuf>>,
     view_mem: HashMap<String, ViewSettings>,
+    /// Operations started by Paste (their sources): when one finishes, an open destination selects what arrived.
+    pasted: Vec<Vec<PathBuf>>,
     /// Minimal Icons view: each folder's tile shape (width / height), decided from its thumbnails.
     tile_mem: HashMap<String, f32>,
     view_mem_dirty: bool,
@@ -231,6 +233,7 @@ impl YileApp {
             redo: Vec::new(),
             redo_sources: Vec::new(),
             view_mem: crate::config::read_json("folder_views.json").unwrap_or_default(),
+            pasted: Vec::new(),
             tile_mem: crate::config::read_json("tile_shapes.json").unwrap_or_default(),
             view_mem_dirty: false,
             view_track: HashMap::new(),
@@ -315,8 +318,9 @@ impl YileApp {
                     Err(e) => (Some(e), Vec::new()),
                 }
             } else {
+                // What's new in the destination afterwards: for Ctrl+Z (copies) and for selecting what a paste brought.
                 let before = match (&req.dest, req.kind) {
-                    (Some(d), OpKind::Copy) => Some(names(d)),
+                    (Some(d), OpKind::Copy | OpKind::Move) => Some(names(d)),
                     _ => None,
                 };
                 let error = platform::run_file_op(&req, hwnd).err();
@@ -334,13 +338,19 @@ impl YileApp {
                     }
                 }
                 let created = match (&req.dest, before) {
-                    (Some(d), Some(b)) if error.is_none() => names(d).difference(&b).map(|n| d.join(n)).collect(),
+                    (Some(d), Some(b)) => names(d).difference(&b).map(|n| d.join(n)).collect(),
                     _ => Vec::new(),
                 };
                 (error, created)
             };
             if let Some(p) = &progress {
                 p.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // Folders this changed: their loose-files marks (the sidebar's too) are checked again now.
+            let mut touched: HashSet<std::path::PathBuf> = req.sources.iter().filter_map(|p| p.parent().map(|d| d.to_path_buf())).collect();
+            touched.extend(req.dest.clone());
+            for dir in &touched {
+                crate::loose::recheck(dir);
             }
             let _ = tx.send(OpResult { request: req, error, created });
             wake();
@@ -404,6 +414,13 @@ impl YileApp {
             // Files that were staged out of 7-Zip / a browser drop: the staging folder is empty once moved.
             if let Some(stage) = r.request.sources.first().and_then(|p| p.parent()).filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("yile-drop-"))) {
                 let _ = std::fs::remove_dir_all(stage);
+            }
+            if let Some(i) = self.pasted.iter().position(|s| *s == r.request.sources) {
+                self.pasted.remove(i);
+                if let Some(dest) = r.request.dest.clone() {
+                    // Even if it stopped partway: whatever made it is selected.
+                    self.reveal_pasted(&dest, &r.created);
+                }
             }
             if r.error.is_none() && r.request.kind == OpKind::Merge {
                 self.ws.pane_mut().pending_select = r.request.dest.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -1782,6 +1799,12 @@ impl YileApp {
         let default_view = self.settings.default_view.clone();
         for tab in self.ws.tabs.iter_mut() {
             for pane in tab.panes.iter_mut() {
+                // The open folder's own listing answers "does it have loose files?" for the sidebar, right away.
+                if pane.loose_fed != pane.listing.gen && !pane.loading && pane.search.is_none() && pane.error.is_none() {
+                    pane.loose_fed = pane.listing.gen;
+                    let loose = pane.listing.raw.iter().any(|e| crate::loose::counts(&e.name, e.is_dir, e.hidden));
+                    crate::loose::learn(&pane.dir, loose);
+                }
                 let key = view_key(&pane.dir);
                 let id = pane.id;
                 let hidden = pane.view.show_hidden;
@@ -1864,7 +1887,29 @@ impl YileApp {
             platform::clipboard_clear();
             self.cut.clear();
         }
+        self.pasted.push(sources.clone());
         self.spawn_op(OpRequest { kind, sources, dest: Some(dest), record: true });
+    }
+
+    /// A paste finished: a pane showing where it went selects the new items and scrolls to them; a pane showing the
+    /// folder above (pasted into a subfolder) selects that subfolder. Only panes that show it: nothing jumps.
+    fn reveal_pasted(&mut self, dest: &std::path::Path, created: &[PathBuf]) {
+        let names: Vec<String> = created.iter().filter(|p| p.parent() == Some(dest)).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+        let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned());
+        for pane in self.ws.tab_mut().panes.iter_mut() {
+            if pane.search.is_some() {
+                continue;
+            }
+            let want = if pane.dir == dest && !names.is_empty() {
+                names.clone()
+            } else if dest.parent() == Some(pane.dir.as_path()) && folder.is_some() {
+                vec![folder.clone().unwrap()]
+            } else {
+                continue;
+            };
+            pane.pending_select_many = want;
+            pane.reload(&self.scanner, true);
+        }
     }
 
     fn create_item(&mut self, folder: bool) {

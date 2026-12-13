@@ -109,6 +109,8 @@ pub struct Pane {
     pub sel_dirs: usize,
     pub sel_bytes: u64,
     pub loading: bool,
+    /// The listing generation last told to loose.rs (the folder's own loose-files answer, for the sidebar).
+    pub loose_fed: u64,
     pub error: Option<String>,
     pub rename: Option<Rename>,
     pub reveal: bool,
@@ -198,6 +200,7 @@ impl Pane {
             sel_dirs: 0,
             sel_bytes: 0,
             loading: false,
+            loose_fed: u64::MAX,
             error: None,
             rename: None,
             reveal: false,

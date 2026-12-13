@@ -278,6 +278,18 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 out.clean_icons = true;
             }
             ui.checkbox(&mut s.search_subfolders, "Filter box searches subfolders too in new tabs (\"Include subfolders\")");
+            ui.label("Search results (the filter with \"Include subfolders\") show in:");
+            ui.indent("yile_search_view", |ui| {
+                ui.checkbox(&mut s.search_view_default, "Default: the folder's own view, as when just filtering");
+                ui.add_enabled_ui(!s.search_view_default, |ui| {
+                    ui.horizontal(|ui| {
+                        use crate::model::view::ViewMode;
+                        ui.radio_value(&mut s.search_view, ViewMode::Details, "Details");
+                        ui.radio_value(&mut s.search_view, ViewMode::List, "List");
+                        ui.radio_value(&mut s.search_view, ViewMode::Icons, "Icons");
+                    });
+                });
+            });
             ui.add_space(8.0);
             ui.heading("Thumbnails");
             ui.checkbox(&mut s.thumbnails, "Show thumbnails in Icons view (jpg, png, webp, gif, bmp, exe icons, videos)");

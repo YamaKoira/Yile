@@ -23,7 +23,7 @@ What it is:
 - Details, List and Icons views (Ctrl+1 / 2 / 3), with Ctrl+scroll zoom synced across every folder.
 - Grouping by name, type, media type, size or date, and sorting with folders first.
 - Each folder remembers its own view, and folders that are mostly pictures or videos open in Icons view.
-- Thumbnails for pictures, videos (with ffmpeg) and the icons of programs. They're cached in a hidden `.yuva` folder
+- Thumbnails for pictures, videos (with ffmpeg) and the icons of programs and shortcuts (`.lnk`; `.desktop` on Linux). They're cached in a hidden `.yuva` folder
   on each drive (shared with Yuva, my image viewer), or in Yile's own folder for the
   system drive.
 - Folders that have files directly inside them (not only subfolders) get a small sheet-of-paper mark.
@@ -31,7 +31,8 @@ What it is:
 - Tabs that can be reordered, dragged out into a new window, or reopened after closing (Ctrl+Shift+T), plus a split
   view with two panes (F3).
 - Breadcrumbs with a menu on each arrow, and a path bar you can type into (Ctrl+L).
-- A filter box that can also search every subfolder (Ctrl+F).
+- A filter box that can also search every subfolder (Ctrl+F). Search results show which folder each file was found in,
+  and can open in a view of their own.
 - A Home folder of your own choosing (mine isn't the Windows user folder).
 - The window comes back at its last size and place on screen, or centered if you prefer.
 

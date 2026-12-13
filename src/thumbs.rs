@@ -23,14 +23,18 @@ const WORKERS: usize = 3;
 enum Source {
     Image,
     Video,
+    /// What Windows itself shows (Explorer's thumbnail / icon): .exe icons, and shortcuts' targets with the arrow.
     Shell,
+    /// Linux: a .desktop launcher's own icon (its Icon= line).
+    Desktop,
 }
 
 fn source_of(ext: &str) -> Option<Source> {
     match ext {
         "jpg" | "jpeg" | "jpe" | "png" | "webp" | "gif" | "bmp" | "ico" => Some(Source::Image),
         "webm" | "mp4" | "mkv" | "avi" | "mov" | "m4v" | "wmv" | "flv" | "mpg" | "mpeg" => Some(Source::Video),
-        "exe" if cfg!(windows) => Some(Source::Shell),
+        "exe" | "lnk" | "url" if cfg!(windows) => Some(Source::Shell),
+        "desktop" if cfg!(not(windows)) => Some(Source::Desktop),
         _ => None,
     }
 }
@@ -245,7 +249,61 @@ fn generate(req: &Req) -> Option<RgbaImage> {
         Source::Image => picture_thumbnail(&req.path),
         Source::Video => ffmpeg_frame(&req.path),
         Source::Shell => crate::platform::shell_thumbnail(&req.path, 128),
+        Source::Desktop => desktop_icon(&req.path).and_then(|icon| picture_thumbnail(&icon)),
     }
+}
+
+/// The picture a .desktop launcher names in its Icon= line: a full path, or an icon name looked up the standard way
+/// (the hicolor theme in the user's and the system's icon folders, then /usr/share/pixmaps). PNG and the other bitmap
+/// formats only: an icon that only comes as SVG has no thumbnail here.
+fn desktop_icon(path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut in_entry = false;
+    let mut icon = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry {
+            if let Some(v) = line.strip_prefix("Icon=") {
+                icon = Some(v.trim().to_owned());
+                break;
+            }
+        }
+    }
+    let icon = icon.filter(|i| !i.is_empty())?;
+    let as_path = Path::new(&icon);
+    if as_path.is_absolute() {
+        return as_path.is_file().then(|| as_path.to_path_buf());
+    }
+    let mut data_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))) {
+        data_dirs.push(home);
+    }
+    let system = std::env::var("XDG_DATA_DIRS").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    data_dirs.extend(system.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".icons"));
+    }
+    candidates.extend(data_dirs.iter().map(|d| d.join("icons")));
+    for size in ["256x256", "512x512", "128x128", "96x96", "64x64", "48x48", "32x32"] {
+        for base in &candidates {
+            let p = base.join("hicolor").join(size).join("apps").join(format!("{icon}.png"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    for base in candidates.iter().chain(data_dirs.iter().map(|d| d.join("pixmaps")).collect::<Vec<_>>().iter()) {
+        for ext in ["png", "jpg", "bmp", "ico"] {
+            let p = base.join(format!("{icon}.{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 fn ffmpeg() -> Option<&'static PathBuf> {
@@ -353,6 +411,30 @@ fn write_cache(dir: &Path, key: &str, img: &RgbaImage) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn desktop_launchers_find_their_icon() {
+        let base = std::env::temp_dir().join(format!("yile-desktop-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let apps = base.join("share/icons/hicolor/48x48/apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        image::RgbaImage::new(48, 48).save(apps.join("yile-test-app.png")).unwrap();
+        // By name, from the hicolor theme under XDG_DATA_HOME (only this test reads that variable).
+        std::env::set_var("XDG_DATA_HOME", base.join("share"));
+        let by_name = base.join("byname.desktop");
+        std::fs::write(&by_name, "[Desktop Entry]\nName=Test\nIcon=yile-test-app\n[Desktop Action x]\nIcon=wrong\n").unwrap();
+        assert_eq!(desktop_icon(&by_name), Some(apps.join("yile-test-app.png")));
+        assert!(picture_thumbnail(&desktop_icon(&by_name).unwrap()).is_some());
+        // A full path.
+        let by_path = base.join("bypath.desktop");
+        std::fs::write(&by_path, format!("[Desktop Entry]\nIcon={}\n", apps.join("yile-test-app.png").display())).unwrap();
+        assert_eq!(desktop_icon(&by_path), Some(apps.join("yile-test-app.png")));
+        // Unknown name, or no icon at all.
+        std::fs::write(&by_name, "[Desktop Entry]\nIcon=nothing-like-this\n").unwrap();
+        assert_eq!(desktop_icon(&by_name), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     use super::*;
 
     #[test]
