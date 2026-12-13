@@ -4,7 +4,7 @@
 
 A fast, local-only file manager for Windows, written in Rust with [egui](https://github.com/emilk/egui).
 
-![Yile](docs/screenshot.png)
+<img src="docs/screenshot.png" width="500" alt="Yile">
 
 Explorer chokes on big folders. File Pilot forgets where you were, Explorer++ can't group, Files is a Windows 11
 clone, and the rest feel like they're having an identity crisis. Several earlier attempts at writing my own ended in
