@@ -2,6 +2,9 @@
 setlocal
 cd /d "%~dp0"
 
+:: Never let a test build (yarn-dev.bat) leak into a release.
+set "YARN_EXT_ID="
+
 cargo build --release
 set "BUILD_EXIT=%ERRORLEVEL%"
 

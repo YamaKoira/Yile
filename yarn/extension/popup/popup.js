@@ -12,7 +12,7 @@
 "use strict";
 
 const LIMIT = 10;
-const HOST = "yarn_host";
+const HOST = browser.runtime.id.startsWith("yarn-dev@") ? "yarn_host_dev" : "yarn_host";
 const SOURCES = {
   reynard: { host: "io.reynard.host", name: "Reynard" },
   niffler: { host: "io.niffler.host", name: "Niffler" },
@@ -304,7 +304,7 @@ async function viaHost(msg, fallback) {
     banner((reply && reply.error) || "That didn't work.");
     return false;
   } catch (_) {
-    banner("yarn-host isn't installed: run Yile's install.bat. Using Firefox's own way for now.");
+    banner(HOST === "yarn_host_dev" ? "The test yarn-host isn't set up: run Yile's yarn-dev.bat. Using Firefox's own way for now." : "yarn-host isn't installed: run Yile's install.bat. Using Firefox's own way for now.");
     if (fallback) await fallback().catch(() => {});
     return false;
   }
@@ -399,7 +399,7 @@ async function checkSource(src) {
   note.title = "";
   const r = await bg({ type: "source", src });
   if (r && r.ok) {
-    note.textContent = `${r.version ? "v" + r.version + " · " : ""}${r.count} in its list`;
+    note.textContent = `${r.test ? "test copy · " : ""}${r.version ? "v" + r.version + " · " : ""}${r.count} in its list`;
   } else {
     const err = (r && r.error) || "";
     note.textContent = /not found|no such native/i.test(err) ? "not installed" : "doesn't let Yarn in yet";

@@ -9,12 +9,32 @@
 
 "use strict";
 
-const HOST = "yarn_host";
+// The test copy (Yile's yarn-dev.bat, "Yarn (dev)") has its own ID and its own yarn-host in dist-dev.
+const DEV = browser.runtime.id.startsWith("yarn-dev@");
+const HOST = DEV ? "yarn_host_dev" : "yarn_host";
 const host = (msg) => browser.runtime.sendNativeMessage(HOST, msg);
 const SOURCES = {
-  reynard: { host: "io.reynard.host", name: "Reynard" },
-  niffler: { host: "io.niffler.host", name: "Niffler" },
+  reynard: { host: "io.reynard.host", name: "Reynard", chosen: null },
+  niffler: { host: "io.niffler.host", name: "Niffler", chosen: null },
 };
+
+// The test copy uses Reynard's / Niffler's test copies (their setup.bat, "io.….host.dev") whenever those are
+// registered, and then ignores the everyday ones entirely. The real Yarn only ever uses the everyday ones.
+async function hostFor(src) {
+  const s = SOURCES[src];
+  if (!DEV) return s.host;
+  if (s.chosen) return s.chosen;
+  const dev = s.host + ".dev";
+  try {
+    await browser.runtime.sendNativeMessage(dev, { type: "ping" });
+    s.chosen = dev;
+  } catch (e) {
+    // Registered but refusing (too old, doesn't let Yarn in) still counts: never fall back to the everyday one then.
+    s.chosen = /no such native application|not found/i.test(String((e && e.message) || e)) ? s.host : dev;
+  }
+  return s.chosen;
+}
+const ask = async (src, msg) => browser.runtime.sendNativeMessage(await hostFor(src), msg);
 
 // Firefox download id -> "open" | "show": what to do when it finishes (asked for in the popup while it was running).
 const whenDone = new Map();
@@ -103,7 +123,7 @@ async function fetchJobs(src, maxAge) {
   if (Date.now() - c.at < maxAge) return c;
   c.at = Date.now();
   try {
-    const r = await browser.runtime.sendNativeMessage(SOURCES[src].host, { type: "jobs" });
+    const r = await ask(src, { type: "jobs" });
     if (!r || !r.ok) throw new Error((r && r.error) || "no answer");
     c.list = r.jobs || [];
     c.skew = r.now ? Date.now() / 1000 - r.now : 0;
@@ -129,7 +149,7 @@ async function fetchJobs(src, maxAge) {
 
 async function versionOf(src) {
   try {
-    const r = await browser.runtime.sendNativeMessage(SOURCES[src].host, { type: "ping" });
+    const r = await ask(src, { type: "ping" });
     jobs[src].version = (r && r.version) || "";
   } catch (_) {
     jobs[src].version = "";
@@ -162,6 +182,26 @@ async function loadSettings() {
 }
 
 browser.storage.onChanged.addListener(() => loadSettings());
+
+// Reynard / Niffler say when they start a download (0.8.11 / 0.5.9 and newer): look right away, so the icon turns
+// orange at once instead of at the next look (every 10 seconds when nothing is going on).
+const NUDGERS = {
+  "reynard@reynard-yamakoira": "reynard",
+  "reynard-dev@reynard-yamakoira": "reynard",
+  "niffler@niffler-yamakoira": "niffler",
+  "niffler-dev@niffler-yamakoira": "niffler",
+};
+browser.runtime.onMessageExternal.addListener((msg, sender) => {
+  const src = NUDGERS[sender && sender.id];
+  if (!src || !msg || msg.type !== "started" || !settings[src]) return;
+  jobs[src].at = 0;
+  // The job shows up in their list a moment after the add-on hears back; look now and again shortly.
+  poll();
+  setTimeout(() => {
+    jobs[src].at = 0;
+    poll();
+  }, 700);
+});
 
 // ---- pictures ------------------------------------------------------------------------------------------------------
 
@@ -225,17 +265,18 @@ browser.runtime.onMessage.addListener((msg) => {
       if (!SOURCES[src]) return Promise.resolve(null);
       return (async () => {
         const c = jobs[src];
+        SOURCES[src].chosen = null; // look again: a test copy may have been set up meanwhile
         c.at = 0;
         await fetchJobs(src, 0);
         await versionOf(src);
-        return { ok: c.ok, error: c.error, version: c.version, count: c.list.length };
+        const used = await hostFor(src);
+        return { ok: c.ok, error: c.error, version: c.version, count: c.list.length, test: used.endsWith(".dev") };
       })();
     }
     case "job":
       // open / reveal / kill / clear, sent to Reynard's or Niffler's own helper.
       if (!SOURCES[msg.src]) return Promise.resolve({ ok: false, error: "unknown" });
-      return browser.runtime
-        .sendNativeMessage(SOURCES[msg.src].host, msg.id != null ? { type: msg.action, id: msg.id } : { type: msg.action })
+      return ask(msg.src, msg.id != null ? { type: msg.action, id: msg.id } : { type: msg.action })
         .then((r) => {
           jobs[msg.src].at = 0;
           return r;

@@ -47,3 +47,19 @@ popup says so.
 
 `yarn/extension/icons/make-icons.py` draws them: one file per state (idle, working, finished, error), each with a
 cream tray for dark toolbars and a slate one for light toolbars. The add-on picks the tray by Firefox's theme.
+
+## Test copy (no signing needed)
+
+`yarn-dev.bat` (Linux: `./yarn-dev.sh`) builds a test copy into `dist-dev\`, beside the installed Yarn:
+
+- `dist-dev\yarn-host.exe`, which answers only to the test add-on, registered with Firefox as `yarn_host_dev`
+  (one HKCU registry key, no admin rights).
+- `dist-dev\extension\`, the add-on as **Yarn (dev)**: load `dist-dev\extension\manifest.json` with *Load Temporary
+  Add-on* in `about:debugging`. After changes, run the script again and press *Reload* there.
+
+The test copy uses Reynard's and Niffler's test copies (their `setup.bat` / `setup.sh`, Reynard 0.8.10 and Niffler
+0.5.8 or newer) whenever those are set up, and then ignores the everyday Reynard and Niffler entirely. Without them it
+falls back to the everyday ones. The settings view says "test copy" next to whichever one answers.
+The real Yarn never touches the test copies.
+
+`yarn-dev.bat remove` takes the test copy away again. `make-release.bat` always builds the real yarn-host.

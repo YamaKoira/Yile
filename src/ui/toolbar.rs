@@ -222,8 +222,20 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
     let mut finish = false;
     if let Some(text) = edit.as_mut() {
         let id = egui::Id::new("yile_path_edit");
-        let te = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).margin(Margin::symmetric(10, 6)).desired_width(rect.width() - 8.0);
-        let resp = ui.put(rect.shrink2(vec2(2.0, 0.0)), te);
+        // Same font, same left edge and the same vertical centre as the breadcrumbs, so the path doesn't jump when
+        // the bar turns editable (the first crumb's text starts 15 points in: 8 + its 7-point padding).
+        let area = rect.shrink2(vec2(2.0, 0.0));
+        let te = egui::TextEdit::singleline(text)
+            .id(id)
+            // (In this egui a frame replaces .margin(), so the inset goes into the frame itself.)
+            .frame(egui::Frame::NONE.inner_margin(Margin { left: 13, right: 8, top: 0, bottom: 0 }))
+            .font(FontId::proportional(14.0))
+            .vertical_align(egui::Align::Center)
+            .min_size(area.size())
+            .desired_width(area.width());
+        let resp = ui.put(area, te);
+        // A faint accent edge says "typing here" without moving anything.
+        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, accent.gamma_multiply(0.7)), eframe::egui::StrokeKind::Middle);
         if *focus {
             resp.request_focus();
             if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {

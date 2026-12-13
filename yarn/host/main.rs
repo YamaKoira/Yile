@@ -14,15 +14,24 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const EXTENSION_ID: &str = "yarn@yile-yamakoira";
+/// The add-on that may start us. yarn-dev.bat builds with YARN_EXT_ID set, so the test copy (dist-dev) answers to
+/// the test add-on and the real one to the real add-on.
+const EXTENSION_ID: &str = match option_env!("YARN_EXT_ID") {
+    Some(id) if !id.is_empty() => id,
+    _ => "yarn@yile-yamakoira",
+};
+const DEV_BUILD: bool = match option_env!("YARN_EXT_ID") {
+    Some(id) => !id.is_empty(),
+    None => false,
+};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == EXTENSION_ID) {
         run();
-    } else if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("yarn-host {VERSION}");
+    } else if args.iter().any(|a| a == "--version" || a == "-V" || a == "version") {
+        println!("yarn-host {VERSION} ({})", if DEV_BUILD { format!("dev build, answers to {EXTENSION_ID}") } else { "release".into() });
     } else {
         println!("yarn-host {VERSION}: the helper of the Yarn add-on for Firefox. Firefox starts it; there's nothing to do here.");
     }
@@ -59,7 +68,7 @@ fn handle(msg: &Value) -> Value {
         Err(e) => json!({"ok": false, "error": e.to_string()}),
     };
     match msg["type"].as_str() {
-        Some("ping") => json!({"ok": true, "version": VERSION, "yile": find_yile().map(|p| p.to_string_lossy().into_owned())}),
+        Some("ping") => json!({"ok": true, "version": VERSION, "dev": DEV_BUILD, "yile": find_yile().map(|p| p.to_string_lossy().into_owned())}),
         Some("open") => match path.filter(|p| p.is_absolute() && p.exists()) {
             Some(p) => done(open(&p)),
             None => json!({"ok": false, "error": "The file isn't there anymore."}),
