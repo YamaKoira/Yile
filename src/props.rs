@@ -36,6 +36,8 @@ pub struct PropsWin {
     hidden0: bool,
     /// A drive root: Properties also shows capacity.
     pub drive: Option<PathBuf>,
+    /// The item's own picture (what Explorer shows: thumbnail, program or shortcut icon), loaded once.
+    pub picture: Option<Option<eframe::egui::TextureHandle>>,
 }
 
 fn walk(path: &Path, c: &Arc<Mutex<Counts>>, cancel: &AtomicBool) {
@@ -107,6 +109,7 @@ impl PropsWin {
             hidden0: hidden,
             drive: is_root.then(|| first.clone()),
             paths,
+            picture: None,
         }
     }
 

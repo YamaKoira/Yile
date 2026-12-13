@@ -492,8 +492,22 @@ pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: 
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
             let first = w.paths.first().cloned().unwrap_or_default();
-            let kind = crate::ui::fileicon::kind_of(&first.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(), first.is_dir());
-            crate::ui::fileicon::paint(ui.painter(), r, kind, "", false);
+            // One item that isn't a folder: its own picture, as Explorer shows it (program and shortcut icons,
+            // thumbnails). Otherwise, or where there's none, Yile's drawn icon.
+            if w.picture.is_none() {
+                let img = (w.paths.len() == 1 && first.is_file()).then(|| crate::thumbs::shell_picture(&first, 96)).flatten();
+                w.picture = Some(img.map(|img| {
+                    let size = [img.width() as usize, img.height() as usize];
+                    ui.ctx().load_texture("yile_props_picture", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
+                }));
+            }
+            if let Some(Some(tex)) = &w.picture {
+                let fit = tex.size_vec2() * (r.width() / tex.size_vec2().max_elem()).min(1.0);
+                ui.painter().image(tex.id(), egui::Rect::from_center_size(r.center(), fit), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            } else {
+                let kind = crate::ui::fileicon::kind_of(&first.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(), first.is_dir());
+                crate::ui::fileicon::paint(ui.painter(), r, kind, "", false);
+            }
             ui.add(egui::Label::new(RichText::new(&w.name).heading()).truncate());
         });
         ui.separator();

@@ -3,8 +3,8 @@
 // Reynard's and Niffler's download lists too.
 //
 //   orange  something is downloading (Firefox, or Reynard / Niffler when they're listed)
-//   green   a download finished since you last opened the popup
-//   red     a download failed since you last opened the popup
+//   green   a download just finished (5 seconds, like Reynard and Niffler)
+//   red     a download just failed (10 seconds)
 //   grey    nothing going on
 
 "use strict";
@@ -38,8 +38,20 @@ const ask = async (src, msg) => browser.runtime.sendNativeMessage(await hostFor(
 
 // Firefox download id -> "open" | "show": what to do when it finishes (asked for in the popup while it was running).
 const whenDone = new Map();
-// "finished" | "error" | null: shown until the popup is opened.
+// "finished" | "error" | null: shown for a few seconds (as Reynard and Niffler do), or until the popup is opened.
 let unseen = null;
+let unseenAt = 0;
+let fadeTimer = null;
+const HOLD_MS = { finished: 5000, error: 10000 };
+
+function flash(state) {
+  // A failure isn't covered up by something finishing right after it.
+  if (state === "finished" && unseen === "error" && Date.now() - unseenAt < HOLD_MS.error) return;
+  unseen = state;
+  unseenAt = Date.now();
+  clearTimeout(fadeTimer);
+  fadeTimer = setTimeout(updateIcon, HOLD_MS[state] + 50);
+}
 // File pictures from yarn-host, by path + size + finish time (so a replaced file gets a new one).
 const pictures = new Map();
 
@@ -58,6 +70,7 @@ async function updateIcon() {
   try {
     running = await browser.downloads.search({ state: "in_progress" });
   } catch (_) {}
+  if (unseen && Date.now() - unseenAt >= HOLD_MS[unseen]) unseen = null;
   let active = running.filter((d) => !d.paused).length;
   for (const src of Object.keys(SOURCES)) if (settings[src]) active += jobs[src].list.filter(jobBusy).length;
   const state = active ? "working" : unseen || "idle";
@@ -73,7 +86,7 @@ async function updateIcon() {
 }
 
 function markFinished() {
-  if (unseen !== "error") unseen = "finished";
+  flash("finished");
 }
 
 async function finished(id) {
@@ -107,7 +120,7 @@ browser.downloads.onChanged.addListener(async (delta) => {
     whenDone.delete(delta.id);
     const [d] = await browser.downloads.search({ id: delta.id });
     // Cancelling it yourself isn't a failure.
-    if (d && d.error && d.error !== "USER_CANCELED") unseen = "error";
+    if (d && d.error && d.error !== "USER_CANCELED") flash("error");
   }
   if (delta.state || delta.paused) updateIcon();
 });
@@ -135,7 +148,7 @@ async function fetchJobs(src, maxAge) {
         const before = c.statuses.get(j.id);
         if (before === j.status) continue;
         if (j.status === "done") markFinished();
-        else if (j.status === "error") unseen = "error";
+        else if (j.status === "error") flash("error");
       }
     }
     c.statuses = now;
@@ -156,7 +169,8 @@ async function versionOf(src) {
   }
 }
 
-/// Looks at Reynard's / Niffler's lists every 2 seconds while one of theirs is downloading, otherwise every 10.
+/// Looks at Reynard's / Niffler's lists every second while one of theirs is downloading (as their own add-ons do),
+/// otherwise every 10 (and right away when they say a download started).
 async function poll() {
   clearTimeout(pollTimer);
   pollTimer = null;
@@ -165,7 +179,7 @@ async function poll() {
   for (const src of on) await fetchJobs(src, 900);
   updateIcon();
   const busy = on.some((src) => jobs[src].list.some(jobBusy));
-  pollTimer = setTimeout(poll, busy ? 2000 : 10000);
+  pollTimer = setTimeout(poll, busy ? 1000 : 10000);
 }
 
 async function loadSettings() {

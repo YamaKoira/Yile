@@ -183,7 +183,10 @@ impl Thumbs {
 
 fn make(req: &Req, on_drive: bool) -> Option<RgbaImage> {
     let dirs = cache_dirs(&req.path, on_drive);
-    let key = cache_key(&req.path, req.stamp);
+    // Windows icons (Source::Shell) are keyed apart from pictures: bumping SHELL_ICONS redraws them all once (as for
+    // shortcuts to folders in 0.7.40), without touching the picture thumbnails Yuva shares.
+    const SHELL_ICONS: u64 = 1;
+    let key = cache_key(&req.path, if req.source == Source::Shell { (req.stamp.0, req.stamp.1 ^ (0x5EED_0000 + SHELL_ICONS)) } else { req.stamp });
     for d in &dirs {
         for ext in ["jpg", "png"] {
             let f = d.join(&key[..2]).join(format!("{key}.{ext}"));
@@ -248,8 +251,92 @@ fn generate(req: &Req) -> Option<RgbaImage> {
     match req.source {
         Source::Image => picture_thumbnail(&req.path),
         Source::Video => ffmpeg_frame(&req.path),
-        Source::Shell => crate::platform::shell_thumbnail(&req.path, 128),
+        Source::Shell => shell_picture(&req.path, 128),
         Source::Desktop => desktop_icon(&req.path).and_then(|icon| picture_thumbnail(&icon)),
+    }
+}
+
+/// What Windows shows for a file (Explorer's thumbnail or icon), with one fix: a shortcut to a folder gets that
+/// folder's own icon with a shortcut arrow on it. Windows sometimes hands those out as a blank box (its own Properties
+/// dialog shows the same). Also used for the Properties window's picture.
+pub fn shell_picture(path: &Path, px: u32) -> Option<RgbaImage> {
+    if let Some(target) = crate::platform::shortcut_folder(path) {
+        if let Some(mut img) = crate::platform::shell_thumbnail(&target, px) {
+            add_shortcut_arrow(&mut img);
+            return Some(img);
+        }
+    }
+    crate::platform::shell_thumbnail(path, px)
+}
+
+/// Draws Windows' shortcut mark, a small white tile with a curved blue arrow, in the bottom-left corner.
+fn add_shortcut_arrow(img: &mut RgbaImage) {
+    let (w, h) = img.dimensions();
+    let s = (w.min(h) as f32 * 0.42).max(10.0);
+    let (x0, y0) = (0.0_f32, h as f32 - s);
+    let blend = |img: &mut RgbaImage, x: f32, y: f32, c: [u8; 3], a: f32| {
+        let (xi, yi) = (x as i64, y as i64);
+        if xi < 0 || yi < 0 || xi >= w as i64 || yi >= h as i64 {
+            return;
+        }
+        let p = img.get_pixel_mut(xi as u32, yi as u32);
+        for k in 0..3 {
+            p.0[k] = (p.0[k] as f32 * (1.0 - a) + c[k] as f32 * a) as u8;
+        }
+        p.0[3] = (p.0[3] as f32 + (255.0 - p.0[3] as f32) * a) as u8;
+    };
+    // The tile, with a thin grey edge.
+    let r = s * 0.14;
+    for yy in 0..s as u32 {
+        for xx in 0..s as u32 {
+            let (fx, fy) = (xx as f32 + 0.5, yy as f32 + 0.5);
+            let dx = (r - fx).max(fx - (s - r)).max(0.0);
+            let dy = (r - fy).max(fy - (s - r)).max(0.0);
+            let d = (dx * dx + dy * dy).sqrt() - r; // signed distance to the rounded square
+            let inside = (0.5 - d).clamp(0.0, 1.0);
+            if inside <= 0.0 {
+                continue;
+            }
+            let edge = (1.0 - (d + 1.2).abs()).clamp(0.0, 1.0);
+            blend(img, x0 + xx as f32, y0 + yy as f32, [255, 255, 255], inside);
+            blend(img, x0 + xx as f32, y0 + yy as f32, [120, 120, 130], edge * inside);
+        }
+    }
+    // The arrow: a curve from the bottom left up to the right, and its head.
+    let blue = [32, 96, 190];
+    let thick = (s * 0.075).max(1.1);
+    let dot = |img: &mut RgbaImage, cx: f32, cy: f32| {
+        let rad = thick;
+        let mut yy = cy - rad - 1.0;
+        while yy <= cy + rad + 1.0 {
+            let mut xx = cx - rad - 1.0;
+            while xx <= cx + rad + 1.0 {
+                let d = ((xx + 0.5 - cx).powi(2) + (yy + 0.5 - cy).powi(2)).sqrt();
+                let a = (rad + 0.5 - d).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    blend(img, xx, yy, blue, a);
+                }
+                xx += 1.0;
+            }
+            yy += 1.0;
+        }
+    };
+    let at = |t: f32, u: f32| (x0 + s * t, y0 + s * u);
+    let (ax, ay) = at(0.28, 0.80);
+    let (bx, by) = at(0.30, 0.38);
+    let (cx, cy) = at(0.74, 0.34);
+    for i in 0..=48 {
+        let t = i as f32 / 48.0;
+        let (x, y) = ((1.0 - t).powi(2) * ax + 2.0 * (1.0 - t) * t * bx + t * t * cx, (1.0 - t).powi(2) * ay + 2.0 * (1.0 - t) * t * by + t * t * cy);
+        dot(img, x, y);
+    }
+    // Head: two strokes back from the tip.
+    let (tx, ty) = at(0.80, 0.34);
+    for (ex, ey) in [at(0.58, 0.16), at(0.58, 0.52)] {
+        for i in 0..=16 {
+            let t = i as f32 / 16.0;
+            dot(img, tx + (ex - tx) * t, ty + (ey - ty) * t);
+        }
     }
 }
 

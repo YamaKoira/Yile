@@ -11,7 +11,7 @@ denser than Firefox's own panel, and uses Yile where Firefox would use Explorer.
   like Firefox's own "Clear Downloads".
 - **Show all downloads** opens Firefox's downloads page.
 - The **icon** is grey when idle, orange while downloading, green when something finished and red when something
-  failed (green and red stay until you open the popup).
+  failed (green for 5 seconds, red for 10, like Reynard and Niffler).
 - Pictures: images and videos show a thumbnail and programs (.exe) their own icon, as in Explorer. Other files get
   Firefox's icon for their type.
 
