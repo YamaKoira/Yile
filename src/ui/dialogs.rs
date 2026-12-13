@@ -181,6 +181,10 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                     s.startup = Startup::Folder;
                 }
             });
+            ui.add_space(4.0);
+            ui.label("The window:");
+            ui.radio_value(&mut s.window_start, crate::settings::WindowStart::Remember, "Remember its size and position on screen");
+            ui.radio_value(&mut s.window_start, crate::settings::WindowStart::Centered, "Start centered (keeps the last size)");
             ui.add_space(8.0);
             ui.heading("Home folder");
             ui.horizontal(|ui| {

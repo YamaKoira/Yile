@@ -33,6 +33,7 @@ What it is:
 - Breadcrumbs with a menu on each arrow, and a path bar you can type into (Ctrl+L).
 - A filter box that can also search every subfolder (Ctrl+F).
 - A Home folder of your own choosing (mine isn't the Windows user folder).
+- The window comes back at its last size and place on screen, or centered if you prefer.
 
 **Files**
 - Copy, move, rename and delete go through Windows' own file operations: the same progress window, conflict prompts

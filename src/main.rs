@@ -99,9 +99,12 @@ fn main() -> eframe::Result<()> {
         let rgba = img.to_rgba8();
         vp = vp.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
     }
+    let centered = settings.window_start == settings::WindowStart::Centered;
     if let Some(w) = session.as_ref().and_then(|s| s.window) {
         vp = vp.with_inner_size([w.w.max(720.0), w.h.max(460.0)]);
-        if w.x > -10000.0 && w.y > -10000.0 {
+        // Settings > Startup: back where it was (a second window a little lower right, so it doesn't hide the first),
+        // or centered (eframe does that, below).
+        if !centered && w.x > -10000.0 && w.y > -10000.0 {
             let off = if start_arg().is_some() { 36.0 } else { 0.0 };
             vp = vp.with_position([w.x + off, w.y + off]);
         }
@@ -109,10 +112,11 @@ fn main() -> eframe::Result<()> {
             vp = vp.with_maximized(true);
         }
     }
-    // A tab dragged out of another window: open where it was dropped.
-    if let Some([x, y]) = arg_pos() {
+    // A tab dragged out of another window: open where it was dropped (whatever the setting says).
+    let dropped_at = arg_pos();
+    if let Some([x, y]) = dropped_at {
         vp = vp.with_position([x, y]).with_maximized(false);
     }
-    let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
+    let options = eframe::NativeOptions { viewport: vp, centered: centered && dropped_at.is_none(), ..Default::default() };
     eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, start_arg().map(std::path::PathBuf::from))))))
 }

@@ -8,6 +8,16 @@ pub enum Theme {
     Light,
 }
 
+/// Where the window opens.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WindowStart {
+    /// Same size and place on screen as when it was last closed.
+    #[default]
+    Remember,
+    /// The last size, in the middle of the main monitor.
+    Centered,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Startup {
     /// Reopen the tabs and window as they were.
@@ -112,6 +122,7 @@ pub struct Settings {
     pub drag_toggle: DragToggle,
     pub theme: Theme,
     pub startup: Startup,
+    pub window_start: WindowStart,
     pub start_path: String,
     /// The Home folder (Home button, sidebar Home, "Start in my home folder"). Blank = the Windows user folder.
     pub home_path: String,
@@ -140,6 +151,7 @@ impl Default for Settings {
         Self {
             theme: Theme::Dark,
             startup: Startup::Restore,
+            window_start: WindowStart::Remember,
             start_path: String::new(),
             home_path: String::new(),
             remember_views: true,
