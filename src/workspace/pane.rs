@@ -500,11 +500,13 @@ impl Pane {
                 self.rebuild();
                 self.prune_selection();
                 if !self.pending_select_many.is_empty() {
-                    let ids: Vec<String> = std::mem::take(&mut self.pending_select_many).into_iter().filter(|id| self.listing.by_id.contains_key(id)).collect();
-                    if let Some(first) = ids.first().cloned() {
+                    let ids: HashSet<String> = std::mem::take(&mut self.pending_select_many).into_iter().filter(|id| self.listing.by_id.contains_key(id)).collect();
+                    // The cursor (and the scroll) goes to the last of them as they're listed.
+                    let last = self.listing.shown.iter().rev().map(|&i| &self.listing.raw[i].id).find(|id| ids.contains(*id)).cloned().or_else(|| ids.iter().next().cloned());
+                    if let Some(last) = last {
                         self.selected = ids.into_iter().collect();
-                        self.anchor = Some(first.clone());
-                        self.cursor = Some(first);
+                        self.anchor = Some(last.clone());
+                        self.cursor = Some(last);
                         self.reveal = true;
                         self.refresh_selection_summary();
                     }

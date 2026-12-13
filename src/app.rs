@@ -111,8 +111,6 @@ pub struct YileApp {
     /// rest of the redo stack (a new action of your own clears it).
     redo_sources: Vec<Vec<PathBuf>>,
     view_mem: HashMap<String, ViewSettings>,
-    /// Operations started by Paste (their sources): when one finishes, an open destination selects what arrived.
-    pasted: Vec<Vec<PathBuf>>,
     /// Minimal Icons view: each folder's tile shape (width / height), decided from its thumbnails.
     tile_mem: HashMap<String, f32>,
     view_mem_dirty: bool,
@@ -233,7 +231,6 @@ impl YileApp {
             redo: Vec::new(),
             redo_sources: Vec::new(),
             view_mem: crate::config::read_json("folder_views.json").unwrap_or_default(),
-            pasted: Vec::new(),
             tile_mem: crate::config::read_json("tile_shapes.json").unwrap_or_default(),
             view_mem_dirty: false,
             view_track: HashMap::new(),
@@ -415,10 +412,9 @@ impl YileApp {
             if let Some(stage) = r.request.sources.first().and_then(|p| p.parent()).filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("yile-drop-"))) {
                 let _ = std::fs::remove_dir_all(stage);
             }
-            if let Some(i) = self.pasted.iter().position(|s| *s == r.request.sources) {
-                self.pasted.remove(i);
+            // Copies and moves you started (not Ctrl+Z putting things back), even if they stopped partway.
+            if r.request.record && matches!(r.request.kind, OpKind::Copy | OpKind::Move) {
                 if let Some(dest) = r.request.dest.clone() {
-                    // Even if it stopped partway: whatever made it is selected.
                     self.reveal_pasted(&dest, &r.created);
                 }
             }
@@ -1887,12 +1883,12 @@ impl YileApp {
             platform::clipboard_clear();
             self.cut.clear();
         }
-        self.pasted.push(sources.clone());
         self.spawn_op(OpRequest { kind, sources, dest: Some(dest), record: true });
     }
 
-    /// A paste finished: a pane showing where it went selects the new items and scrolls to them; a pane showing the
-    /// folder above (pasted into a subfolder) selects that subfolder. Only panes that show it: nothing jumps.
+    /// A copy or move finished (paste, drag and drop, a drop from another app, "to the other pane"): a pane showing
+    /// where it went selects everything that arrived and goes to the last of it; a pane showing the folder above (it
+    /// went into a subfolder) selects that subfolder. Only panes that already show it: nothing navigates anywhere.
     fn reveal_pasted(&mut self, dest: &std::path::Path, created: &[PathBuf]) {
         let names: Vec<String> = created.iter().filter(|p| p.parent() == Some(dest)).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
         let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned());
