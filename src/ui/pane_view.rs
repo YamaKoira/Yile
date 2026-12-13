@@ -856,6 +856,16 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             evs.push(Ev::Band(names));
         }
 
+        // The window (or the pane) was resized and the files flowed into a different number of columns: the
+        // selected file would drift out of sight, so follow it.
+        let cols_id = base.with("yile_last_cols");
+        let cols_now = pane.layout.cols;
+        let cols_before = ui.data(|d| d.get_temp::<usize>(cols_id));
+        if cols_before.is_some_and(|c| c != cols_now) && pane.cursor.as_ref().is_some_and(|c| pane.selected.contains(c)) && pane.band.is_none() {
+            pane.reveal = true;
+        }
+        ui.data_mut(|d| d.insert_temp(cols_id, cols_now));
+
         // Keep the keyboard cursor on screen.
         if pane.reveal {
             pane.reveal = false;

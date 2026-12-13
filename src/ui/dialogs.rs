@@ -278,8 +278,8 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             });
             ui.horizontal(|ui| {
                 ui.label("Long names are cut");
-                ui.selectable_value(&mut s.ellipsis, Ellipsis::End, "at the end");
                 ui.selectable_value(&mut s.ellipsis, Ellipsis::Middle, "in the middle");
+                ui.selectable_value(&mut s.ellipsis, Ellipsis::End, "at the end");
             });
             ui.checkbox(&mut s.hide_single_tab_bar, "Hide the tab bar when there is only one tab");
             ui.add_space(8.0);
@@ -324,7 +324,7 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             if ui.button("Clean up the icon index").on_hover_text("Forget folder icons of folders that no longer exist (moved or deleted outside Yile)").clicked() {
                 out.clean_icons = true;
             }
-            ui.checkbox(&mut s.search_subfolders, "Filter box searches subfolders too in new tabs (\"Include subfolders\")");
+            ui.checkbox(&mut s.search_subfolders, "Include subfolders when the filter box opens");
             ui.label("Search results (the filter with \"Include subfolders\") show in:");
             ui.indent("yile_search_view", |ui| {
                 ui.checkbox(&mut s.search_view_default, "Default: the folder's own view, as when just filtering");

@@ -106,6 +106,8 @@ pub struct YileApp {
     settings_dirty: bool,
     ext_installed: bool,
     undo: Vec<(String, Undo)>,
+    /// "New folder" / "New file" just made and being named: Esc takes it away again.
+    fresh_item: Option<PathBuf>,
     redo: Vec<(String, Redo)>,
     /// Sources of operations started by Redo: when they finish, they go back on the undo stack without clearing the
     /// rest of the redo stack (a new action of your own clears it).
@@ -234,6 +236,7 @@ impl YileApp {
             settings_dirty: false,
             ext_installed: false,
             undo: Vec::new(),
+            fresh_item: None,
             redo: Vec::new(),
             redo_sources: Vec::new(),
             view_mem: crate::config::read_json("folder_views.json").unwrap_or_default(),
@@ -562,7 +565,8 @@ impl YileApp {
             return;
         }
         if self.ws.pane().rename.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.ws.pane_mut().rename = None;
+            let r = self.ws.pane_mut().rename.take();
+            self.discard_fresh_item(r.map(|r| r.original));
             return;
         }
         if self.confirm.is_some() || ctx.egui_wants_keyboard_input() {
@@ -1313,7 +1317,10 @@ impl YileApp {
                     self.toast("Select what to rename first.", true);
                 }
             }
-            Cmd::CancelRename => self.ws.pane_mut().rename = None,
+            Cmd::CancelRename => {
+                let r = self.ws.pane_mut().rename.take();
+                self.discard_fresh_item(r.map(|r| r.original));
+            }
             Cmd::CommitRename(text) => self.commit_rename(text),
             Cmd::NewFolder => self.create_item(true),
             Cmd::NewFile => self.create_item(false),
@@ -1962,6 +1969,7 @@ impl YileApp {
             Ok(()) => {
                 let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
                 self.undo_push(if folder { "New folder" } else { "New file" }, Undo::Created(vec![target.clone()]));
+                self.fresh_item = Some(target.clone());
                 let p = self.ws.pane_mut();
                 p.pending_select = name;
                 p.pending_rename = true;
@@ -1999,7 +2007,35 @@ impl YileApp {
         self.ws.pane_mut().reload(&self.scanner, true);
     }
 
+    /// Naming a new folder / file was cancelled (Esc): it was never wanted, so it goes (if it's still empty), and so
+    /// does its undo step.
+    fn discard_fresh_item(&mut self, cancelled: Option<String>) {
+        let Some(path) = self.fresh_item.take() else { return };
+        // Only when the name being cancelled is that new item's own (in the folder on screen).
+        let same = cancelled.is_some_and(|n| path.file_name().is_some_and(|f| f.to_string_lossy() == n)) && path.parent() == Some(self.ws.pane().dir.as_path());
+        if !same {
+            return;
+        }
+        let empty = match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => std::fs::read_dir(&path).map(|mut d| d.next().is_none()).unwrap_or(false),
+            Ok(m) => m.len() == 0,
+            Err(_) => false,
+        };
+        if !empty {
+            return;
+        }
+        let gone = if path.is_dir() { std::fs::remove_dir(&path) } else { std::fs::remove_file(&path) };
+        if gone.is_ok() {
+            if matches!(self.undo.last(), Some((_, Undo::Created(v))) if v.len() == 1 && v[0] == path) {
+                self.undo.pop();
+            }
+            let p = self.ws.pane_mut();
+            p.reload(&self.scanner, true);
+        }
+    }
+
     fn commit_rename(&mut self, text: String) {
+        self.fresh_item = None;
         let Some(r) = self.ws.pane_mut().rename.take() else { return };
         let new = text.trim().to_owned();
         if new == r.original {

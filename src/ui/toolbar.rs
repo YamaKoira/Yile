@@ -65,6 +65,18 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
 
         // What fits on the right decides how wide the path bar can be.
         let filter_open = filter_is_open(ui, pane, *st.filter_focus);
+        // Settings > "Include subfolders when the filter opens": each time the box opens (Ctrl+F or a click), the
+        // subfolder toggle starts the way the setting says; it can still be flipped by hand while it's open.
+        let was_open_id = filter_open_id(pane).with("was_open");
+        let was_open = ui.data(|d| d.get_temp::<bool>(was_open_id)).unwrap_or(false);
+        if filter_open && !was_open && pane.filter.is_empty() {
+            let want = crate::workspace::pane::SEARCH_SUBFOLDERS_DEFAULT.load(std::sync::atomic::Ordering::Relaxed);
+            if pane.recursive != want {
+                pane.recursive = want;
+                pane.dirty = true;
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(was_open_id, filter_open));
         // The field slides open, and slides shut again when it closes empty.
         let slide = ui.ctx().animate_bool_with_time(filter_open_id(pane).with("slide"), filter_open, 0.14);
         let filter_w = BTN + (FILTER_W - BTN) * slide;
@@ -329,7 +341,23 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         let resp = if cut { resp.on_hover_text(&c.label) } else { resp };
         if resp.clicked() {
             cmds.push(Cmd::Navigate(c.path.clone()));
+        } else if resp.middle_clicked() {
+            cmds.push(Cmd::OpenInNewTab(c.path.clone()));
         }
+        resp.context_menu(|ui| {
+            if ui.button("Open").clicked() {
+                cmds.push(Cmd::Navigate(c.path.clone()));
+                ui.close();
+            }
+            if ui.button("Open in new tab").clicked() {
+                cmds.push(Cmd::OpenInNewTab(c.path.clone()));
+                ui.close();
+            }
+            if ui.button("Open in new window").clicked() {
+                cmds.push(Cmd::OpenInNewWindow(c.path.clone()));
+                ui.close();
+            }
+        });
         x += w;
         let cr = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(chev, rect.height() - 6.0));
         let cresp = ui.interact(cr, ui.id().with(("crumb_chev", i)), Sense::click());

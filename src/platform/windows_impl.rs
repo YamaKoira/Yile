@@ -324,11 +324,60 @@ pub fn open_with(path: &Path) -> Res<()> {
     open_with_flags(path, 0x1 | 0x4) // OAIF_ALLOW_REGISTRATION | OAIF_EXEC
 }
 
-/// Properties' "Change…": Windows' own "How do you want to open .xyz files from now on?" (the choice is Windows' to
-/// record, as with Explorer's Change button). Doesn't open the file.
+/// The undocumented interface behind Explorer's own Properties "Change…" button (Chromium uses it the same way to
+/// open "Select a default app for .pdf files"). SHOpenWithDialog, whatever its flags, only got Windows 10/11's
+/// "To change your default apps, go to Settings" box.
+#[allow(non_snake_case)]
+#[windows::core::interface("6A283FE2-ECFA-4599-91C4-E80957137B26")]
+unsafe trait IOpenWithLauncher: windows::core::IUnknown {
+    unsafe fn Launch(&self, parent: HWND, path: PCWSTR, flags: i32) -> windows::core::HRESULT;
+}
+
+/// The "Execute Unknown" class that hosts the picker: Windows names it in the registry; this is its usual value.
+fn open_with_launcher_clsid() -> windows::core::GUID {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(key: isize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, len: *mut u32) -> i32;
+    }
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x2;
+    let subkey = wide("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OpenWith");
+    let value = wide("OpenWithLauncher");
+    let mut buf = [0u16; 64];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: the buffers outlive the call and `len` is the byte size of `buf`.
+    let ok = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut c_void, &mut len) } == 0;
+    let parsed = ok
+        .then(|| {
+            let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            let text: String = String::from_utf16_lossy(&buf[..end]).chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            (text.len() == 32).then(|| u128::from_str_radix(&text, 16).ok()).flatten()
+        })
+        .flatten();
+    windows::core::GUID::from_u128(parsed.unwrap_or(0xe44e9428_bdbc_4987_a099_40dc8fd255e7))
+}
+
+/// Properties' "Change…": Windows' own "Select a default app for .jpg files" (Windows 11) / "How do you want to open
+/// .jpg files from now on?" (Windows 10). Windows records the choice itself. Doesn't open the file.
 pub fn change_default_app(path: &Path) -> Res<()> {
-    // OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_FORCE_REGISTRATION
-    open_with_flags(path, 0x1 | 0x2 | 0x20)
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    if ext.is_empty() {
+        return Err("Files without an extension have no default app.".into());
+    }
+    let owner = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let launched = unsafe {
+        CoCreateInstance::<_, IOpenWithLauncher>(&open_with_launcher_clsid(), None, windows::Win32::System::Com::CLSCTX_LOCAL_SERVER).ok().map(|launcher| {
+            let ext_w = wide(&ext);
+            // 0x2004: the flags Chromium found to give exactly this dialog.
+            launcher.Launch(owner, PCWSTR(ext_w.as_ptr()), 0x2004).is_ok()
+        })
+    };
+    if launched == Some(true) {
+        return Ok(());
+    }
+    // Not available (an older or trimmed Windows): the "How do you want to open this file?" picker, which also
+    // opens the file once chosen.
+    open_with(path)
 }
 
 /// The name of the app that opens files of this type by default ("Photos", "Yuva"...).
@@ -1130,8 +1179,10 @@ pub fn native_drag(_hwnd: isize, paths: &[PathBuf], label: &str, accent: [u8; 3]
             }
         }
         let mut effect = DROPEFFECT(0);
+        OWN_DRAG.store(true, Ordering::Relaxed);
         toggle::begin();
         let hr = DoDragDrop(&data, &source, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &mut effect);
+        OWN_DRAG.store(false, Ordering::Relaxed);
         toggle::end();
         if hr == windows::Win32::Foundation::DRAGDROP_S_DROP {
             Ok(if effect == DROPEFFECT_MOVE {
@@ -1395,6 +1446,28 @@ fn info(paths: Vec<PathBuf>, pt: &POINTL, keys: MODIFIERKEYS_FLAGS, is_url: bool
 #[implement(IDropTarget)]
 struct ExtTarget;
 
+/// Yile's own drag out of the window is running (Windows' drag loop; Yile's frames are paused meanwhile).
+static OWN_DRAG: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static DROP_HELPER: std::cell::OnceCell<Option<windows::Win32::UI::Shell::IDropTargetHelper>> = const { std::cell::OnceCell::new() };
+}
+
+/// While Yile's own drag comes back over the window, Yile can't redraw (Windows' drag loop holds the thread), so its
+/// "2 items" label would vanish. Letting the shell draw the drag image over Yile too keeps the label with the cursor.
+/// Drags from other apps keep Yile's own label only (no doubled picture).
+fn with_helper(f: impl FnOnce(&windows::Win32::UI::Shell::IDropTargetHelper)) {
+    if !OWN_DRAG.load(Ordering::Relaxed) {
+        return;
+    }
+    DROP_HELPER.with(|cell| {
+        let helper = cell.get_or_init(|| unsafe { CoCreateInstance(&windows::Win32::UI::Shell::CLSID_DragDropHelper, None, CLSCTX_ALL).ok() });
+        if let Some(h) = helper {
+            f(h);
+        }
+    });
+}
+
 impl IDropTarget_Impl for ExtTarget_Impl {
     fn DragEnter(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let (mut paths, mut is_url, mut accept) = (Vec::new(), false, false);
@@ -1418,6 +1491,13 @@ impl IDropTarget_Impl for ExtTarget_Impl {
         }
         EXT.lock().unwrap().events.push(ExtEvent::Hover(info(paths, pt, keys, is_url, false)));
         unsafe { *effect = pick_effect(keys) };
+        if let Some(d) = data {
+            let p = POINT { x: pt.x, y: pt.y };
+            let eff = unsafe { *effect };
+            with_helper(|h| unsafe {
+                let _ = h.DragEnter(hwnd_of(EXT_HWND.load(Ordering::Relaxed)), d, &p, eff);
+            });
+        }
         wake_ui();
         Ok(())
     }
@@ -1433,11 +1513,19 @@ impl IDropTarget_Impl for ExtTarget_Impl {
             }
         }
         unsafe { *effect = pick_effect(keys) };
+        let p = POINT { x: pt.x, y: pt.y };
+        let eff = unsafe { *effect };
+        with_helper(|h| unsafe {
+            let _ = h.DragOver(&p, eff);
+        });
         wake_ui();
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
+        with_helper(|h| unsafe {
+            let _ = h.DragLeave();
+        });
         let mut st = EXT.lock().unwrap();
         st.paths.clear();
         st.accept = false;
@@ -1479,6 +1567,12 @@ impl IDropTarget_Impl for ExtTarget_Impl {
             st.launch = false;
         }
         unsafe { *effect = eff };
+        if let Some(d) = data {
+            let p = POINT { x: pt.x, y: pt.y };
+            with_helper(|h| unsafe {
+                let _ = h.Drop(d, &p, eff);
+            });
+        }
         wake_ui();
         Ok(())
     }
