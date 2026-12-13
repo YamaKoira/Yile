@@ -327,11 +327,18 @@ pub fn open_with(path: &Path) -> Res<()> {
 /// The undocumented interface behind Explorer's own Properties "Change…" button (Chromium uses it the same way to
 /// open "Select a default app for .pdf files"). SHOpenWithDialog, whatever its flags, only got Windows 10/11's
 /// "To change your default apps, go to Settings" box.
-#[allow(non_snake_case)]
-#[windows::core::interface("6A283FE2-ECFA-4599-91C4-E80957137B26")]
-unsafe trait IOpenWithLauncher: windows::core::IUnknown {
-    unsafe fn Launch(&self, parent: HWND, path: PCWSTR, flags: i32) -> windows::core::HRESULT;
+/// (In its own module only so its Windows-style method name can be allowed: the interface macro takes no other
+/// attributes on the trait.)
+mod open_with_launcher {
+    #![allow(non_snake_case)]
+    use windows::{core::PCWSTR, Win32::Foundation::HWND};
+
+    #[windows::core::interface("6A283FE2-ECFA-4599-91C4-E80957137B26")]
+    pub(super) unsafe trait IOpenWithLauncher: windows::core::IUnknown {
+        pub(super) unsafe fn Launch(&self, parent: HWND, path: PCWSTR, flags: i32) -> windows::core::HRESULT;
+    }
 }
+use open_with_launcher::IOpenWithLauncher;
 
 /// The "Execute Unknown" class that hosts the picker: Windows names it in the registry; this is its usual value.
 fn open_with_launcher_clsid() -> windows::core::GUID {
