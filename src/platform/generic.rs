@@ -119,6 +119,11 @@ pub fn ext_drag_set_launch(_on: bool) {}
 /// Linux: egui's own Focus command does this (see app.rs, take_handed_over).
 pub fn raise_window() {}
 
+/// Windows shortcuts only; a symlink to a folder is already a folder here.
+pub fn shortcut_folder(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
 /// Not known before the window exists here; "Start centered" then keeps the size as it is.
 pub fn primary_work_area() -> Option<(f32, f32)> {
     None

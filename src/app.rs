@@ -982,12 +982,16 @@ impl YileApp {
             Cmd::Open(p) => {
                 if p.is_dir() {
                     self.nav(p);
+                } else if let Some(dir) = platform::shortcut_folder(&p) {
+                    // A shortcut to a folder: go there, like any folder.
+                    self.nav(dir);
                 } else {
                     let r = platform::open_path(&p);
                     self.check(r);
                 }
             }
             Cmd::OpenInNewTab(p) => {
+                let p = platform::shortcut_folder(&p).unwrap_or(p);
                 let view = self.ws.pane().view.clone();
                 self.ws.open_tab(p, view, &self.scanner, false);
             }

@@ -288,6 +288,32 @@ pub fn primary_work_area() -> Option<(f32, f32)> {
     }
 }
 
+/// Where a shortcut (.lnk) points, if that's a folder on a local drive: opening it then browses there in Yile
+/// instead of starting a new Explorer or Yile window. Shortcuts to programs, files, network places or Control Panel
+/// items give None and are opened as before.
+pub fn shortcut_folder(path: &Path) -> Option<PathBuf> {
+    use windows::Win32::{
+        System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ},
+        UI::Shell::{IShellLinkW, ShellLink},
+    };
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return None;
+    }
+    let _com = Com::new();
+    // SAFETY: COM calls on interfaces we created; `buf` is sized for the longest path Windows allows.
+    let target = unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(&h(path), STGM_READ).ok()?;
+        let mut buf = vec![0u16; 32768];
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        // Empty: a shortcut to something that isn't a file at all (Control Panel, This PC...).
+        (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len])))?
+    };
+    (!is_network_path(&target) && target.is_dir()).then_some(target)
+}
+
 pub fn open_path(path: &Path) -> Res<()> {
     shell_execute(w!("open"), path)
 }

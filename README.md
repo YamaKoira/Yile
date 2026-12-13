@@ -62,6 +62,7 @@ What it is:
 **Windows**
 - `make-default.bat` makes Yile open the folders and drives that other programs open (`restore-default.bat` gives
   them back to Explorer). Explorer's own Win+E and taskbar stay Explorer.
+- Shortcuts (`.lnk`) to folders open right there in Yile, like any folder; shortcuts to programs still start them.
 - "Open in Yile" in the right-click menu of folders, folder backgrounds and drives.
 - `yile --tab <path>` opens the path in a new tab of the Yile that's already running and brings it to the front. If
   the path is a file, Yile opens its folder with the file selected. This is how Reynard, Niffler and Yarn show their
