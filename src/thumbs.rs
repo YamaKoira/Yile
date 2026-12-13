@@ -12,7 +12,7 @@ use std::{
         mpsc::{channel, Receiver},
         Arc, Condvar, Mutex, OnceLock,
     },
-    time::UNIX_EPOCH,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 pub const THUMB_PX: u32 = 256;
@@ -56,8 +56,56 @@ struct Done {
 struct Shared {
     pending: HashMap<PathBuf, (u64, Req)>,
     running: HashSet<PathBuf>,
+    /// Files something else still had open for writing (a copy arriving): tried again after this.
+    later: HashMap<PathBuf, Instant>,
     on_drive: bool,
 }
+
+// ---- hands off: files a file operation is about to move, copy or delete ----------------------------------------
+//
+// Reading a file for its thumbnail keeps it open for a moment (ffmpeg for videos: it opens files so they can't be
+// moved or deleted meanwhile). A move started right then fails with "the file is in use" and leaves that one file
+// behind. So Yile's own operations first mark what they touch: no thumbnail starts there, a running ffmpeg on it is
+// stopped, and the operation waits for the rest to let go.
+
+static BUSY: Mutex<Vec<(u64, Vec<PathBuf>)>> = Mutex::new(Vec::new());
+
+fn is_busy(path: &Path) -> bool {
+    BUSY.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, ps)| ps.iter().any(|b| path.starts_with(b)))
+}
+
+/// Keeps thumbnails away from `paths` (and everything inside them) until dropped.
+pub struct HandsOff(u64);
+
+impl Drop for HandsOff {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// Marks `paths` hands-off and waits (a few seconds at most) for thumbnails already being made from anything in
+/// them to let go. Keep the result alive for as long as the operation runs.
+pub fn let_go(paths: Vec<PathBuf>) -> HandsOff {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let until = Instant::now() + Duration::from_secs(5);
+    if let Some(shared) = SHARED.get() {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner()).push((id, paths.clone()));
+        while Instant::now() < until {
+            let busy = shared.0.lock().unwrap_or_else(|e| e.into_inner()).running.iter().any(|r| paths.iter().any(|p| r.starts_with(p)));
+            if !busy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    } else {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner()).push((id, paths));
+    }
+    HandsOff(id)
+}
+
+/// The workers' shared state, for let_go (one Thumbs per process).
+static SHARED: OnceLock<Arc<(Mutex<Shared>, Condvar)>> = OnceLock::new();
 
 struct Entry {
     tex: TextureHandle,
@@ -81,6 +129,7 @@ pub struct Thumbs {
 impl Thumbs {
     pub fn new(wake: Wake) -> Self {
         let shared = Arc::new((Mutex::new(Shared { on_drive: true, ..Default::default() }), Condvar::new()));
+        let _ = SHARED.set(shared.clone());
         let (tx, rx) = channel();
         for i in 0..WORKERS {
             let (shared, tx, wake) = (shared.clone(), tx.clone(), wake.clone());
@@ -89,6 +138,8 @@ impl Thumbs {
                     let (lock, cv) = &*shared;
                     let mut g = lock.lock().unwrap();
                     loop {
+                        // Files a file operation is working on wait until it's done (they're asked for again).
+                        g.pending.retain(|k, _| !is_busy(k));
                         // Newest request first: that's what is on screen right now.
                         let pick = g.pending.iter().max_by_key(|(_, (frame, _))| *frame).map(|(k, _)| k.clone());
                         if let Some(k) = pick {
@@ -99,8 +150,19 @@ impl Thumbs {
                         g = cv.wait(g).unwrap();
                     }
                 };
+                // Still being written (a copy arriving): don't hold it open now, try again in a moment.
+                if crate::platform::being_written(&req.path) {
+                    let mut g = shared.0.lock().unwrap();
+                    g.running.remove(&req.path);
+                    g.later.insert(req.path.clone(), Instant::now() + Duration::from_millis(1500));
+                    continue;
+                }
                 let img = make(&req, on_drive).map(|i| (i.width() as usize, i.height() as usize, i.into_raw()));
                 shared.0.lock().unwrap().running.remove(&req.path);
+                // Stopped because a file operation wanted it: not a failure, it's asked for again afterwards.
+                if img.is_none() && is_busy(&req.path) {
+                    continue;
+                }
                 if tx.send(Done { path: req.path, stamp: req.stamp, img }).is_err() {
                     return;
                 }
@@ -162,10 +224,19 @@ impl Thumbs {
         if self.failed.get(&e.path) == Some(&stamp) {
             return None;
         }
+        if is_busy(&e.path) {
+            return None;
+        }
         let (lock, cv) = &*self.shared;
         let mut g = lock.lock().unwrap();
         if g.running.contains(&e.path) {
             return None;
+        }
+        if let Some(&t) = g.later.get(&e.path) {
+            if Instant::now() < t {
+                return None;
+            }
+            g.later.remove(&e.path);
         }
         let frame = self.frame;
         let entry = g.pending.entry(e.path.clone()).or_insert_with(|| (frame, Req { path: e.path.clone(), source, stamp }));
@@ -409,6 +480,9 @@ fn ffmpeg() -> Option<&'static PathBuf> {
     .as_ref()
 }
 
+/// The longest one video thumbnail may take: a file ffmpeg chokes on must not stay open (and unmovable) for good.
+const FFMPEG_LIMIT: Duration = Duration::from_secs(15);
+
 fn ffmpeg_frame(path: &Path) -> Option<RgbaImage> {
     let exe = ffmpeg()?;
     for seek in [Some("1"), None] {
@@ -418,17 +492,42 @@ fn ffmpeg_frame(path: &Path) -> Option<RgbaImage> {
             cmd.args(["-ss", s]);
         }
         cmd.arg("-i").arg(path).args(["-frames:v", "1", "-vf", "scale=192:192:force_original_aspect_ratio=decrease", "-f", "image2pipe", "-vcodec", "png", "-"]);
-        cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        if let Ok(out) = cmd.output() {
-            if !out.stdout.is_empty() {
-                if let Ok(img) = image::load_from_memory(&out.stdout) {
-                    return Some(img.to_rgba8());
+        let Ok(mut child) = cmd.spawn() else { return None };
+        // Read its output on the side (a full pipe would stall it), and stop it when a file operation wants the file
+        // or it takes too long: while it runs, the video can't be moved or deleted.
+        let mut out = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(o) = out.as_mut() {
+                let _ = std::io::Read::read_to_end(o, &mut buf);
+            }
+            buf
+        });
+        let start = Instant::now();
+        let finished = loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break true,
+                Ok(None) if start.elapsed() < FFMPEG_LIMIT && !is_busy(path) => std::thread::sleep(Duration::from_millis(15)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
                 }
+            }
+        };
+        let bytes = reader.join().unwrap_or_default();
+        if !finished {
+            return None;
+        }
+        if !bytes.is_empty() {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                return Some(img.to_rgba8());
             }
         }
     }
@@ -498,6 +597,17 @@ fn write_cache(dir: &Path, key: &str, img: &RgbaImage) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hands_off_covers_folders_and_ends_when_dropped() {
+        let dir = std::env::temp_dir().join("yile-handsoff");
+        {
+            let _h = let_go(vec![dir.clone()]);
+            assert!(is_busy(&dir.join("sub/video.mp4")));
+            assert!(!is_busy(&std::env::temp_dir().join("yile-handsoff-other")));
+        }
+        assert!(!is_busy(&dir.join("sub/video.mp4")));
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn desktop_launchers_find_their_icon() {

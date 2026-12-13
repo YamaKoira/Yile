@@ -1353,6 +1353,22 @@ pub fn ext_drag_set_launch(on: bool) {
     EXT.lock().unwrap().launch = on;
 }
 
+// ---- files still being written ------------------------------------------------------------------------------------
+
+/// Something has the file open for writing right now (a copy still arriving, a download): asking to open it while
+/// refusing other writers fails with a sharing violation then. The check holds the file for a moment only, and lets
+/// it be moved or deleted meanwhile.
+pub fn being_written(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_DELETE: u32 = 4;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path) {
+        Ok(_) => false,
+        Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
+    }
+}
+
 // ---- hidden folders, shell thumbnails ----------------------------------------------------------------------------
 
 pub fn hide_path(path: &Path) {

@@ -369,6 +369,8 @@ pub fn plan(items: &[Item], simple: Option<&str>, rules: &Rules, finder: &Finder
 /// changes work. If the first step fails, everything done so far is put back and nothing changes. Returns the pairs
 /// that were renamed and the errors.
 pub fn run(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
+    // Thumbnails let go of these first: a video being read for its picture can't be renamed meanwhile.
+    let _hands_off = crate::thumbs::let_go(pairs.iter().map(|(from, _)| from.clone()).collect());
     let mut errors = Vec::new();
     let mut parked: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new(); // (from, tmp, to)
     let stamp = std::process::id();

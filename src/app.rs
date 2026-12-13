@@ -308,6 +308,13 @@ impl YileApp {
         };
         let (tx, wake, hwnd) = (self.op_tx.clone(), self.wake.clone(), self.hwnd);
         let _ = std::thread::Builder::new().name("yile-op".into()).spawn(move || {
+            // Thumbnails let go of what this moves, copies or deletes first (and keep away from what arrives), so
+            // nothing is "in use" by Yile itself while it runs.
+            let mut hands: Vec<PathBuf> = req.sources.clone();
+            if let Some(d) = &req.dest {
+                hands.extend(req.sources.iter().filter_map(|s| s.file_name()).map(|n| d.join(n)));
+            }
+            let _hands_off = crate::thumbs::let_go(hands);
             let names = |d: &std::path::Path| -> HashSet<std::ffi::OsString> { std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default() };
             let (error, created) = if req.kind.is_yile_trash_op() {
                 match crate::files::ops::run_trash_op(&req, progress.as_deref()) {
@@ -1597,7 +1604,10 @@ impl YileApp {
                     self.toast("Can't undo the rename: the file has changed since.", true);
                 } else if from.exists() && !from.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy()) {
                     self.toast("Can't undo the rename: the old name is taken now.", true);
-                } else if let Err(e) = std::fs::rename(&to, &from) {
+                } else if let Err(e) = {
+                    let _hands_off = crate::thumbs::let_go(vec![to.clone()]);
+                    std::fs::rename(&to, &from)
+                } {
                     self.toast(format!("Can't undo the rename: {e}"), true);
                 } else {
                     if from.is_dir() {
@@ -1724,7 +1734,10 @@ impl YileApp {
                     self.toast("Can't redo the rename: the file has changed since.", true);
                 } else if to.exists() && !from.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy()) {
                     self.toast("Can't redo the rename: the name is taken now.", true);
-                } else if let Err(e) = std::fs::rename(&from, &to) {
+                } else if let Err(e) = {
+                    let _hands_off = crate::thumbs::let_go(vec![from.clone()]);
+                    std::fs::rename(&from, &to)
+                } {
                     self.toast(format!("Can't redo the rename: {e}"), true);
                 } else {
                     if to.is_dir() {
@@ -2029,7 +2042,11 @@ impl YileApp {
             }
             return;
         }
-        match std::fs::rename(&from, &to) {
+        let renamed = {
+            let _hands_off = crate::thumbs::let_go(vec![from.clone()]);
+            std::fs::rename(&from, &to)
+        };
+        match renamed {
             Ok(()) => {
                 if to.is_dir() {
                     crate::foldericons::follow_move(&from, &to);

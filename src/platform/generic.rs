@@ -90,6 +90,11 @@ pub fn clipboard_has_files() -> bool {
 
 pub fn hide_path(_path: &Path) {}
 
+/// Linux has no share modes to tell from: files are never "in use" there.
+pub fn being_written(_path: &Path) -> bool {
+    false
+}
+
 pub fn shell_thumbnail(_path: &Path, _px: u32) -> Option<image::RgbaImage> {
     None
 }
