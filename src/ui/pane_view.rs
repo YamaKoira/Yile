@@ -1023,8 +1023,12 @@ fn folder_is_loose(env: &PaneEnv, e: &crate::model::FileEntry) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn rename_editor(ui: &mut Ui, base: egui::Id, area: Rect, centered: bool, font: FontId, r: &mut Rename, is_dir: bool, evs: &mut Vec<Ev>) {
     let id = base.with("rename_edit");
-    let galley = ui.painter().layout_no_wrap(if r.text.is_empty() { "W".into() } else { r.text.clone() }, font.clone(), Color32::WHITE);
     let (mx, my) = (4.0, 2.0);
+    if centered {
+        icon_rename_editor(ui, id, area, font, r, is_dir, evs, mx, my);
+        return;
+    }
+    let galley = ui.painter().layout_no_wrap(if r.text.is_empty() { "W".into() } else { r.text.clone() }, font.clone(), Color32::WHITE);
     let h = (galley.size().y + 2.0 * my + 2.0).min(area.height());
     // Icons: the tile's width with the name centred (a box hugging a short name looked cramped under a big icon).
     // Rows: the name plus room to type, growing as you type.
@@ -1052,6 +1056,52 @@ fn rename_editor(ui: &mut Ui, base: egui::Id, area: Rect, centered: bool, font: 
         return;
     }
     let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+    if esc {
+        evs.push(Ev::RenameCancel);
+    } else if enter || resp.lost_focus() {
+        evs.push(Ev::RenameCommit(r.text.clone()));
+    }
+}
+
+/// Icons view: the tile's width, wrapping the name over as many lines as it needs (growing downward, above the
+/// tiles below it) so a long name is shown whole while it's edited, instead of running out of a one-line box.
+#[allow(clippy::too_many_arguments)]
+fn icon_rename_editor(ui: &mut Ui, id: egui::Id, area: Rect, font: FontId, r: &mut Rename, is_dir: bool, evs: &mut Vec<Ev>, mx: f32, my: f32) {
+    let wrap_w = (area.width() - 2.0 * mx).max(20.0);
+    let galley = ui.painter().layout(if r.text.is_empty() { "W".into() } else { r.text.clone() }, font.clone(), Color32::WHITE, wrap_w);
+    let size = vec2(area.width(), galley.size().y + 2.0 * my + 2.0);
+    // Enter finishes, as in the other views (in a multi-line box it would add a line break).
+    let focused = ui.memory(|m| m.has_focus(id));
+    let enter = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let resp = egui::Area::new(id.with("float"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(area.min)
+        .show(ui.ctx(), |ui| {
+            ui.add_sized(
+                size,
+                egui::TextEdit::multiline(&mut r.text)
+                    .id(id)
+                    .font(font)
+                    .margin(Margin::symmetric(mx as i8, my as i8))
+                    .horizontal_align(egui::Align::Center)
+                    .desired_width(wrap_w)
+                    .desired_rows(1),
+            )
+        })
+        .inner;
+    // A name has no line breaks (a pasted one could bring some).
+    r.text.retain(|c| c != '\n' && c != '\r');
+    if r.fresh {
+        resp.request_focus();
+        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let end = stem_len(&r.original, is_dir);
+            st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(end))));
+            st.store(ui.ctx(), id);
+        }
+        r.fresh = false;
+        return;
+    }
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if esc {
         evs.push(Ev::RenameCancel);
     } else if enter || resp.lost_focus() {
