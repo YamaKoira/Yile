@@ -7,7 +7,7 @@ use crate::{
 };
 use eframe::egui::Pos2;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, Ordering}, Arc},
@@ -115,6 +115,9 @@ pub struct Pane {
     pub rename: Option<Rename>,
     pub reveal: bool,
     pub pending_select: Option<String>,
+    /// Per folder: the item the cursor was on when we left it, so coming back (Back, a breadcrumb, a bookmark)
+    /// lands on it again instead of at the top with nothing selected.
+    pub left_on: HashMap<PathBuf, String>,
     /// Select these (ids) once the folder is reloaded (after a batch rename).
     pub pending_select_many: Vec<String>,
     pub pending_rename: bool,
@@ -205,6 +208,7 @@ impl Pane {
             rename: None,
             reveal: false,
             pending_select: None,
+            left_on: HashMap::new(),
             pending_select_many: Vec::new(),
             pending_rename: false,
             layout: LayoutCache::default(),
@@ -248,6 +252,25 @@ impl Pane {
         if record {
             self.history.visit(self.dir.clone());
         }
+        // Remember where we were in the folder we're leaving (search results aren't the folder's own items).
+        if self.search.is_none() {
+            if let Some(c) = self.cursor.clone().or_else(|| self.selected.iter().next().cloned()) {
+                if self.left_on.len() > 500 {
+                    self.left_on.clear();
+                }
+                self.left_on.insert(self.dir.clone(), c);
+            }
+        }
+        // Going to a folder above this one: the subfolder we came out of. Elsewhere: what we were on last time.
+        // Callers that want something else selected set pending_select after this.
+        let came_from = self
+            .dir
+            .strip_prefix(&dir)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .or_else(|| self.left_on.get(&dir).cloned());
         self.dir = dir;
         self.filter.clear();
         self.end_search_state();
@@ -260,15 +283,13 @@ impl Pane {
         self.listing.clear();
         self.layout = LayoutCache::default();
         self.start_scan(sc, false);
+        self.pending_select = came_from;
         Ok(())
     }
 
     pub fn go_up(&mut self, sc: &Scanner) -> Result<(), String> {
         let Some(parent) = self.dir.parent().map(Path::to_path_buf) else { return Ok(()) };
-        let came_from = self.dir.file_name().map(|n| n.to_string_lossy().into_owned());
-        self.go(parent, sc, true)?;
-        self.pending_select = came_from;
-        Ok(())
+        self.go(parent, sc, true)
     }
 
     pub fn go_back(&mut self, sc: &Scanner) -> Result<(), String> {
@@ -852,6 +873,20 @@ mod tests {
         p.go_back(&sc).unwrap();
         pump(&mut p, &sc, &rx);
         assert_eq!(p.dir, root.join("child"));
+        // Back out of a deeper folder (not Up): still lands on the folder we came out of.
+        std::fs::create_dir_all(root.join("child/deep/deeper")).unwrap();
+        p.go(root.join("child/deep/deeper"), &sc, true).unwrap();
+        pump(&mut p, &sc, &rx);
+        p.go(root.clone(), &sc, true).unwrap();
+        pump(&mut p, &sc, &rx);
+        assert!(p.selected.contains("child"));
+        // Back to a folder that isn't above: lands on what the cursor was on when we left it.
+        p.go_back(&sc).unwrap();
+        pump(&mut p, &sc, &rx);
+        p.go_back(&sc).unwrap();
+        pump(&mut p, &sc, &rx);
+        assert_eq!(p.dir, root.join("child"));
+        assert!(p.selected.contains("deep"));
         assert!(p.go(root.join("nope"), &sc, true).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
