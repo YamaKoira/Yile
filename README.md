@@ -99,7 +99,8 @@ It's a toolbar button with your last 10 downloads, a bit denser than Firefox's o
 - Pictures, videos and programs get their real thumbnails and icons.
 - Clear, Show all downloads, and a toolbar icon that's orange while downloading, green when done and red when
   something failed.
-- Optionally, downloads from Reynard (yt-dlp) and Niffler (gallery-dl) too, mixed in by time.
+- Optionally, downloads from [Reynard](https://github.com/YamaKoira/Reynard) ([yt-dlp](https://github.com/yt-dlp/yt-dlp)) and
+  [Niffler](https://github.com/YamaKoira/Niffler) ([gallery-dl](https://github.com/mikf/gallery-dl)) too, mixed in by time.
 
 Firefox's own download panel and Save As window are untouched; Yarn sits beside them. See
 [yarn/README.md](yarn/README.md) for the details and for the test copy (`yarn-dev.bat`) that needs no signing.
