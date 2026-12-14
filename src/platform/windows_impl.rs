@@ -1207,6 +1207,51 @@ pub fn native_drag(_hwnd: isize, paths: &[PathBuf], label: &str, accent: [u8; 3]
     }
 }
 
+/// `yile --drag`: the mouse button was pressed in another program (Yarn's list in Firefox) and is still held. That
+/// press never reached this thread, so Windows' drag loop would think the button is up and drop at once. Mark it as
+/// held in this thread's key state first; the real release then ends the drag as usual.
+pub fn native_drag_held(paths: &[PathBuf], label: &str, accent: [u8; 3]) -> Res<DragOutcome> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetKeyboardState(state: *mut u8) -> i32;
+        fn SetKeyboardState(state: *const u8) -> i32;
+    }
+    const VK_LBUTTON: usize = 0x01;
+    if left_button_down() {
+        let mut state = [0u8; 256];
+        // SAFETY: the buffer is the 256 bytes these calls expect.
+        unsafe {
+            if GetKeyboardState(state.as_mut_ptr()) != 0 {
+                state[VK_LBUTTON] |= 0x80;
+                SetKeyboardState(state.as_ptr());
+            }
+        }
+    }
+    native_drag(0, paths, label, accent)
+}
+
+/// The left mouse button is physically held down right now (anywhere, in any program).
+pub fn left_button_down() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(vk: i32) -> i16;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    // SAFETY: plain Win32 calls. With swapped buttons the "left" one is VK_RBUTTON.
+    unsafe {
+        let vk = if GetSystemMetrics(23 /* SM_SWAPBUTTON */) != 0 { 0x02 } else { 0x01 };
+        GetAsyncKeyState(vk) < 0
+    }
+}
+
+/// Where the mouse is, in screen pixels.
+pub fn cursor_px() -> Option<(f32, f32)> {
+    let mut pt = POINT::default();
+    // SAFETY: plain Win32 call writing into `pt`.
+    unsafe { GetCursorPos(&mut pt).ok()? };
+    Some((pt.x as f32, pt.y as f32))
+}
+
 // ---- drops from other applications -------------------------------------------------------------------------------
 
 use super::{ExtDragInfo, ExtEvent};

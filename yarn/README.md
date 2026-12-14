@@ -10,6 +10,14 @@ denser than Firefox's own panel, and uses Yile where Firefox would use Explorer.
 - **Clear** removes finished, failed and cancelled downloads from Firefox's list (the files stay where they are),
   like Firefox's own "Clear Downloads".
 - **Show all downloads** opens Firefox's downloads page.
+- **Drag a finished download** out of the list into another program: a browser tab (VirusTotal), Explorer, Yile, a
+  chat app. A Niffler gallery of several files drags its folder; everything else drags the file. A web page can't
+  start a real file drag, so yarn-host starts `yile --drag <file>`: a small window under the mouse that carries the
+  drag on while the button is still held. If you let go too early (or Windows doesn't let the drag continue), the
+  window stays as a tile to drag from; Esc, a right-click or × closes it, and it closes by itself after 30 seconds
+  unused. Needs Yile installed.
+- With Reynard's downloads listed, one that saved several files (a playlist, a post with more than one video) shows one
+  entry per file ("2 of 3"), each opening and showing its own file (Reynard 0.8.12 or newer).
 - The **icon** is grey when idle, orange while downloading, green when something finished and red when something
   failed (green for 5 seconds, red for 10, like Reynard and Niffler).
 - Pictures: images and videos show a thumbnail and programs (.exe) their own icon, as in Explorer. Other files get
@@ -23,7 +31,7 @@ from Firefox's own panel still go to Explorer: add-ons can't change that.
 | Folder              | What                                                                                     |
 |---------------------|------------------------------------------------------------------------------------------|
 | `yarn/extension/`   | The Firefox add-on (Firefox only).                                                       |
-| `yarn/host/`        | `yarn-host.exe`, the small helper Firefox starts for the add-on: it opens files, starts `yile --tab <file>`, makes the file pictures and opens Firefox's downloads page (add-ons may not open `about:downloads` themselves). |
+| `yarn/host/`        | `yarn-host.exe`, the small helper Firefox starts for the add-on: it opens files, starts `yile --tab <file>` and `yile --drag <file>`, makes the file pictures and opens Firefox's downloads page (add-ons may not open `about:downloads` themselves). |
 
 `make-release.bat` builds `yarn-host.exe` together with `yile.exe` into `release\`, with the add-on packed as
 `release\Yarn-extension-<version>.zip`. Yarn's version follows Yile's.

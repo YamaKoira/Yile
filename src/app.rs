@@ -91,6 +91,19 @@ pub fn templates_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("Templates"))).unwrap_or_else(|| PathBuf::from("Templates"))
 }
 
+/// A split view being closed (F3 / the split button): drawn for a moment while it slides away.
+pub struct SplitClosing {
+    pub pane: crate::workspace::pane::Pane,
+    /// It was the left pane.
+    pub left: bool,
+    /// The divider's place when it was closed.
+    pub ratio: f32,
+    /// When it was closed (egui time, seconds).
+    pub started: f64,
+    /// The tab it belongs to.
+    pub tab: usize,
+}
+
 pub struct YileApp {
     pub settings: Settings,
     pub ws: Workspace,
@@ -146,6 +159,8 @@ pub struct YileApp {
     pub sidebar_width: f32,
     /// Split view: the left pane's share of the width.
     pub split_ratio: f32,
+    /// Split view being closed: the pane that goes slides out while the other one widens.
+    pub split_closing: Option<SplitClosing>,
     scanner: Scanner,
     scan_rx: Receiver<ScanEvent>,
     watcher: DirWatcher,
@@ -269,6 +284,7 @@ impl YileApp {
             pane_rects: Vec::new(),
             sidebar_width,
             split_ratio,
+            split_closing: None,
             scanner,
             scan_rx,
             watcher,
@@ -443,7 +459,9 @@ impl YileApp {
             // Copies and moves you started (not Ctrl+Z putting things back), even if they stopped partway.
             if r.request.record && matches!(r.request.kind, OpKind::Copy | OpKind::Move) {
                 if let Some(dest) = r.request.dest.clone() {
-                    self.reveal_pasted(&dest, &r.created);
+                    // A copy leaves the originals where they were: the folder they came from keeps them selected.
+                    let source_dir = r.request.sources.first().and_then(|p| p.parent()).filter(|_| r.request.kind == OpKind::Copy).map(std::path::Path::to_path_buf);
+                    self.reveal_pasted(&dest, &r.created, source_dir.as_deref());
                 }
             }
             if r.error.is_none() && r.request.kind == OpKind::Merge {
@@ -1179,6 +1197,8 @@ impl YileApp {
                 let sc = self.scanner.clone();
                 let tab = self.ws.tab_mut();
                 if tab.panes.len() == 1 {
+                    self.split_closing = None;
+                    let tab = self.ws.tab_mut();
                     let (dir, view) = (tab.panes[0].dir.clone(), tab.panes[0].view.clone());
                     let mut p = crate::workspace::pane::Pane::new(id, dir, view);
                     p.load(&sc);
@@ -1187,9 +1207,13 @@ impl YileApp {
                 } else {
                     let keep = tab.active.min(tab.panes.len() - 1);
                     let p = tab.panes.remove(keep);
+                    // With two panes, the one left over is the one that closes: keep it for the animation.
+                    let gone = (tab.panes.len() == 1).then(|| tab.panes.remove(0));
                     tab.panes.clear();
                     tab.panes.push(p);
                     tab.active = 0;
+                    let tab_index = self.ws.active;
+                    self.split_closing = gone.map(|pane| SplitClosing { pane, left: keep == 1, ratio: self.split_ratio, started: self.now, tab: tab_index });
                 }
             }
             Cmd::SwitchPane => {
@@ -1942,11 +1966,14 @@ impl YileApp {
     /// A copy or move finished (paste, drag and drop, a drop from another app, "to the other pane"): a pane showing
     /// where it went selects everything that arrived and goes to the last of it; a pane showing the folder above (it
     /// went into a subfolder) selects that subfolder. Only panes that already show it: nothing navigates anywhere.
-    fn reveal_pasted(&mut self, dest: &std::path::Path, created: &[PathBuf]) {
+    /// Selects what a copy or move brought into a folder, in every pane showing it (or the folder itself, in a pane
+    /// showing its parent). `keep`: the folder a copy came from; a pane there keeps its selection, unless the copy
+    /// landed in that same folder.
+    fn reveal_pasted(&mut self, dest: &std::path::Path, created: &[PathBuf], keep: Option<&std::path::Path>) {
         let names: Vec<String> = created.iter().filter(|p| p.parent() == Some(dest)).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
         let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned());
         for pane in self.ws.tab_mut().panes.iter_mut() {
-            if pane.search.is_some() {
+            if pane.search.is_some() || (keep == Some(pane.dir.as_path()) && pane.dir != dest) {
                 continue;
             }
             let want = if pane.dir == dest && !names.is_empty() {

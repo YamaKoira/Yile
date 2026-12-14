@@ -5,6 +5,7 @@ mod app;
 mod archive;
 mod cmd;
 mod config;
+mod dragtile;
 mod files;
 mod fontfix;
 mod foldericons;
@@ -85,6 +86,10 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     install_panic_hook();
+    // `yile --drag <path>...` (Yarn, through yarn-host): only a small window to drag the files from, not Yile itself.
+    if let Some(paths) = dragtile::paths_from_args() {
+        return dragtile::run(paths);
+    }
     // `--tab <path>`: a running Yile opens it in a new tab; only without one does this Yile open a window.
     if std::env::args_os().nth(1).is_some_and(|a| a == "--tab") {
         if let Some(path) = start_arg() {

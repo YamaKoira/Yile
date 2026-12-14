@@ -63,8 +63,36 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let min_ratio = (MIN_PANE / usable).min(0.5);
         let ratio = app.split_ratio.clamp(min_ratio, 1.0 - min_ratio);
         let left_w = (usable * ratio).round();
+        // Closing the split view: for a moment the remaining pane widens while the closed one slides out.
+        const CLOSE_SECS: f64 = 0.2;
+        let now = ctx.input(|i| i.time);
+        if app.split_closing.as_ref().is_some_and(|c| c.tab != app.ws.active || n != 1 || now - c.started >= CLOSE_SECS) {
+            app.split_closing = None;
+        }
+        // (the remaining pane's rect, the closing pane's rect) while it's animating
+        let closing_rects = app.split_closing.as_ref().map(|c| {
+            let t = ((now - c.started) / CLOSE_SECS).clamp(0.0, 1.0) as f32;
+            let e = 1.0 - (1.0 - t).powi(3); // ease out
+            let lw = (usable * c.ratio.clamp(min_ratio, 1.0 - min_ratio)).round();
+            let was_left = Rect::from_min_size(full.min, vec2(lw, full.height()));
+            let was_right = Rect::from_min_max(pos2(full.left() + lw + GAP, full.top()), full.max);
+            if c.left {
+                let keep_left = egui::lerp(was_right.left()..=full.left(), e);
+                let keep = Rect::from_min_max(pos2(keep_left, full.top()), full.max);
+                (keep, was_left.translate(vec2(keep_left - GAP - was_left.right(), 0.0)))
+            } else {
+                let keep_right = egui::lerp(was_left.right()..=full.right(), e);
+                let keep = Rect::from_min_max(full.min, pos2(keep_right, full.bottom()));
+                (keep, was_right.translate(vec2(keep_right + GAP - was_right.left(), 0.0)))
+            }
+        });
+        if closing_rects.is_some() {
+            ctx.request_repaint();
+        }
         for i in 0..n {
-            let rect = if n == 1 {
+            let rect = if let Some((keep, _)) = closing_rects {
+                keep
+            } else if n == 1 {
                 full
             } else if i == 0 {
                 Rect::from_min_size(full.min, vec2(left_w, full.height()))
@@ -82,6 +110,22 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             let out = pane_view::show(&mut child, pane, &mut env);
             if out.activate {
                 new_active = Some(i);
+            }
+        }
+        if let (Some((keep, gone)), Some(c)) = (closing_rects, app.split_closing.as_mut()) {
+            // The closing pane as it was, sliding away. It can't be used any more: clicks and drags go nowhere.
+            let clip = gone.intersect(full).intersect(ui.clip_rect());
+            if clip.width() > 0.5 {
+                let mut child = ui.new_child(UiBuilder::new().max_rect(gone));
+                child.set_clip_rect(clip);
+                child.disable();
+                let (mut no_cmds, mut no_drag) = (Vec::new(), None);
+                let mut env = pane_view::PaneEnv { cmds: &mut no_cmds, drag: &mut no_drag, cut: &app.cut, clip_has_files: false, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, loose: app.settings.loose_files, launch_drops: false, search_view: (!app.settings.search_view_default).then_some(app.settings.search_view), thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: false, split: true };
+                let _ = pane_view::show(&mut child, &mut c.pane, &mut env);
+            }
+            let x = if c.left { keep.left() - GAP / 2.0 } else { keep.right() + GAP / 2.0 };
+            if x > full.left() && x < full.right() {
+                ui.painter().line_segment([pos2(x, full.top()), pos2(x, full.bottom())], Stroke::new(1.0_f32, theme::border(&v)));
             }
         }
         if n > 1 {

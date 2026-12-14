@@ -290,7 +290,8 @@ browser.runtime.onMessage.addListener((msg) => {
     case "job":
       // open / reveal / kill / clear, sent to Reynard's or Niffler's own helper.
       if (!SOURCES[msg.src]) return Promise.resolve({ ok: false, error: "unknown" });
-      return ask(msg.src, msg.id != null ? { type: msg.action, id: msg.id } : { type: msg.action })
+      // `file`: which of a Reynard download's files (one entry each); Reynard before 0.8.12 ignores it.
+      return ask(msg.src, msg.id != null ? { type: msg.action, id: msg.id, ...(msg.file != null ? { file: msg.file } : {}) } : { type: msg.action })
         .then((r) => {
           jobs[msg.src].at = 0;
           return r;

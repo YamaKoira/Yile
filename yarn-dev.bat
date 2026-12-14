@@ -6,6 +6,9 @@ cd /d "%~dp0"
 rem =====================================================================
 rem  Builds a TEST copy of Yarn into dist-dev\ (next to this script):
 rem    dist-dev\yarn-host.exe   the helper, answering only to the test add-on
+rem    dist-dev\yile.exe        this Yile, for dragging downloads out
+rem                             (yile --drag); the helper uses the Yile
+rem                             next to it, not an older installed one
 rem    dist-dev\extension\      "Yarn (dev)", to load in about:debugging
 rem  and registers dist-dev\yarn-host.exe with Firefox as "yarn_host_dev"
 rem  (one HKCU registry key, no admin rights). The installed Yarn is left alone.
@@ -22,14 +25,16 @@ set "DEV_HOST=yarn_host_dev"
 
 if /I "%~1"=="remove" goto :remove
 
-echo == Building the test yarn-host ==
+echo == Building the test yarn-host and Yile ==
 set "YARN_EXT_ID=%DEV_EXT_ID%"
-cargo build --bin yarn-host
+cargo build --bin yarn-host --bin yile
 if errorlevel 1 goto :fail
 set "YARN_EXT_ID="
 
 if not exist dist-dev mkdir dist-dev
 copy /y target\debug\yarn-host.exe dist-dev\yarn-host.exe >nul
+if errorlevel 1 goto :busy
+copy /y target\debug\yile.exe dist-dev\yile.exe >nul
 if errorlevel 1 goto :busy
 
 echo == Making the test add-on ==
@@ -66,7 +71,7 @@ exit /b 0
 :busy
 echo.
 echo Couldn't replace dist-dev\yarn-host.exe: Firefox is probably talking to it right now.
-echo Close the Yarn popup and run this again in a moment.
+echo Close the Yarn popup (and a Yile drag window) and run this again in a moment.
 pause
 exit /b 1
 

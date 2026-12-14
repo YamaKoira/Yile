@@ -69,6 +69,9 @@ What it is:
 - `yile --tab <path>` opens the path in a new tab of the Yile that's already running and brings it to the front. If
   the path is a file, Yile opens its folder with the file selected. This is how Reynard, Niffler and Yarn show their
   downloads.
+- `yile --drag <path>...` opens only a small window under the mouse to drag those files into another program (it
+  carries on a drag that started elsewhere while the button is held, otherwise drag from it). Yarn uses it to drag
+  downloads out of its list.
 
 ## Keyboard
 

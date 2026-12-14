@@ -6,6 +6,8 @@
 //!   show  {path}    show it in Yile, selected and scrolled to (`yile --tab <file>`); Explorer if Yile is missing
 //!   icons {paths}   the file's own picture for the list: .exe icons, image and video thumbnails (Windows Shell)
 //!   downloads_page  Firefox's own "Show all downloads" page (add-ons may not open about:downloads themselves)
+//!   drag  {paths}   drag files out of Yarn's list into other programs: starts `yile --drag <paths>`, a small window
+//!                   under the mouse that carries on the drag (a web page can't start a real file drag itself)
 //!
 //! Only the Yarn add-on can start it: Firefox checks allowed_extensions in yarn_host.json (written by install.bat).
 
@@ -93,6 +95,28 @@ fn handle(msg: &Value) -> Value {
             }
             json!({"ok": true, "icons": icons})
         }
+        Some("drag") => {
+            let paths: Vec<PathBuf> = msg["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.exists())
+                .take(100)
+                .collect();
+            if paths.is_empty() {
+                return json!({"ok": false, "error": "The file isn't there anymore."});
+            }
+            match find_yile() {
+                Some(yile) => {
+                    let mut cmd = Command::new(yile);
+                    cmd.arg("--drag").args(&paths);
+                    done(start(cmd))
+                }
+                None => json!({"ok": false, "error": "Dragging out needs Yile: run Yile's install.bat."}),
+            }
+        }
         Some("downloads_page") => {
             let mut cmd = Command::new(browser_exe());
             cmd.args(["-new-tab", "about:downloads"]);
@@ -107,10 +131,27 @@ fn handle(msg: &Value) -> Value {
 /// Starts a program so that it outlives us: Firefox runs native hosts in a Windows "job" that can take down what
 /// they started, so break away from it (as Reynard does). Waits a moment for helpers like explorer.exe to hand the
 /// request over and exit.
+fn launch(cmd: Command) -> io::Result<()> {
+    let mut child = start_child(cmd)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+/// Starts a program that keeps running (the drag window) without waiting for it, so Yarn hears back at once.
+fn start(cmd: Command) -> io::Result<()> {
+    start_child(cmd).map(|_| ())
+}
+
 #[allow(unused_mut)]
-fn launch(mut cmd: Command) -> io::Result<()> {
+fn start_child(mut cmd: Command) -> io::Result<std::process::Child> {
     #[cfg(windows)]
-    let mut child = {
+    let child = {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
@@ -126,19 +167,12 @@ fn launch(mut cmd: Command) -> io::Result<()> {
         }
     };
     #[cfg(not(windows))]
-    let mut child = {
+    let child = {
         use std::process::Stdio;
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         cmd.spawn()?
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            _ => break,
-        }
-    }
-    Ok(())
+    Ok(child)
 }
 
 /// `yile --tab <file>`: the running Yile opens its folder in a new tab with the file selected (or a new window).
