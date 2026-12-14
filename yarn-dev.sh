@@ -19,15 +19,11 @@ if [ "${1:-}" = "remove" ]; then
     exit 0
 fi
 
-echo "== Building the test yarn-host and Yile =="
-# Yile goes next to the test helper too: yarn-host uses the Yile beside it (for dragging downloads out, yile --drag),
-# not an older installed one.
-YARN_EXT_ID="$DEV_EXT_ID" cargo build --bin yarn-host --bin yile
+echo "== Building the test yarn-host =="
+YARN_EXT_ID="$DEV_EXT_ID" cargo build --bin yarn-host
 mkdir -p dist-dev
 cp -f target/debug/yarn-host dist-dev/yarn-host.new
 mv -f dist-dev/yarn-host.new dist-dev/yarn-host
-cp -f target/debug/yile dist-dev/yile.new
-mv -f dist-dev/yile.new dist-dev/yile
 
 echo "== Making the test add-on =="
 rm -rf dist-dev/extension

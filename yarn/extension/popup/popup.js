@@ -9,9 +9,6 @@
 //   click: open it, folder button: show it in Yile, X: cancel. These go to Reynard's / Niffler's own helper, so they
 //   pick the same file their own popups do (Niffler: opens the first file, shows the last one). A Reynard download with
 //   several files (a playlist, a post with more than one video) gets one entry per file.
-// Dragging a finished entry out of the list drags the file into another program (a VirusTotal tab, Explorer...): a
-// Niffler gallery of several files drags its folder. yarn-host hands the drag to Yile (`yile --drag`), because a web
-// page can't start a real file drag.
 
 "use strict";
 
@@ -228,27 +225,8 @@ function makeTile(key) {
   cancel.title = "Cancel";
   cancel.appendChild(svg(CROSS));
   el.append(icw, txt, folder, cancel);
-  const t = { el, parts: { ic, badge, name, sub, bar, folder, cancel }, e: null, icon: "", press: null, dragged: false };
-  ic.draggable = false; // the picture would start the page's own (useless) drag
-  badge.draggable = false;
-  el.addEventListener("pointerdown", (ev) => {
-    t.dragged = false;
-    t.press = ev.button === 0 && !ev.target.closest("button") ? { x: ev.clientX, y: ev.clientY } : null;
-  });
-  el.addEventListener("pointermove", (ev) => {
-    if (!t.press || !(ev.buttons & 1)) return (t.press = null);
-    if (Math.hypot(ev.clientX - t.press.x, ev.clientY - t.press.y) < 6) return;
-    t.press = null;
-    const path = t.e && dragPath(t.e);
-    if (!path) return;
-    t.dragged = true; // no click (open) when the button comes up
-    startDrag(path);
-  });
-  el.addEventListener("pointerup", () => (t.press = null));
-  el.addEventListener("click", () => {
-    if (t.dragged) return (t.dragged = false);
-    if (t.e) clickTile(t.e);
-  });
+  const t = { el, parts: { ic, badge, name, sub, bar, folder, cancel }, e: null, icon: "" };
+  el.addEventListener("click", () => t.e && clickTile(t.e));
   folder.addEventListener("click", (ev) => {
     ev.stopPropagation();
     if (t.e) clickFolder(t.e);
@@ -339,21 +317,6 @@ async function viaHost(msg, fallback) {
     if (fallback) await fallback().catch(() => {});
     return false;
   }
-}
-
-// What dragging an entry carries: the finished file; a Niffler gallery of several files, its folder. Nothing while it
-// is still downloading, failed, or the file is gone.
-function dragPath(e) {
-  if (e.src === "firefox") return e.d.state === "complete" && e.d.exists ? e.d.filename : null;
-  if (e.j.status !== "done") return null;
-  if (e.src === "niffler" && jobCount(e) > 1) return jobFolder(e) || null;
-  return jobFile(e) || null;
-}
-
-// yarn-host opens a small Yile window under the mouse that carries on the drag (or stays as a tile to drag from).
-// It takes the front, which closes this popup.
-async function startDrag(path) {
-  await viaHost({ type: "drag", paths: [path] });
 }
 
 // open / reveal / kill / clear, done by Reynard's or Niffler's own helper.

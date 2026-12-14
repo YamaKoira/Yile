@@ -64,20 +64,6 @@ pub fn native_drag(_hwnd: isize, _paths: &[PathBuf], _label: &str, _accent: [u8;
     Err("Dragging out of the window is only available on Windows.".into())
 }
 
-pub fn take_over_held_button() {}
-
-pub fn left_button_down() -> bool {
-    false
-}
-
-pub fn cursor_px() -> Option<(f32, f32)> {
-    None
-}
-
-pub fn cursor_scale() -> f32 {
-    1.0
-}
-
 pub fn type_name(ext: &str, is_dir: bool) -> String {
     if is_dir {
         "File folder".into()
