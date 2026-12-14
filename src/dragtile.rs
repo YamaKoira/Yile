@@ -2,10 +2,10 @@
 //! tab (VirusTotal), Explorer, Yile, a chat app...
 //!
 //! A web page can't start a real file drag, so Yarn asks yarn-host to start this. A small window opens under the
-//! mouse and takes the front. If the button is still held from pressing on the download in Yarn, the drag starts
-//! right away and simply continues. If it isn't (released too early, or Windows didn't let the drag go on), the
-//! window stays as a tile to drag from instead. It closes after a drop, with Esc, a right-click or ×, and by itself
-//! after a while unused.
+//! mouse and takes the front. If the button is still held from pressing on the download in Yarn, the press is handed
+//! over to this window (see `platform::take_over_held_button`), so moving on simply drags the file. If it isn't, the
+//! window is a tile to drag from. It closes after a drop, with Esc, a right-click or ×, and by itself after a while
+//! unused.
 
 use crate::platform::{self, DragOutcome};
 use crate::ui::theme;
@@ -66,18 +66,13 @@ impl DragTile {
         DragTile { paths, label, is_dir, hwnd: 0, frames: 0, tile_since: None, error: None }
     }
 
-    fn drag(&mut self, ctx: &egui::Context, held: bool) {
+    fn drag(&mut self, ctx: &egui::Context) {
         let accent = theme::accent(true);
         let accent = [accent.r(), accent.g(), accent.b()];
-        let outcome = if held {
-            platform::native_drag_held(&self.paths, &self.label, accent)
-        } else {
-            let out = platform::native_drag(self.hwnd, &self.paths, &self.label, accent);
-            // Windows' drag loop ate the button release: tell egui, or the next drag needs a click first.
-            let ppp = ctx.pixels_per_point();
-            platform::release_stuck_left_button(self.hwnd, (SIZE[0] / 2.0 * ppp) as i32, (SIZE[1] / 2.0 * ppp) as i32);
-            out
-        };
+        let outcome = platform::native_drag(self.hwnd, &self.paths, &self.label, accent);
+        // Windows' drag loop ate the button release: tell egui, or the next drag needs a click first.
+        let ppp = ctx.pixels_per_point();
+        platform::release_stuck_left_button(self.hwnd, (SIZE[0] / 2.0 * ppp) as i32, (SIZE[1] / 2.0 * ppp) as i32);
         let now = ctx.input(|i| i.time);
         match outcome {
             Ok(DragOutcome::Cancelled) => self.tile_since = Some(now),
@@ -106,19 +101,18 @@ impl eframe::App for DragTile {
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         } else if self.frames == 3 {
-            // On screen now: take the front, and carry on the drag that started in Yarn if the button is still down.
+            // On screen now: take the front, and if the button is still down from Yarn, make that press ours.
             platform::raise_window();
             if platform::left_button_down() {
-                self.drag(&ctx, true);
-            } else {
-                self.tile_since = Some(now);
+                platform::take_over_held_button();
             }
+            self.tile_since = Some(now);
         }
 
         let rect = root.max_rect();
         let resp = root.interact(rect, egui::Id::new("dragtile"), Sense::click_and_drag());
         if self.tile_since.is_some() && resp.drag_started() {
-            self.drag(&ctx, false);
+            self.drag(&ctx);
         }
         let close = ctx.input(|i| i.key_pressed(egui::Key::Escape)) || resp.secondary_clicked();
         let idle = self.tile_since.is_some_and(|t| now - t > IDLE_CLOSE && !resp.hovered());
@@ -142,8 +136,7 @@ impl eframe::App for DragTile {
         put_left(root, name_rect, egui::Label::new(egui::RichText::new(&self.label).color(Color32::from_rgb(230, 232, 236)).size(14.0)).truncate().selectable(false));
         let (sub, color) = match &self.error {
             Some((e, _)) => (e.clone(), Color32::from_rgb(240, 120, 110)),
-            None if self.tile_since.is_some() => ("Drag it where you want it  ·  Esc closes".to_string(), Color32::from_rgb(150, 154, 164)),
-            None => ("Dragging...".to_string(), Color32::from_rgb(150, 154, 164)),
+            None => ("Drag it where you want it  ·  Esc closes".to_string(), Color32::from_rgb(150, 154, 164)),
         };
         let sub_rect = Rect::from_min_size(egui::pos2(x, rect.top() + 30.0), Vec2::new(rect.right() - 10.0 - x, 18.0));
         put_left(root, sub_rect, egui::Label::new(egui::RichText::new(sub).color(color).size(12.0)).truncate().selectable(false));

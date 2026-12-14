@@ -148,8 +148,11 @@ fn start(cmd: Command) -> io::Result<()> {
     start_child(cmd).map(|_| ())
 }
 
-#[allow(unused_mut)]
 fn start_child(mut cmd: Command) -> io::Result<std::process::Child> {
+    // Never hand it our stdin/stdout: they are Firefox's line to us, and a program that stays open (the drag window)
+    // would keep that line open after we're done.
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     let child = {
         use std::os::windows::process::CommandExt;
@@ -167,11 +170,7 @@ fn start_child(mut cmd: Command) -> io::Result<std::process::Child> {
         }
     };
     #[cfg(not(windows))]
-    let child = {
-        use std::process::Stdio;
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        cmd.spawn()?
-    };
+    let child = cmd.spawn()?;
     Ok(child)
 }
 

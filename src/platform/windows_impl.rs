@@ -1207,27 +1207,40 @@ pub fn native_drag(_hwnd: isize, paths: &[PathBuf], label: &str, accent: [u8; 3]
     }
 }
 
-/// `yile --drag`: the mouse button was pressed in another program (Yarn's list in Firefox) and is still held. That
-/// press never reached this thread, so Windows' drag loop would think the button is up and drop at once. Mark it as
-/// held in this thread's key state first; the real release then ends the drag as usual.
-pub fn native_drag_held(paths: &[PathBuf], label: &str, accent: [u8; 3]) -> Res<DragOutcome> {
+/// `yile --drag`: the mouse button was pressed in another program (Yarn's list in Firefox) and is still held, but
+/// that press belongs to Firefox: a drag started from here can't see the button come up and would hang. So hand the
+/// press over: a synthetic release (it goes to Firefox) and a new press right where the mouse is, over our window,
+/// which is in front now. The button is still physically held, so it simply stays down, and this window gets a
+/// normal press it owns: moving the mouse starts an ordinary drag, and letting go ends it.
+pub fn take_over_held_button() {
+    #[repr(C)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        flags: u32,
+        time: u32,
+        extra: usize,
+    }
+    #[repr(C)]
+    struct Input {
+        kind: u32,
+        mi: MouseInput,
+    }
     #[link(name = "user32")]
     extern "system" {
-        fn GetKeyboardState(state: *mut u8) -> i32;
-        fn SetKeyboardState(state: *const u8) -> i32;
+        fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+        fn GetSystemMetrics(index: i32) -> i32;
     }
-    const VK_LBUTTON: usize = 0x01;
-    if left_button_down() {
-        let mut state = [0u8; 256];
-        // SAFETY: the buffer is the 256 bytes these calls expect.
-        unsafe {
-            if GetKeyboardState(state.as_mut_ptr()) != 0 {
-                state[VK_LBUTTON] |= 0x80;
-                SetKeyboardState(state.as_ptr());
-            }
-        }
-    }
-    native_drag(0, paths, label, accent)
+    const INPUT_MOUSE: u32 = 0;
+    // SAFETY: plain Win32 call.
+    let swapped = unsafe { GetSystemMetrics(23 /* SM_SWAPBUTTON */) } != 0;
+    // The "left" flags mean the primary button as Windows sees it before swapping, so pick the physical one.
+    let (up, down) = if swapped { (0x0010, 0x0008) } else { (0x0004, 0x0002) };
+    let ev = |flags: u32| Input { kind: INPUT_MOUSE, mi: MouseInput { dx: 0, dy: 0, mouse_data: 0, flags, time: 0, extra: 0 } };
+    let inputs = [ev(up), ev(down)];
+    // SAFETY: two valid INPUT records, with their real size.
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<Input>() as i32) };
 }
 
 /// The left mouse button is physically held down right now (anywhere, in any program).
