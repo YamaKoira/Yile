@@ -74,6 +74,10 @@ pub fn cursor_px() -> Option<(f32, f32)> {
     None
 }
 
+pub fn cursor_scale() -> f32 {
+    1.0
+}
+
 pub fn type_name(ext: &str, is_dir: bool) -> String {
     if is_dir {
         "File folder".into()

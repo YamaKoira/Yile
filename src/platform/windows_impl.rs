@@ -1257,6 +1257,28 @@ pub fn left_button_down() -> bool {
     }
 }
 
+/// The display scale (1.0 = 96 dpi) of the monitor the mouse is on, so a window can be placed there before it exists.
+pub fn cursor_scale() -> f32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromPoint(pt: POINT, flags: u32) -> isize;
+    }
+    #[link(name = "shcore")]
+    extern "system" {
+        fn GetDpiForMonitor(monitor: isize, kind: i32, x: *mut u32, y: *mut u32) -> i32;
+    }
+    let Some((x, y)) = cursor_px() else { return 1.0 };
+    let (mut dx, mut dy) = (96u32, 96u32);
+    // SAFETY: plain Win32 calls writing into our own variables.
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: x as i32, y: y as i32 }, 2 /* MONITOR_DEFAULTTONEAREST */);
+        if mon == 0 || GetDpiForMonitor(mon, 0 /* MDT_EFFECTIVE_DPI */, &mut dx, &mut dy) != 0 {
+            return 1.0;
+        }
+    }
+    dx as f32 / 96.0
+}
+
 /// Where the mouse is, in screen pixels.
 pub fn cursor_px() -> Option<(f32, f32)> {
     let mut pt = POINT::default();
