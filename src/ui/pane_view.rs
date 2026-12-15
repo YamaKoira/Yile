@@ -350,20 +350,16 @@ fn selected_paths(listing: &Listing, selected: &HashSet<String>) -> Vec<PathBuf>
 
 pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     let full = ui.max_rect();
-    let mut out = PaneOut { activate: ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(full) };
+    let out = PaneOut { activate: ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(full) };
     let visuals = ui.visuals().clone();
     let accent = theme::accent(visuals.dark_mode);
     let dim = visuals.weak_text_color();
     let m = env.metrics;
 
     if env.split {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-        if resp.clicked() {
-            out.activate = true;
-        }
-        ui.painter().rect_filled(r, 0.0, visuals.faint_bg_color);
-        ui.painter().rect_filled(Rect::from_min_size(r.left_bottom() - vec2(0.0, 2.0), vec2(r.width(), 2.0)), 0.0, if env.active { accent } else { theme::border(&visuals) });
-        util::text_elided(ui.painter(), pos2(r.left() + 10.0, r.center().y), r.width() - 20.0, &pane.dir.to_string_lossy(), FontId::proportional(13.0), if env.active { visuals.text_color() } else { dim });
+        // The path is in the toolbar now (one bar per pane); a thin line here says which pane is active.
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+        ui.painter().rect_filled(r, 0.0, if env.active { accent } else { theme::border(&visuals) });
     }
 
     // What's drawn: the folder's own view, or while searching the one chosen for search results. Only for drawing:
@@ -746,6 +742,9 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             }
             if resp.middle_clicked() && e.is_dir {
                 env.cmds.push(Cmd::OpenInNewTab(e.path.clone()));
+            } else if resp.middle_clicked() && crate::edit::is_text(&e.path) {
+                // Middle-click a text or script file: Edit it in the text editor.
+                env.cmds.push(Cmd::Edit(vec![e.path.clone()]));
             }
             // Right-click: on the picture or name -> the file's menu. On empty space beside it -> the folder's menu,
             // unless the file is selected (then it's still the file's menu).

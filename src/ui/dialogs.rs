@@ -232,6 +232,8 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.label("The window:");
             ui.radio_value(&mut s.window_start, crate::settings::WindowStart::Remember, "Remember its size and position on screen");
             ui.radio_value(&mut s.window_start, crate::settings::WindowStart::Centered, "Start centered (keeps the last size)");
+            ui.checkbox(&mut s.tile_spawn, "Tile new windows")
+                .on_hover_text("When this window is snapped to one half of the screen, \"Open in new window\" puts the new one on the other half. From a maximised window it opens maximised. Otherwise the setting above applies.");
             ui.add_space(8.0);
             ui.heading("Home folder");
             ui.horizontal(|ui| {
@@ -383,7 +385,9 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 ui.label("Program (blank = Notepad)");
                 ui.add(egui::TextEdit::singleline(&mut s.text_editor).desired_width(250.0).hint_text("notepad.exe"));
             });
-            ui.label(RichText::new(format!("Used by \"Edit\" on text and script files (.bat, .txt, .ini…). Now: {}", crate::edit::editor(&s.text_editor).display())).weak().small());
+            ui.label(RichText::new(format!("Used by \"Edit\" and middle-click on text and script files (.bat, .txt, .ini…). Now: {}", crate::edit::editor(&s.text_editor).display())).weak().small());
+            ui.checkbox(&mut s.text_in_editor, "Double-click opens text files in this editor")
+                .on_hover_text("For .txt, .md, .ini, .json, .log and the like. Scripts (.bat, .ps1, .py…) still run when double-clicked.");
             ui.add_space(8.0);
             ui.heading("Sidebar");
             if ui.button("Restore the default sidebar").clicked() {

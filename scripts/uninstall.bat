@@ -2,14 +2,7 @@
 setlocal
 title Yile Uninstaller
 
-set "INSTALL_DIR=%ProgramFiles%\Yile"
-
-:: Request administrator privileges.
-net session >nul 2>&1
-if errorlevel 1 (
-    powershell -NoProfile -Command "Start-Process -FilePath '%ComSpec%' -ArgumentList '/c """"%~f0""""' -Verb RunAs"
-    exit /b
-)
+set "INSTALL_DIR=%LOCALAPPDATA%\Programs\Yile"
 
 if not exist "%INSTALL_DIR%\yile.exe" (
     echo Yile installation was not found.
@@ -49,12 +42,12 @@ if errorlevel 2 exit /b 0
 :: Give folders back to Explorer first if Yile was the default.
 if exist "%INSTALL_DIR%\restore-default.bat" call "%INSTALL_DIR%\restore-default.bat" /silent
 
-reg delete "HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /f >nul 2>&1
-reg delete "HKLM\Software\Mozilla\NativeMessagingHosts\yarn_host" /f >nul 2>&1
-reg delete "HKLM\Software\Classes\Directory\shell\Yile" /f >nul 2>&1
-reg delete "HKLM\Software\Classes\Directory\Background\shell\Yile" /f >nul 2>&1
-reg delete "HKLM\Software\Classes\Drive\shell\Yile" /f >nul 2>&1
-del /f /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Yile.lnk" >nul 2>&1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /f >nul 2>&1
+reg delete "HKCU\Software\Mozilla\NativeMessagingHosts\yarn_host" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\Directory\shell\Yile" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\Directory\Background\shell\Yile" /f >nul 2>&1
+reg delete "HKCU\Software\Classes\Drive\shell\Yile" /f >nul 2>&1
+del /f /q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Yile.lnk" >nul 2>&1
 
 echo.
 choice /C YN /M "Also delete your Yile settings, session and bookmarks"

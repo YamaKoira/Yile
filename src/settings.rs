@@ -123,6 +123,9 @@ pub struct Settings {
     pub theme: Theme,
     pub startup: Startup,
     pub window_start: WindowStart,
+    /// Tile-aware windows: a new window from one snapped to half the screen takes the other half
+    /// (from a maximised one: maximised too).
+    pub tile_spawn: bool,
     pub start_path: String,
     /// The Home folder (Home button, sidebar Home, "Start in my home folder"). Blank = the Windows user folder.
     pub home_path: String,
@@ -147,6 +150,9 @@ pub struct Settings {
     pub yuva_path: String,
     /// Program for "Edit" on text and script files (blank: Notepad; Linux: $VISUAL or the default app).
     pub text_editor: String,
+    /// Double-click opens text files (not scripts: those still run) in the text editor above,
+    /// instead of whatever Windows has for that extension.
+    pub text_in_editor: bool,
     pub default_view: ViewSettings,
 }
 
@@ -156,6 +162,7 @@ impl Default for Settings {
             theme: Theme::Dark,
             startup: Startup::Restore,
             window_start: WindowStart::Remember,
+            tile_spawn: false,
             start_path: String::new(),
             home_path: String::new(),
             remember_views: true,
@@ -184,6 +191,7 @@ impl Default for Settings {
             sevenzip_path: String::new(),
             yuva_path: String::new(),
             text_editor: String::new(),
+            text_in_editor: false,
             default_view: ViewSettings::default(),
         }
     }

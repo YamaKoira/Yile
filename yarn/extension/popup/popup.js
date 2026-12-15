@@ -152,6 +152,13 @@ function jobName(e) {
   return baseName(jobFile(e)) || j.site || hostOf(j.url) || j.url;
 }
 
+// A Reynard playlist or channel: "3/120 (2 saved)"; "" for a single video.
+function listText(j) {
+  if (!j.item || (j.item_count === 1 && j.item === 1)) return "";
+  const saved = j.done_count ? ` (${j.done_count} saved)` : "";
+  return `${j.item}${j.item_count ? "/" + j.item_count : ""}${saved}`;
+}
+
 function describeJob(e) {
   const j = e.j;
   const by = SOURCES[e.src].name;
@@ -159,7 +166,7 @@ function describeJob(e) {
     case "queued":
       return { text: `Waiting · ${by}`, cls: "" };
     case "running":
-      return { text: [j.progress || "Downloading", by].filter(Boolean).join(" · "), cls: "" };
+      return { text: [listText(j), j.progress || "Downloading", by].filter(Boolean).join(" · "), cls: "" };
     case "error":
       return { text: `Failed: ${(j.error || "").split("\n")[0] || "see " + by}`, cls: "failed" };
     case "cancelled":
@@ -289,7 +296,10 @@ function update(t, e) {
     t.el.title = jobFile(e) || j.dir || j.url;
     t.el.classList.remove("missing");
     const pct = /(\d+(?:\.\d+)?)\s*%/.exec(j.progress || "");
-    setBar(bar, jobRunning(e), pct ? parseFloat(pct[1]) / 100 : null);
+    let frac = pct ? parseFloat(pct[1]) / 100 : null;
+    // A playlist: the bar covers the whole list.
+    if (j.item && j.item_count > 1) frac = (j.item - 1 + (frac || 0)) / j.item_count;
+    setBar(bar, jobRunning(e), frac);
     cancel.hidden = !jobRunning(e);
     folder.classList.remove("on");
     folder.title = "Show in Yile";

@@ -34,8 +34,17 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
     egui::Panel::top("toolbar").exact_size(46.0).show(root, |ui| {
         let split = app.ws.tab().panes.len() > 1;
         let in_trash = crate::trash::is_trash_dir(&app.ws.pane().dir);
-        let st = toolbar::BarState { path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash };
-        toolbar::show(ui, app.ws.pane_mut(), st, cmds, &mut app.drag);
+        let divider_x = (app.pane_rects.len() == 2).then(|| (app.pane_rects[0].right() + app.pane_rects[1].left()) / 2.0);
+        let tab = app.ws.tab_mut();
+        let active_index = tab.active.min(tab.panes.len() - 1);
+        let (left, right) = tab.panes.split_at_mut(1);
+        let (pane, other): (&mut crate::workspace::pane::Pane, Option<&crate::workspace::pane::Pane>) = match (split, active_index) {
+            (true, 0) => (&mut left[0], right.first()),
+            (true, _) => (&mut right[0], left.first()),
+            _ => (&mut left[0], None),
+        };
+        let st = toolbar::BarState { path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, other, active_index, divider_x };
+        toolbar::show(ui, pane, st, cmds, &mut app.drag);
     });
 
     egui::Panel::bottom("status").exact_size(26.0).show(root, |ui| {
@@ -62,7 +71,20 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let usable = (full.width() - GAP).max(1.0);
         let min_ratio = (MIN_PANE / usable).min(0.5);
         let ratio = app.split_ratio.clamp(min_ratio, 1.0 - min_ratio);
-        let left_w = (usable * ratio).round();
+        let mut left_w = (usable * ratio).round();
+        // Opening the split view: the left pane narrows while the new one slides in from the right edge.
+        const OPEN_SECS: f64 = 0.2;
+        let open_now = ctx.input(|i| i.time);
+        if app.split_opening.is_some_and(|(t, tab)| tab != app.ws.active || n != 2 || open_now - t >= OPEN_SECS) {
+            app.split_opening = None;
+        }
+        let right_w_final = full.width() - left_w - GAP;
+        if let Some((t, _)) = app.split_opening {
+            let k = ((open_now - t) / OPEN_SECS).clamp(0.0, 1.0) as f32;
+            let e = 1.0 - (1.0 - k).powi(3); // ease out
+            left_w = egui::lerp(full.width()..=left_w, e).round();
+            ctx.request_repaint();
+        }
         // Closing the split view: for a moment the remaining pane widens while the closed one slides out.
         const CLOSE_SECS: f64 = 0.2;
         let now = ctx.input(|i| i.time);
@@ -97,13 +119,14 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             } else if i == 0 {
                 Rect::from_min_size(full.min, vec2(left_w, full.height()))
             } else {
-                Rect::from_min_max(pos2(full.left() + left_w + GAP, full.top()), full.max)
+                // (While it slides in it keeps its final width, so its contents don't reflow.)
+                Rect::from_min_size(pos2(full.left() + left_w + GAP, full.top()), vec2(right_w_final, full.height()))
             };
             app.pane_rects.push(rect);
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
             // Each pane is clipped to its own half. Without this both panes' clip rects covered the whole area, so in
             // split view the right pane claimed every drop (files from 7-Zip landed there wherever they were aimed).
-            child.set_clip_rect(rect.intersect(ui.clip_rect()));
+            child.set_clip_rect(rect.intersect(full).intersect(ui.clip_rect()));
             let mut env = pane_view::PaneEnv { cmds: &mut *cmds, drag: &mut app.drag, cut: &app.cut, clip_has_files: app.clip_has_files, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, loose: app.settings.loose_files, launch_drops: app.settings.drop_on_programs, search_view: (!app.settings.search_view_default).then_some(app.settings.search_view), thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: i == active, split: n > 1 };
             let pane = &mut app.ws.tab_mut().panes[i];
             env.in_trash = crate::trash::is_trash_dir(&pane.dir);

@@ -189,6 +189,9 @@ fn find_yile() -> Option<PathBuf> {
         if let Some(p) = win::app_path("yile.exe").filter(|p| p.is_file()) {
             return Some(p);
         }
+        if let Some(p) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join("Yile").join(name)).filter(|p| p.is_file()) {
+            return Some(p);
+        }
         if let Some(p) = std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join("Yile").join(name)).filter(|p| p.is_file()) {
             return Some(p);
         }
@@ -370,10 +373,10 @@ mod win {
         unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     }
 
-    /// App Paths\<exe> (machine-wide, then per-user): where Yile's install.bat registered it.
+    /// App Paths\<exe> (per-user first, where install.bat registers it now; then machine-wide, from older installs).
     pub fn app_path(exe: &str) -> Option<PathBuf> {
         let key = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"));
-        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
             let mut buf = vec![0u16; 1024];
             let mut size = (buf.len() * 2) as u32;
             // SAFETY: `buf` holds `size` bytes; a null value name means the default value.

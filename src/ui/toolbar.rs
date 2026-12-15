@@ -21,6 +21,11 @@ pub struct BarState<'a> {
     pub split: bool,
     pub templates: &'a [(String, std::path::PathBuf)],
     pub in_trash: bool,
+    /// Split view: the other pane (its path gets its own bar) and which pane is active (0 = left).
+    pub other: Option<&'a Pane>,
+    pub active_index: usize,
+    /// Split view: where the divider between the panes is (last frame), so the two bars split above it.
+    pub divider_x: Option<f32>,
 }
 
 /// Width of the filter field when open.
@@ -97,7 +102,40 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         };
         let right_w = if overflow { filter_w + BTN * 2.0 + gaps } else { need(views_w.unwrap_or(0.0)) };
         let path_w = (avail - right_w).max(MIN_PATH);
-        pathbar(ui, path_w, pane, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag);
+        if let Some(other) = st.other {
+            // Split view: one bar per pane, split above the panes' divider when it fits.
+            const GAP: f32 = 6.0;
+            let x0 = ui.cursor().left();
+            let half = ((path_w - GAP) / 2.0).floor();
+            let left_w = st.divider_x.map_or(half, |x| (x - GAP / 2.0 - x0).floor()).clamp(MIN_PATH / 2.0, (path_w - GAP - MIN_PATH / 2.0).max(MIN_PATH / 2.0));
+            let widths = [left_w, (path_w - GAP - left_w).max(MIN_PATH / 2.0)];
+            for i in 0..2 {
+                if i == 1 {
+                    ui.add_space(GAP);
+                }
+                let active = i == st.active_index;
+                let p: &Pane = if active { &*pane } else { other };
+                if active {
+                    let r = ui.push_id(("yile_pathbar", i), |ui| pathbar(ui, widths[i], p, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag)).inner;
+                    underline(ui, r);
+                } else {
+                    // The other pane's bar: anything done here first makes that pane the active one.
+                    let (mut edit, mut focus, mut local) = (None, false, Vec::new());
+                    let r = ui.push_id(("yile_pathbar", i), |ui| pathbar(ui, widths[i], p, &mut edit, &mut focus, st.crumb_menu, &mut local, drag)).inner;
+                    let pressed = ui.input(|inp| inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|q| r.contains(q)));
+                    if pressed || edit.is_some() || !local.is_empty() {
+                        cmds.push(Cmd::FocusPane(i));
+                    }
+                    cmds.extend(local);
+                    if edit.is_some() {
+                        *st.path_edit = edit;
+                        *st.path_focus = true;
+                    }
+                }
+            }
+        } else {
+            pathbar(ui, path_w, pane, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag);
+        }
         ui.add_space(6.0);
 
         filter_box(ui, pane, st.filter_focus, cmds, filter_open, filter_closing, filter_w);
@@ -222,8 +260,14 @@ fn views_button(ui: &mut Ui, pane: &Pane, cmds: &mut Vec<Cmd>, width: f32, with_
     egui::Popup::menu(&resp).show(|ui| menus::view_menu(ui, cmds, &pane.view, None));
 }
 
+/// The active pane's bar in split view: an accent line along its bottom edge.
+fn underline(ui: &Ui, r: Rect) {
+    let accent = theme::accent(ui.visuals().dark_mode);
+    ui.painter().line_segment([pos2(r.left() + 6.0, r.bottom() + 2.0), pos2(r.right() - 6.0, r.bottom() + 2.0)], Stroke::new(2.0, accent));
+}
+
 #[allow(clippy::too_many_arguments)]
-fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focus: &mut bool, crumb_menu: &mut Option<CrumbMenu>, cmds: &mut Vec<Cmd>, drag: &mut Option<DragState>) {
+fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focus: &mut bool, crumb_menu: &mut Option<CrumbMenu>, cmds: &mut Vec<Cmd>, drag: &mut Option<DragState>) -> Rect {
     let v = ui.visuals().clone();
     let accent = theme::accent(v.dark_mode);
     let (rect, bg) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
@@ -272,7 +316,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         *edit = None;
     }
     if edit.is_some() {
-        return;
+        return rect;
     }
 
     let list = crumbs(&pane.dir);
@@ -379,4 +423,5 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         *edit = Some(pane.dir.to_string_lossy().into_owned());
         *focus = true;
     }
+    rect
 }

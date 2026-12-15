@@ -63,7 +63,8 @@ What it is:
 
 **Windows**
 - `make-default.bat` makes Yile open the folders and drives that other programs open (`restore-default.bat` gives
-  them back to Explorer). Explorer's own Win+E and taskbar stay Explorer.
+  them back to Explorer). Both only touch your own account (HKCU), no admin prompt. Explorer's own Win+E and
+  taskbar stay Explorer.
 - Shortcuts (`.lnk`) to folders open right there in Yile, like any folder; shortcuts to programs still start them.
 - "Open in Yile" in the right-click menu of folders, folder backgrounds and drives.
 - `yile --tab <path>` opens the path in a new tab of the Yile that's already running and brings it to the front. If
@@ -126,10 +127,10 @@ It also builds and runs on Linux (`cargo run`), for development. Windows is what
 
 ## Installing
 
-Run `release\install.bat` (it asks for admin rights). It:
+Run `release\install.bat`. It installs for your own account only, so there's no admin prompt. It:
 
 1. Closes Yile if it's running (politely first, so your tabs are saved).
-2. Copies Yile to `C:\Program Files\Yile` and adds it to the Start menu, Win+R (`yile`) and the right-click menus.
+2. Copies Yile to `%LOCALAPPDATA%\Programs\Yile` and adds it to the Start menu, Win+R (`yile`) and the right-click menus.
 3. Registers `yarn-host.exe` with Firefox for Yarn.
 4. Offers to make Yile the default file manager.
 

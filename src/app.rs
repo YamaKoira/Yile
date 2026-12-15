@@ -161,6 +161,8 @@ pub struct YileApp {
     pub split_ratio: f32,
     /// Split view being closed: the pane that goes slides out while the other one widens.
     pub split_closing: Option<SplitClosing>,
+    /// Split view being opened: (when, which tab). The new pane slides in from the right.
+    pub split_opening: Option<(f64, usize)>,
     scanner: Scanner,
     scan_rx: Receiver<ScanEvent>,
     watcher: DirWatcher,
@@ -172,6 +174,8 @@ pub struct YileApp {
     drives_busy: bool,
     wake: Wake,
     hwnd: isize,
+    /// `--tile ...`: where this window goes on its first frame (tile-aware spawning).
+    pending_tile: Option<crate::tile::Place>,
     now: f64,
     window: Option<WindowState>,
     saved_session: String,
@@ -285,6 +289,7 @@ impl YileApp {
             sidebar_width,
             split_ratio,
             split_closing: None,
+            split_opening: None,
             scanner,
             scan_rx,
             watcher,
@@ -296,6 +301,7 @@ impl YileApp {
             drives_busy: false,
             wake,
             hwnd: 0,
+            pending_tile: crate::tile::from_args(),
             now: 0.0,
             window: session.and_then(|s| s.window),
             saved_session: String::new(),
@@ -1002,6 +1008,11 @@ impl YileApp {
             command.arg(dir);
             if let Some([x, y]) = pos {
                 command.arg("--pos").arg(format!("{},{}", x.round(), y.round()));
+            } else if self.settings.tile_spawn {
+                // Snapped to one half of the screen: the new window takes the other half (maximised: maximised).
+                if let Some(place) = crate::tile::spawn_place(self.hwnd, true) {
+                    command.args(crate::tile::to_args(place));
+                }
             }
             command.spawn()
         });
@@ -1043,6 +1054,9 @@ impl YileApp {
                 } else if let Some(dir) = platform::shortcut_folder(&p) {
                     // A shortcut to a folder: go there, like any folder.
                     self.nav(dir);
+                } else if self.settings.text_in_editor && crate::edit::is_plain_text(&p) {
+                    let r = crate::edit::open(&self.settings.text_editor, std::slice::from_ref(&p));
+                    self.check(r);
                 } else {
                     let r = platform::open_path(&p);
                     self.check(r);
@@ -1204,6 +1218,7 @@ impl YileApp {
                     p.load(&sc);
                     tab.panes.push(p);
                     tab.active = 1;
+                    self.split_opening = Some((self.now, self.ws.active));
                 } else {
                     let keep = tab.active.min(tab.panes.len() - 1);
                     let p = tab.panes.remove(keep);
@@ -1213,7 +1228,14 @@ impl YileApp {
                     tab.panes.push(p);
                     tab.active = 0;
                     let tab_index = self.ws.active;
+                    self.split_opening = None;
                     self.split_closing = gone.map(|pane| SplitClosing { pane, left: keep == 1, ratio: self.split_ratio, started: self.now, tab: tab_index });
+                }
+            }
+            Cmd::FocusPane(i) => {
+                let tab = self.ws.tab_mut();
+                if i < tab.panes.len() {
+                    tab.active = i;
                 }
             }
             Cmd::SwitchPane => {
@@ -2185,6 +2207,9 @@ impl eframe::App for YileApp {
         let ctx = &ctx_owned;
         if self.hwnd == 0 {
             self.hwnd = platform::window_hwnd(frame);
+            if let Some(place) = self.pending_tile.take().filter(|_| self.hwnd != 0) {
+                crate::tile::apply(self.hwnd, place);
+            }
             // Started by another program with a path (Reynard, Niffler, Yarn, a folder link): open in front of it.
             if self.hwnd != 0 && self.ephemeral {
                 platform::raise_window();

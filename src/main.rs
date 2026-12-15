@@ -22,6 +22,7 @@ mod props;
 mod platform;
 mod session;
 mod settings;
+mod tile;
 mod shred;
 mod sidebar_cfg;
 mod thumbs;
@@ -55,7 +56,7 @@ fn start_arg() -> Option<std::ffi::OsString> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next()?;
     let path = if first == "--tab" { args.next()? } else { first };
-    (!path.is_empty() && path != "--pos").then_some(path)
+    (!path.is_empty() && path != "--pos" && path != "--tile").then_some(path)
 }
 
 /// `yile --version`. Yile has no console window of its own, so on Windows it borrows the one it was started from.
@@ -127,6 +128,11 @@ fn main() -> eframe::Result<()> {
     if let Some([x, y]) = dropped_at {
         vp = vp.with_position([x, y]).with_maximized(false);
     }
-    let options = eframe::NativeOptions { viewport: vp, centered: centered && dropped_at.is_none(), ..Default::default() };
+    // Tile-aware spawning: the window moves to its place on the first frame; don't also center or maximise it here.
+    let tiled = tile::from_args().is_some();
+    if tiled {
+        vp = vp.with_maximized(false);
+    }
+    let options = eframe::NativeOptions { viewport: vp, centered: centered && dropped_at.is_none() && !tiled, ..Default::default() };
     eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, start_arg().map(std::path::PathBuf::from))))))
 }

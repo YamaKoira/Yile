@@ -18,6 +18,15 @@ pub const TEXT_EXTENSIONS: &[&str] = &[
     "srt", "ass", "ssa", "vtt",
 ];
 
+/// Scripts: double-clicking runs them, even with "Double-click opens text files in the editor".
+const SCRIPT_EXTENSIONS: &[&str] = &["bat", "cmd", "ps1", "psm1", "psd1", "vbs", "ahk", "sh", "bash", "zsh", "fish", "py", "lua", "js", "ts", "reg", "desktop"];
+
+/// A text file that isn't a script (for Settings > "Double-click opens text files in the editor").
+pub fn is_plain_text(path: &Path) -> bool {
+    is_text(path)
+        && !path.extension().and_then(|e| e.to_str()).is_some_and(|e| SCRIPT_EXTENSIONS.iter().any(|t| t.eq_ignore_ascii_case(e)))
+}
+
 pub fn is_text(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

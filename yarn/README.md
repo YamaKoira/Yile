@@ -33,8 +33,8 @@ from Firefox's own panel still go to Explorer: add-ons can't change that.
 ## Installing
 
 1. Run `release\install.bat` (it has `yarn-host.exe` beside it). It copies `yarn-host.exe` into
-   `C:\Program Files\Yile`, writes `yarn_host.json` there, and registers it with Firefox
-   (`HKLM\Software\Mozilla\NativeMessagingHosts\yarn_host`). `uninstall.bat` removes that again.
+   `%LOCALAPPDATA%\Programs\Yile`, writes `yarn_host.json` there, and registers it with Firefox
+   (`HKCU\Software\Mozilla\NativeMessagingHosts\yarn_host`). `uninstall.bat` removes that again.
 2. Add the add-on to Firefox:
    - **Signed, ready to install:** each release on the [Releases page](https://github.com/YamaKoira/Yile/releases)
      has the Mozilla-signed Yarn `.xpi` attached. Open it in Firefox (or drag it onto a Firefox window) and confirm.

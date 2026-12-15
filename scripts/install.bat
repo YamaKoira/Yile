@@ -2,16 +2,10 @@
 setlocal
 title Yile Installer
 
-set "INSTALL_DIR=%ProgramFiles%\Yile"
+:: Per-user install: no administrator prompt. Everything goes under your own profile and HKCU.
+set "INSTALL_DIR=%LOCALAPPDATA%\Programs\Yile"
 set "SOURCE_DIR=%~dp0"
 set "SOURCE_EXE=%SOURCE_DIR%yile.exe"
-
-:: Request administrator privileges.
-net session >nul 2>&1
-if errorlevel 1 (
-    powershell -NoProfile -Command "Start-Process -FilePath '%ComSpec%' -ArgumentList '/c """"%~f0""""' -Verb RunAs"
-    exit /b
-)
 
 if not exist "%SOURCE_EXE%" (
     echo ERROR: yile.exe must be beside install.bat.
@@ -62,7 +56,7 @@ if errorlevel 1 (
     goto no_yarn
 )
 powershell -NoProfile -Command "$m = [ordered]@{ name='yarn_host'; description='Yarn (Firefox downloads to Yile)'; path=(Join-Path $env:INSTALL_DIR 'yarn-host.exe'); type='stdio'; allowed_extensions=@('yarn@yile-yamakoira') }; [IO.File]::WriteAllText((Join-Path $env:INSTALL_DIR 'yarn_host.json'), ($m | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))"
-reg add "HKLM\Software\Mozilla\NativeMessagingHosts\yarn_host" /ve /t REG_SZ /d "%INSTALL_DIR%\yarn_host.json" /f >nul
+reg add "HKCU\Software\Mozilla\NativeMessagingHosts\yarn_host" /ve /t REG_SZ /d "%INSTALL_DIR%\yarn_host.json" /f >nul
 echo Yarn's helper is registered with Firefox.
 :no_yarn
 
@@ -71,21 +65,21 @@ if exist "%SOURCE_DIR%ffmpeg.exe" copy /Y "%SOURCE_DIR%ffmpeg.exe" "%INSTALL_DIR
 if exist "%SOURCE_DIR%Templates" xcopy /E /I /Y /Q "%SOURCE_DIR%Templates" "%INSTALL_DIR%\Templates" >nul
 
 :: Let Win+R and the shell find "yile".
-reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /ve /t REG_SZ /d "%INSTALL_DIR%\yile.exe" /f >nul
-reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /v Path /t REG_SZ /d "%INSTALL_DIR%" /f >nul
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /ve /t REG_SZ /d "%INSTALL_DIR%\yile.exe" /f >nul
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /v Path /t REG_SZ /d "%INSTALL_DIR%" /f >nul
 
 :: "Open in Yile" in the right-click menu of folders, folder backgrounds and drives.
 call :verb "Directory\shell\Yile"
-reg add "HKLM\Software\Classes\Directory\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%1\"" /f >nul
+reg add "HKCU\Software\Classes\Directory\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%1\"" /f >nul
 call :verb "Directory\Background\shell\Yile"
-reg add "HKLM\Software\Classes\Directory\Background\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%V\"" /f >nul
+reg add "HKCU\Software\Classes\Directory\Background\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%V\"" /f >nul
 call :verb "Drive\shell\Yile"
-reg add "HKLM\Software\Classes\Drive\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%1\"" /f >nul
+reg add "HKCU\Software\Classes\Drive\shell\Yile\command" /ve /t REG_SZ /d "\"%INSTALL_DIR%\yile.exe\" \"%%1\"" /f >nul
 :: (%%1 / %%V are written directly here on purpose: passing them through "call" expands them to nothing.)
 
 :: Start Menu shortcut.
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
- "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Yile.lnk')); $s.TargetPath='%INSTALL_DIR%\yile.exe'; $s.WorkingDirectory='%INSTALL_DIR%'; $s.Description='Yile file manager'; $s.IconLocation='%INSTALL_DIR%\yile.exe,0'; $s.Save()"
+ "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Yile.lnk')); $s.TargetPath='%INSTALL_DIR%\yile.exe'; $s.WorkingDirectory='%INSTALL_DIR%'; $s.Description='Yile file manager'; $s.IconLocation='%INSTALL_DIR%\yile.exe,0'; $s.Save()"
 if errorlevel 1 goto failed
 
 echo.
@@ -103,13 +97,18 @@ call "%INSTALL_DIR%\make-default.bat" /silent
 :done
 echo.
 echo Done. Open Start and search for Yile.
+if exist "%ProgramFiles%\Yile\yile.exe" (
+    echo.
+    echo An older Yile is still in %ProgramFiles%\Yile. Its uninstall.bat there
+    echo ^(the old one, it asks for administrator rights^) removes it.
+)
 echo.
 pause
 exit /b 0
 
 :verb
-reg add "HKLM\Software\Classes\%~1" /ve /t REG_SZ /d "Open in Yile" /f >nul
-reg add "HKLM\Software\Classes\%~1" /v Icon /t REG_SZ /d "%INSTALL_DIR%\yile.exe,0" /f >nul
+reg add "HKCU\Software\Classes\%~1" /ve /t REG_SZ /d "Open in Yile" /f >nul
+reg add "HKCU\Software\Classes\%~1" /v Icon /t REG_SZ /d "%INSTALL_DIR%\yile.exe,0" /f >nul
 exit /b 0
 
 :failed

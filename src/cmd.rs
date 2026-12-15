@@ -32,6 +32,8 @@ pub enum Cmd {
     SelectTab(usize),
     ToggleSplit,
     SwitchPane,
+    /// Split view: make this pane (0 = left, 1 = right) the active one.
+    FocusPane(usize),
     // Clipboard and file operations
     Cut,
     Copy,

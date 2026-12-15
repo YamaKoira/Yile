@@ -159,8 +159,69 @@ pub fn nearest_existing(p: &Path) -> PathBuf {
 }
 
 /// Turns what a person typed into a path: strips quotes, expands `~`, fixes a bare drive letter.
+/// Fills in environment variables like the Run box does: %APPDATA%, %LOCALAPPDATA%\Temp,
+/// and on Linux also $HOME / ${XDG_CONFIG_HOME}. Unknown names are left as typed.
+pub fn expand_env(text: &str) -> String {
+    let lookup = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) if j > 0 => match lookup(&after[..j]) {
+                Some(v) => {
+                    out.push_str(&v);
+                    rest = &after[j + 1..];
+                }
+                None => {
+                    out.push('%');
+                    rest = after;
+                }
+            },
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    if cfg!(windows) {
+        return out;
+    }
+    // $NAME and ${NAME}
+    let mut done = String::new();
+    let mut rest = out.as_str();
+    while let Some(i) = rest.find('$') {
+        done.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let (name, tail) = if let Some(b) = after.strip_prefix('{') {
+            match b.find('}') {
+                Some(j) => (&b[..j], &b[j + 1..]),
+                None => ("", after),
+            }
+        } else {
+            let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
+            (&after[..end], &after[end..])
+        };
+        match (!name.is_empty()).then(|| lookup(name)).flatten() {
+            Some(v) => {
+                done.push_str(&v);
+                rest = tail;
+            }
+            None => {
+                done.push('$');
+                rest = after;
+            }
+        }
+    }
+    done.push_str(rest);
+    done
+}
+
 pub fn clean_path_text(text: &str) -> PathBuf {
-    let t = text.trim().trim_matches('"').trim();
+    let expanded = expand_env(text.trim().trim_matches('"'));
+    let t = expanded.trim();
     if t == "~" {
         return places::home_dir();
     }
@@ -957,5 +1018,23 @@ mod tests {
         assert_eq!(clean_path_text("  \"C:\\Users\\x\\\"  "), PathBuf::from("C:\\Users\\x"));
         assert_eq!(clean_path_text("D:"), PathBuf::from("D:\\"));
         assert_eq!(clean_path_text("C:\\"), PathBuf::from("C:\\"));
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::expand_env;
+    #[test]
+    fn variables_are_filled_in() {
+        std::env::set_var("YILE_T_DIR", "/x/y");
+        assert_eq!(expand_env("%YILE_T_DIR%"), "/x/y");
+        assert_eq!(expand_env("%YILE_T_DIR%/Temp"), "/x/y/Temp");
+        assert_eq!(expand_env("%NOPE_NOT_SET%/a"), "%NOPE_NOT_SET%/a");
+        assert_eq!(expand_env("100% sure"), "100% sure");
+        if !cfg!(windows) {
+            assert_eq!(expand_env("$YILE_T_DIR/a"), "/x/y/a");
+            assert_eq!(expand_env("${YILE_T_DIR}b"), "/x/yb");
+            assert_eq!(expand_env("cost $5"), "cost $5");
+        }
     }
 }
