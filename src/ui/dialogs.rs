@@ -397,6 +397,11 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.add_space(4.0);
             ui.label(RichText::new("Yile never touches network drives. The only network use is downloading a link you drag in, and you can turn that off above.").weak().small());
             ui.add_space(8.0);
+            ui.heading("Experimental");
+            ui.label(RichText::new("Things being tried out. They may change or go away; the ones that stay move to their proper section.").weak().small());
+            ui.checkbox(&mut s.exp_remember_place, "Back and Forward remember the scroll position and the whole selection")
+                .on_hover_text("Going back to a folder puts the view where you left it, with everything you had selected still selected. Up still highlights the folder you came from.");
+            ui.add_space(8.0);
             ui.heading("About");
             ui.label(format!("Yile {}", env!("CARGO_PKG_VERSION")));
             ui.label(RichText::new("A fast, local-only file manager. `yile --version` prints the version too.").weak().small());

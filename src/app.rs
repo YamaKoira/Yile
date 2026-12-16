@@ -614,6 +614,7 @@ impl YileApp {
             self.templates = v;
         }
         self.sync_views();
+        crate::workspace::pane::REMEMBER_PLACE.store(self.settings.exp_remember_place, std::sync::atomic::Ordering::Relaxed);
         crate::workspace::pane::SEARCH_SUBFOLDERS_DEFAULT.store(self.settings.search_subfolders, std::sync::atomic::Ordering::Relaxed);
         let sc = self.scanner.clone();
         let mut timer = !self.shreds.is_empty();

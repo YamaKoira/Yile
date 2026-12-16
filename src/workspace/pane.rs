@@ -16,6 +16,16 @@ use std::{
 
 /// Settings > "Include subfolders when filtering" (new panes start with it). Kept in sync by the app.
 pub static SEARCH_SUBFOLDERS_DEFAULT: AtomicBool = AtomicBool::new(false);
+/// Settings > Experimental: Back/Forward restore the scroll position and the whole selection.
+pub static REMEMBER_PLACE: AtomicBool = AtomicBool::new(false);
+
+/// Where the view was in a folder when it was left: brought back by Back/Forward (experimental).
+#[derive(Clone, Debug, Default)]
+pub struct Place {
+    pub scroll: (f32, f32),
+    pub selected: Vec<String>,
+    pub cursor: Option<String>,
+}
 
 /// A search through the subfolders (filter text + "Include subfolders"); the listing holds its results.
 pub struct Search {
@@ -123,6 +133,12 @@ pub struct Pane {
     pub pending_rename: bool,
     pub layout: LayoutCache,
     pub reset_scroll: bool,
+    /// Places left behind, per folder (this session only).
+    places: HashMap<PathBuf, Place>,
+    /// Back/Forward arrived here: put this place back once the folder is listed.
+    pending_place: Option<Place>,
+    /// The scroll offset to apply on the next frame (taken by the view).
+    pub restore_scroll: Option<(f32, f32)>,
     pub scroll_x: f32,
     /// The vertical scroll position (Details / Icons), for scrolling during a drag.
     pub scroll_y: f32,
@@ -274,6 +290,9 @@ impl Pane {
             pending_rename: false,
             layout: LayoutCache::default(),
             reset_scroll: false,
+            places: HashMap::new(),
+            pending_place: None,
+            restore_scroll: None,
             scroll_x: 0.0,
             scroll_y: 0.0,
             last_click: None,
@@ -321,6 +340,13 @@ impl Pane {
                 }
                 self.left_on.insert(self.dir.clone(), c);
             }
+            if REMEMBER_PLACE.load(Ordering::Relaxed) {
+                if self.places.len() > 300 {
+                    self.places.clear();
+                }
+                let place = Place { scroll: (self.scroll_x, self.scroll_y), selected: self.selected.iter().cloned().collect(), cursor: self.cursor.clone() };
+                self.places.insert(self.dir.clone(), place);
+            }
         }
         // Going to a folder above this one: the subfolder we came out of. Elsewhere: what we were on last time.
         // Callers that want something else selected set pending_select after this.
@@ -345,6 +371,19 @@ impl Pane {
         self.layout = LayoutCache::default();
         self.start_scan(sc, false);
         self.pending_select = came_from;
+        self.pending_place = None;
+        Ok(())
+    }
+
+    /// Back/Forward: go there and, with the experimental setting on, put the view back where it was left.
+    fn go_restoring(&mut self, dir: PathBuf, sc: &Scanner) -> Result<(), String> {
+        self.go(dir, sc, false)?;
+        if REMEMBER_PLACE.load(Ordering::Relaxed) {
+            if let Some(place) = self.places.get(&self.dir).cloned() {
+                self.pending_select = None;
+                self.pending_place = Some(place);
+            }
+        }
         Ok(())
     }
 
@@ -356,7 +395,7 @@ impl Pane {
     pub fn go_back(&mut self, sc: &Scanner) -> Result<(), String> {
         while let Some(target) = self.history.back(self.dir.clone()) {
             if target.is_dir() || crate::trash::is_all(&target) {
-                return self.go(target, sc, false);
+                return self.go_restoring(target, sc);
             }
         }
         Ok(())
@@ -365,7 +404,7 @@ impl Pane {
     pub fn go_forward(&mut self, sc: &Scanner) -> Result<(), String> {
         while let Some(target) = self.history.forward(self.dir.clone()) {
             if target.is_dir() || crate::trash::is_all(&target) {
-                return self.go(target, sc, false);
+                return self.go_restoring(target, sc);
             }
         }
         Ok(())
@@ -581,6 +620,18 @@ impl Pane {
                 }
                 self.rebuild();
                 self.prune_selection();
+                if let Some(place) = self.pending_place.take() {
+                    // Items deleted meanwhile are simply left out; the cursor falls back to the last one still here.
+                    let ids: Vec<String> = place.selected.into_iter().filter(|id| self.listing.by_id.contains_key(id)).collect();
+                    let cursor = place.cursor.filter(|c| self.listing.by_id.contains_key(c)).or_else(|| ids.last().cloned());
+                    self.selected = ids.into_iter().collect();
+                    self.anchor = cursor.clone();
+                    self.cursor = cursor;
+                    self.restore_scroll = Some(place.scroll);
+                    // After the scroll is back, the cursor is brought into view only if it ended up off screen.
+                    self.reveal = self.cursor.is_some();
+                    self.refresh_selection_summary();
+                }
                 if !self.pending_select_many.is_empty() {
                     let ids: HashSet<String> = std::mem::take(&mut self.pending_select_many).into_iter().filter(|id| self.listing.by_id.contains_key(id)).collect();
                     // The cursor (and the scroll) goes to the last of them as they're listed.

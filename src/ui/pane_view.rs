@@ -471,7 +471,13 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
     let base = ui.id().with(("pane", pane.id));
     let mut sa = if horizontal { egui::ScrollArea::horizontal() } else { egui::ScrollArea::vertical() };
     sa = sa.id_salt(("yile_scroll", pane.id)).auto_shrink([false, false]);
-    if pane.reset_scroll {
+    // A remembered place (Back/Forward, experimental) wins over the reset to the top that arriving in a folder asks for.
+    let mut restoring = false;
+    if let Some((x, y)) = pane.restore_scroll.take() {
+        sa = if horizontal { sa.horizontal_scroll_offset(x) } else { sa.vertical_scroll_offset(y) };
+        pane.reset_scroll = false;
+        restoring = true;
+    } else if pane.reset_scroll {
         sa = if horizontal { sa.horizontal_scroll_offset(0.0) } else { sa.vertical_scroll_offset(0.0) };
         pane.reset_scroll = false;
     } else if horizontal && ui.rect_contains_pointer(full) {
@@ -868,7 +874,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
         ui.data_mut(|d| d.insert_temp(cols_id, cols_now));
 
         // Keep the keyboard cursor on screen.
-        if pane.reveal {
+        // (Not on the frame a remembered scroll position is put back: the cursor is checked against it next frame.)
+        if pane.reveal && !restoring {
             pane.reveal = false;
             if let Some(r) = pane.cursor.as_deref().and_then(|c| pane.listing.shown_pos(c)).and_then(|k| pane.layout.rect_of(mode, w, k)) {
                 ui.scroll_to_rect(r.translate(shift), None);
