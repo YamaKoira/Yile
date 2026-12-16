@@ -211,7 +211,7 @@ pub struct SettingsOut {
     pub default_icons: bool,
 }
 
-pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path) -> SettingsOut {
+pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path, sections: &[String]) -> SettingsOut {
     let before = s.clone();
     let mut out = SettingsOut::default();
     let closed = detached(ctx, "yile_settings", "Yile Settings", [560.0, 720.0], |ui| {
@@ -391,6 +391,20 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.heading("Sidebar");
             if ui.button("Restore the default sidebar").clicked() {
                 out.restore_sidebar = true;
+            }
+            if cfg!(windows) {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut s.jump_list, "Right-clicking Yile on the taskbar lists the bookmarks in");
+                    ui.add_enabled_ui(s.jump_list, |ui| {
+                        egui::ComboBox::from_id_salt("jump_list_section").selected_text(s.jump_list_section.clone()).show_ui(ui, |ui| {
+                            for t in sections {
+                                ui.selectable_value(&mut s.jump_list_section, t.clone(), t);
+                            }
+                        });
+                    });
+                });
+                ui.label(RichText::new("They open in a new Yile window.").weak().small());
             }
             ui.add_space(6.0);
             ui.checkbox(&mut s.allow_url_drops, "Dropping a web link from a browser downloads the file (Ctrl = keep a .url shortcut). Uses Windows' curl.exe");

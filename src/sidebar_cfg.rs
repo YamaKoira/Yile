@@ -53,12 +53,12 @@ pub struct SidebarCfg {
 }
 
 impl SidebarCfg {
-    /// Bookmarks for the taskbar Jump List, in sidebar order: (name, path, is a file). Groups, separators, Home and
+    /// Bookmarks of one section (by title) for the taskbar Jump List, in sidebar order: (name, path, is a file). Groups, separators, Home and
     /// Trash entries and the drives are left out (Windows shows about ten items anyway).
-    pub fn jump_list_items(&self) -> Vec<(String, std::path::PathBuf, bool)> {
+    pub fn jump_list_items(&self, section: &str) -> Vec<(String, std::path::PathBuf, bool)> {
         self.sections
             .iter()
-            .filter(|s| s.kind == SectionKind::Normal)
+            .filter(|s| s.kind == SectionKind::Normal && s.title.eq_ignore_ascii_case(section))
             .flat_map(|s| s.items.iter())
             .filter(|i| !i.separator && !i.group && !i.trash && !i.home && !i.path.is_empty())
             .map(|i| (i.name.clone(), std::path::PathBuf::from(&i.path), i.file))

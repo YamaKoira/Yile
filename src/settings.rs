@@ -136,6 +136,10 @@ pub struct Settings {
     pub loose_files: bool,
     /// New tabs start with "Include subfolders" on in the filter box.
     pub search_subfolders: bool,
+    /// Windows: the taskbar Jump List (right-click Yile's taskbar button) lists the bookmarks of one sidebar section.
+    pub jump_list: bool,
+    /// Title of the sidebar section the Jump List shows.
+    pub jump_list_section: String,
     /// Search results (the filter with "Include subfolders") in the folder's own view, as filtering does...
     pub search_view_default: bool,
     /// ...or always in this one.
@@ -182,6 +186,8 @@ impl Default for Settings {
             thumbnails: true,
             loose_files: true,
             search_subfolders: false,
+            jump_list: true,
+            jump_list_section: "Places".into(),
             search_view_default: true,
             search_view: crate::model::view::ViewMode::Details,
             folder_icon_storage: crate::foldericons::Storage::Folder,

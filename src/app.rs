@@ -294,7 +294,7 @@ impl YileApp {
         }
         let places_list = places::load_places();
         let sidebar = SidebarCfg::load(&places_list, &places::load_bookmarks());
-        platform::set_jump_list(sidebar.jump_list_items());
+        platform::set_jump_list(if settings.jump_list { sidebar.jump_list_items(&settings.jump_list_section) } else { Vec::new() });
         let thumbs = Thumbs::new(wake.clone());
         thumbs.set_on_drive(settings.thumb_cache_on_drive);
         let sidebar_width = session.as_ref().map(|s| s.sidebar_width).filter(|w| *w > 100.0).unwrap_or(220.0);
@@ -395,6 +395,12 @@ impl YileApp {
     fn nav(&mut self, path: PathBuf) {
         let r = self.ws.pane_mut().go(path, &self.scanner, true);
         self.check(r);
+    }
+
+    /// The taskbar Jump List: the chosen sidebar section's bookmarks, or an empty list when turned off.
+    fn update_jump_list(&self) {
+        let items = if self.settings.jump_list { self.sidebar.jump_list_items(&self.settings.jump_list_section) } else { Vec::new() };
+        platform::set_jump_list(items);
     }
 
     fn spawn_op(&mut self, req: OpRequest) {
@@ -2386,7 +2392,8 @@ impl eframe::App for YileApp {
         if self.show_settings {
             let mut open = true;
             let cur = self.ws.pane().dir.clone();
-            let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur);
+            let titles: Vec<String> = self.sidebar.sections.iter().filter(|s| s.kind == crate::sidebar_cfg::SectionKind::Normal).map(|s| s.title.clone()).collect();
+            let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur, &titles);
             if out.changed {
                 ui::theme::apply(ctx, self.settings.theme);
                 ui::util::set_ellipsis(self.settings.ellipsis);
@@ -2531,6 +2538,9 @@ impl eframe::App for YileApp {
             self.exec(ctx, c);
         }
         if self.settings != self.last_settings {
+            if (self.settings.jump_list, &self.settings.jump_list_section) != (self.last_settings.jump_list, &self.last_settings.jump_list_section) {
+                self.update_jump_list();
+            }
             self.last_settings = self.settings.clone();
         }
 
@@ -2538,7 +2548,7 @@ impl eframe::App for YileApp {
             self.sidebar_changed = false;
             self.sidebar.save();
             self.sidebar_stamp = sidebar_file_stamp();
-            platform::set_jump_list(self.sidebar.jump_list_items());
+            self.update_jump_list();
         }
         self.track_window(ctx);
         if self.last_session_check.elapsed() > Duration::from_secs(3) {
