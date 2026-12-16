@@ -1,0 +1,74 @@
+# Yile's own copy engine: plan
+
+Status: planned (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
+Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
+
+## Where it plugs in (as of 0.7.66)
+
+- `app.rs::spawn_op(OpRequest)` starts every file op on a `yile-op` thread. It already:
+  - makes thumbnails let go of sources/destinations (`thumbs::let_go`)
+  - snapshots the destination's names before/after (→ `created`, used for Ctrl+Z and selecting pasted items)
+  - follows drive-managed folder icons on Move (`foldericons::follow_move`)
+  - sends `OpResult` back on `op_tx`; the results loop records undo and reveals arrivals
+- Copy/Move currently go to `platform::run_file_op` (Windows: IFileOperation; Linux: `run_portable` → `copy_item`).
+- `progress.rs::Progress` (label, done, total, cancel, finished atomics) is already used for Shred: reuse it per job.
+
+**Seam:** in `spawn_op`, when the setting is on and `req.kind` is `Copy | Move`, call `files::engine::run(&req, &job)`
+instead of `platform::run_file_op`. Everything around it (thumb hands-off, created-diff, undo, icons) stays as is.
+
+## Engine (`src/files/engine.rs`, portable Rust; small Win32 helpers in platform)
+
+1. **Plan phase** (fast, before any byte moves): walk sources → list of (src, dst, size, is_dir). Total bytes and
+   file count go into `Progress.total`. Detect conflicts here (dst exists) → collision step (part 3).
+2. **Same-volume Move** = `rename` per top-level item (instant; no bytes). Cross-volume Move = copy + verify size +
+   delete source only after the copy of that item succeeded.
+3. **Copy a file**: write to `name.ycopy-part` in the destination, then rename into place (an interrupted copy never
+   leaves a half file under the real name). Keep modified time (and attributes on Windows).
+   - Big files: large buffers (1–8 MiB). On Windows try `CopyFileExW` with a progress callback for files > ~64 MiB
+     (fast path, handles sparse/ADS), fall back to the buffered loop. On Linux `std::fs::copy` already uses
+     `copy_file_range` (reflink-capable filesystems clone instantly).
+   - Small files: a few in parallel (2–4) **only when the destination is an SSD**; one stream on HDDs.
+     (Sectioned writing of one big file was considered: helps little on SSD, hurts badly on HDD → not doing it.)
+4. **Cancel**: checked between buffers; partial `.ycopy-part` is removed. Already-finished files stay (listed in result).
+5. **Errors**: per-file, collected; the job continues with the rest and reports "3 files couldn't be copied" with a list.
+6. **Long paths**: use `\\?\` prefixed paths on Windows inside the engine.
+7. Never touches network paths (same rule as everywhere in Yile).
+
+## Jobs (part 2)
+
+- `Jobs` list in `YileApp`: each job = `Arc<Progress>` + description + start time + speed estimate.
+- **Queue per physical drive**: a job waits while another job writes to the same drive (HDD seek-thrash is worse
+  than running two in a row). Different drives run at the same time.
+- **Toolbar button** (Nautilus-style): hidden when idle; shows a progress ring while jobs run; popover lists jobs with
+  bar, speed, time left, Pause / Cancel; finished jobs stay ~1 min with "Open folder".
+- Pause = an `AtomicBool` the copy loop waits on.
+
+## Collisions (part 3)
+
+- Found in the plan phase; one dialog before copying starts: both files side by side (thumbnail, size, date).
+- Choices: **Keep both** (`name (2).ext`), **Replace**, **Skip**, + "do the same for the remaining N".
+  No silent default.
+- Identical files (same size + same content hash) → skipped automatically.
+- **Replace never destroys**: the old file goes to Yile's trash (`.ycore\trash` on that drive) first, so a wrong
+  Replace is undoable. On by default (setting to turn off).
+- Folder into existing folder = merge; conflicts inside are asked about like files.
+
+## Later
+
+- **Versions**: Properties → Versions tab, fed by Replace-to-trash (free) and opt-in "keep versions" folders
+  (copy on change while Yile runs; last N / N days; size cap; deduped). Not a backup (same drive) — say so in the UI.
+- **Safely remove, part 2**: when Eject is refused, name the programs holding the drive (Restart Manager), with
+  "Close them" (polite) / "Force quit" / "Cancel", then eject automatically.
+
+## Order (small releases)
+
+1. Engine core behind the toggle: plan phase, rename-moves, copy with part-file, progress via existing `Progress`, cancel.
+2. Jobs button + popover, per-drive queue, pause.
+3. Collision dialog + Replace-to-trash.
+4. Promote out of Experimental once it has survived real use.
+
+## Testing
+
+- `cargo test` on Linux: unit tests for plan phase, rename-vs-copy decision, part-file cleanup on cancel, merge rules.
+- Xvfb run for the jobs popover. Windows-only bits (CopyFileExW, `\\?\`) are checked against windows-0.58 sources in
+  `~/.cargo/registry` and tested by Yama on Windows (feature gates: e.g. CreateFileW needs `Win32_Security`).
