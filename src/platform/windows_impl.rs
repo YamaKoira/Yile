@@ -119,6 +119,9 @@ fn is_external_bus(letter: char) -> bool {
 pub fn eject_drive(root: &Path) {
     let root = root.to_path_buf();
     on_own_thread(move || {
+        // Yile's folder watcher lets go of the drive on its own thread, a moment after it's told to; ejecting right
+        // away could find Yile itself still holding the drive.
+        std::thread::sleep(std::time::Duration::from_millis(600));
         let _com = Com::new();
         unsafe {
             let pidls = parse_pidls(std::slice::from_ref(&root))?;
