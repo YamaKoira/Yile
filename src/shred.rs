@@ -16,7 +16,7 @@ use std::{
 const PASSES: usize = 3; // random, random, zeros
 const CHUNK: usize = 1 << 20;
 
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
     fn new() -> Self {

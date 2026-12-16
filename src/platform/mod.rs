@@ -24,6 +24,7 @@ pub struct ClipFiles {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))] // Copied/Moved/Linked come from Windows drags
 pub enum DragOutcome {
     Cancelled,
     Copied,

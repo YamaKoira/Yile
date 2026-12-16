@@ -85,6 +85,3 @@ pub fn load_bookmarks() -> Vec<Bookmark> {
         .collect()
 }
 
-pub fn save_bookmarks(list: &[Bookmark]) {
-    config::write_json("bookmarks.json", &list);
-}

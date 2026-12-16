@@ -87,6 +87,59 @@ pub fn user_templates_dir() -> PathBuf {
     crate::config::config_dir().join("Templates")
 }
 
+static DRIVES_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Watches the drive-letter mask (free to ask for, no drive is touched) once a second and wakes the UI the moment a
+/// drive comes or goes. On Linux the mask is always 0, so this never fires and the regular refresh does the work.
+fn spawn_drive_watch(wake: Wake) {
+    let _ = std::thread::Builder::new().name("yile-drives".into()).spawn(move || {
+        let mut last = platform::drive_mask();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let m = platform::drive_mask();
+            if m != last {
+                last = m;
+                DRIVES_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+                wake();
+            }
+        }
+    });
+}
+
+/// Reads the template folders on its own thread: once at start, then again only when either folder's modified time
+/// changes (checked every 2 s), waking the UI with the new list.
+fn spawn_templates_watch(wake: Wake) -> std::sync::mpsc::Receiver<Vec<(String, PathBuf)>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("yile-templates".into()).spawn(move || {
+        let stamp = || [templates_dir(), user_templates_dir()].map(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok());
+        let mut last = None;
+        loop {
+            let now = stamp();
+            if last.as_ref() != Some(&now) {
+                last = Some(now);
+                let mut v: Vec<(String, PathBuf)> = Vec::new();
+                for dir in [templates_dir(), user_templates_dir()] {
+                    if let Ok(rd) = std::fs::read_dir(dir) {
+                        for e in rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
+                            let name = e.file_name().to_string_lossy().into_owned();
+                            if !v.iter().any(|(n, _)| *n == name) {
+                                v.push((name, e.path()));
+                            }
+                        }
+                    }
+                }
+                v.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+                if tx.send(v).is_err() {
+                    return;
+                }
+                wake();
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+    rx
+}
+
 pub fn templates_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("Templates"))).unwrap_or_else(|| PathBuf::from("Templates"))
 }
@@ -117,7 +170,7 @@ pub struct YileApp {
     sidebar_checked: Instant,
     pub thumbs: Thumbs,
     pub templates: Vec<(String, PathBuf)>,
-    templates_at: Instant,
+    templates_rx: std::sync::mpsc::Receiver<Vec<(String, PathBuf)>>,
     prompt: Option<Prompt>,
     drop_menu: Option<DropMenu>,
     settings_dirty: bool,
@@ -257,7 +310,10 @@ impl YileApp {
             sidebar_checked: Instant::now(),
             thumbs,
             templates: Vec::new(),
-            templates_at: Instant::now() - Duration::from_secs(60),
+            templates_rx: {
+                spawn_drive_watch(wake.clone());
+                spawn_templates_watch(wake.clone())
+            },
             prompt: None,
             drop_menu: None,
             settings_dirty: false,
@@ -534,7 +590,13 @@ impl YileApp {
                 Err(e) => self.toast(e, true),
             }
         }
-        if !self.drives_busy && now.duration_since(self.drives_at) > Duration::from_secs(6) {
+        // Drives plugged in or removed: Windows says so through a bit mask that's free to ask for (no disk is touched), so
+        // check it every second and refresh at once; the full refresh (free space, labels) otherwise runs only now and
+        // then, so sleeping drives are left alone.
+        if DRIVES_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.drives_at = now.checked_sub(Duration::from_secs(600)).unwrap_or(self.drives_at);
+        }
+        if !self.drives_busy && now.duration_since(self.drives_at) > platform::DRIVES_REFRESH {
             self.drives_busy = true;
             self.drives_at = now;
             let (tx, wake) = (self.drives_tx.clone(), self.wake.clone());
@@ -547,21 +609,8 @@ impl YileApp {
         }
         self.thumbs.poll(ctx);
         crate::foldericons::poll(ctx);
-        if now.duration_since(self.templates_at) > Duration::from_secs(3) {
-            self.templates_at = now;
-            // Templates next to the program (shared) and in the user's own folder (always writable).
-            let mut v: Vec<(String, PathBuf)> = Vec::new();
-            for dir in [templates_dir(), user_templates_dir()] {
-                if let Ok(rd) = std::fs::read_dir(dir) {
-                    for e in rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        if !v.iter().any(|(n, _)| *n == name) {
-                            v.push((name, e.path()));
-                        }
-                    }
-                }
-            }
-            v.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        // Templates are read by a background thread (only when one of the folders changed), never here.
+        while let Ok(v) = self.templates_rx.try_recv() {
             self.templates = v;
         }
         self.sync_views();

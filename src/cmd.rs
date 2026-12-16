@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 /// Everything the UI can ask the app to do. Widgets push these while drawing; the app runs them afterwards,
 /// which keeps drawing code free of borrow gymnastics and gives every action exactly one implementation.
+#[allow(dead_code)] // a few commands (Home, Invert selection, Copy name...) are handled but have no key or menu item yet
 pub enum Cmd {
     /// Linux: mount a drive (by device) and open it.
     Mount(String),

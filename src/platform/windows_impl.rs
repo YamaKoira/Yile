@@ -80,6 +80,14 @@ impl Drop for Com {
 
 // ---- drives, paths, types ----------------------------------------------------------------------------------------
 
+/// Which drive letters exist (bit 0 = A:). Free to ask for: no drive is touched, so it can be polled often.
+pub fn drive_mask() -> u64 {
+    unsafe { GetLogicalDrives() as u64 }
+}
+
+/// How often free space and labels are refreshed when no drive came or went.
+pub const DRIVES_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub fn list_drives() -> Vec<DriveInfo> {
     let mut out = Vec::new();
     unsafe {

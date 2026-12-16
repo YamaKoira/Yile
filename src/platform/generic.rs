@@ -10,6 +10,13 @@ static CLIPBOARD: Mutex<Option<ClipFiles>> = Mutex::new(None);
 /// Linux: the drives (partitions) lsblk knows: mounted ones where they're mounted ("/" is "Root"), and ones that
 /// aren't mounted yet (`mounted: false`; Yile can mount them with udisksctl). System mounts (/boot, swap...) are left
 /// out.
+/// Linux has no cheap drive mask; drives are found by the regular refresh (and mount results) instead.
+pub fn drive_mask() -> u64 {
+    0
+}
+
+pub const DRIVES_REFRESH: std::time::Duration = std::time::Duration::from_secs(6);
+
 pub fn list_drives() -> Vec<DriveInfo> {
     let mut out = super::linux::drives();
     if !out.iter().any(|d| d.mounted && d.path == Path::new("/")) {
@@ -192,6 +199,7 @@ pub fn open_with_app(path: &Path, app: &OpenWithApp) -> Result<(), String> {
     super::linux::launch_app(&app.id, path)
 }
 
+#[allow(dead_code)] // Windows-only path; kept so the platform functions match
 pub fn restore_from_trash(_paths: &[PathBuf]) -> Result<(), String> {
     Err("Restoring from the Recycle Bin is only available on Windows.".into())
 }

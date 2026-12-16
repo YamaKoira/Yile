@@ -1,7 +1,6 @@
 use crate::{
     cmd::{Cmd, DragState, DropTarget},
     files::ops::OpRequest,
-    nav::drive_key,
     settings::{Ellipsis, LabelLen, Settings, Spacing, Startup, Theme},
     ui::theme,
 };

@@ -47,22 +47,6 @@ pub fn run_trash_op(req: &OpRequest, progress: Option<&crate::progress::Progress
     }
 }
 
-impl OpKind {
-    pub fn verb(self) -> &'static str {
-        match self {
-            OpKind::Copy => "Copied",
-            OpKind::Move => "Moved",
-            OpKind::Trash => "Moved to the Recycle Bin:",
-            OpKind::Delete => "Deleted",
-            OpKind::Restore | OpKind::TrashRestore => "Restored",
-            OpKind::YileTrash => "Moved to trash",
-            OpKind::TrashPurge => "Deleted",
-            OpKind::Shred => "Shredded",
-            OpKind::Merge => "Merged",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct OpRequest {
     pub kind: OpKind,

@@ -39,6 +39,7 @@ pub fn safe_name(name: &str) -> String {
 }
 
 /// The page a browser drag came from: the "SourceURL:" line in the header of its "HTML Format" data.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn source_url_from_cf_html(text: &str) -> Option<String> {
     text.lines()
         .take_while(|l| !l.trim_start().starts_with('<'))

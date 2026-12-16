@@ -332,7 +332,6 @@ pub struct PaneOut {
 enum Ev {
     Click(String, bool, bool),
     SelectOnly(String),
-    Open(PathBuf),
     DragStart(String),
     ClearSel,
     ToggleGroup(String),
@@ -911,7 +910,6 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 }
             }
             Ev::SelectOnly(n) => pane.select_only(&n),
-            Ev::Open(p) => env.cmds.push(Cmd::Open(p)),
             Ev::DragStart(n) => {
                 if !pane.selected.contains(&n) {
                     pane.select_only(&n);
