@@ -12,6 +12,8 @@ denser than Firefox's own panel, and uses Yile where Firefox would use Explorer.
 - **Show all downloads** opens Firefox's downloads page.
 - With Reynard's downloads listed, one that saved several files (a playlist, a post with more than one video) shows one
   entry per file ("2 of 3"), each opening and showing its own file (Reynard 0.8.12 or newer).
+- A failed or cancelled Reynard or Niffler download is started again with a click too, by Reynard or Niffler itself
+  (Reynard 0.8.15 / Niffler 0.6.3 or newer). Hover a failed one to read its error.
 - The **icon** is grey when idle, orange while downloading, green when something finished and red when something
   failed (green for 5 seconds, red for 10, like Reynard and Niffler).
 - Pictures: images and videos show a thumbnail and programs (.exe) their own icon, as in Explorer. Other files get

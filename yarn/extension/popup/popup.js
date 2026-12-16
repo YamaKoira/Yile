@@ -6,7 +6,7 @@
 //   folder button: show it in Yile, selected (still running: show it when it's done)
 //   X: cancel a running download. Failed or cancelled: click to try again. Paused: click to resume.
 // Reynard / Niffler downloads:
-//   click: open it, folder button: show it in Yile, X: cancel. These go to Reynard's / Niffler's own helper, so they
+//   click: open it (failed or cancelled: start it again), folder button: show it in Yile, X: cancel. These go to Reynard's / Niffler's own helper, so they
 //   pick the same file their own popups do (Niffler: opens the first file, shows the last one). A Reynard download with
 //   several files (a playlist, a post with more than one video) gets one entry per file.
 
@@ -168,9 +168,9 @@ function describeJob(e) {
     case "running":
       return { text: [listText(j), j.progress || "Downloading", by].filter(Boolean).join(" · "), cls: "" };
     case "error":
-      return { text: `Failed: ${(j.error || "").split("\n")[0] || "see " + by}`, cls: "failed" };
+      return { text: `Failed · click to try again · ${by}`, cls: "failed" };
     case "cancelled":
-      return { text: `Cancelled · ${by}`, cls: "" };
+      return { text: `Cancelled · click to try again · ${by}`, cls: "" };
     default: {
       const of = e.fi != null ? `${e.fi + 1} of ${j.files.length}` : "";
       const what = e.src === "niffler" ? j.progress || (jobCount(e) > 1 ? `${jobCount(e)} files` : "") : [j.site || hostOf(j.url), of].filter(Boolean).join(" · ");
@@ -293,7 +293,8 @@ function update(t, e) {
     const j = e.j;
     label = jobName(e);
     desc = describeJob(e);
-    t.el.title = jobFile(e) || j.dir || j.url;
+    // A failed one keeps its whole error in the tooltip (the line under the name says "click to try again").
+    t.el.title = j.status === "error" ? `${j.error || "The download failed."}\n${j.url}` : jobFile(e) || j.dir || j.url;
     t.el.classList.remove("missing");
     const pct = /(\d+(?:\.\d+)?)\s*%/.exec(j.progress || "");
     let frac = pct ? parseFloat(pct[1]) / 100 : null;
@@ -337,10 +338,24 @@ async function jobAction(e, action) {
   return false;
 }
 
+// Reynard 0.8.15 and Niffler 0.6.3 know "retry"; an older one says so instead of starting it again.
+async function retryJob(e) {
+  const r = await bg({ type: "job", src: e.src, action: "retry", id: e.j.id });
+  if (r && r.ok) return true;
+  const err = (r && r.error) || "that didn't work";
+  const name = SOURCES[e.src].name;
+  banner(/unknown message type|may only/i.test(err) ? `${name} is too old to try again from here: update it. (${e.j.error || "it failed"})` : `${name}: ${err}`);
+  return false;
+}
+
 async function clickTile(e) {
   if (e.src !== "firefox") {
     const j = e.j;
-    if (j.status === "error") return banner(j.error || "That download failed.");
+    if (j.status === "error" || j.status === "cancelled") {
+      // The new try replaces this entry in Reynard's / Niffler's list.
+      await retryJob(e);
+      return refresh();
+    }
     if (j.status !== "done") return;
     if (await jobAction(e, "open")) window.close();
     return;
