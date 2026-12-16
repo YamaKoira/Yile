@@ -4,6 +4,7 @@ pub mod foldericon_dlg;
 pub mod glyphs;
 pub mod menus;
 pub mod pane_view;
+pub mod pathcomplete;
 pub mod rename_dlg;
 pub mod sidebar;
 pub mod status;

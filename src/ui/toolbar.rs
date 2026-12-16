@@ -6,7 +6,7 @@ use crate::{
     ui::{
         dialogs::CrumbMenu,
         glyphs::Glyph,
-        menus, theme,
+        menus, pathcomplete, theme,
         widgets::{icon_button, icon_button_id},
     },
     workspace::pane::Pane,
@@ -281,8 +281,32 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         // Same font, same left edge and the same vertical centre as the breadcrumbs, so the path doesn't jump when
         // the bar turns editable (the first crumb's text starts 15 points in: 8 + its 7-point padding).
         let area = rect.shrink2(vec2(2.0, 0.0));
+        // Completion (folders only; never network paths). Tab / Shift+Tab and Down / Up are taken before the text box
+        // sees them, so they cycle through the matches instead of moving focus or the cursor.
+        let ctx = ui.ctx().clone();
+        let view = pathcomplete::update(text, move || ctx.request_repaint());
+        let has_focus = ui.memory(|m| m.has_focus(id));
+        let mut stepped = None;
+        if has_focus && !*focus {
+            if let Some(v) = &view {
+                let (fwd, back) = ui.input_mut(|i| {
+                    let fwd = i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) | i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                    let back = i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab) | i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                    (fwd, back)
+                });
+                if fwd || back {
+                    stepped = pathcomplete::step(v, if fwd { 1 } else { -1 });
+                }
+            }
+        }
+        if let Some(t) = &stepped {
+            *text = t.clone();
+            caret_to_end(ui, id, text);
+        }
         let te = egui::TextEdit::singleline(text)
             .id(id)
+            // Tab and the arrows belong to completion here, not to moving focus to the next widget.
+            .lock_focus(true)
             // (In this egui a frame replaces .margin(), so the inset goes into the frame itself.)
             .frame(egui::Frame::NONE.inner_margin(Margin { left: 13, right: 8, top: 0, bottom: 0 }))
             .font(FontId::proportional(14.0))
@@ -290,8 +314,55 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
             .min_size(area.size())
             .desired_width(area.width());
         let resp = ui.put(area, te);
+        if resp.changed() {
+            pathcomplete::reset();
+        }
         // A faint accent edge says "typing here" without moving anything.
         ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, accent.gamma_multiply(0.7)), eframe::egui::StrokeKind::Middle);
+        // The ghost: the rest of the first matching folder, right after the text (only while it all fits).
+        let view = if stepped.is_some() || resp.changed() { None } else { view };
+        if let Some(g) = view.as_ref().and_then(|v| pathcomplete::ghost(text, v)) {
+            let font = FontId::proportional(14.0);
+            let tw = ui.painter().layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x;
+            let x = area.left() + 13.0 + tw;
+            if x + 20.0 < area.right() {
+                ui.painter().text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, g, font, v.weak_text_color());
+            }
+        }
+        // The matches under the bar. Clicking one takes it and goes on typing inside it.
+        let list_id = egui::Id::new("yile_path_complete_list");
+        let list_rect: Option<Rect> = ui.data(|d| d.get_temp(list_id));
+        let mut list_shown = None;
+        if let Some(pv) = view.as_ref().filter(|pv| !pv.matches.is_empty() && !(pv.matches.len() == 1 && pathcomplete::split(text).is_some_and(|(_, l)| l == pv.matches[0]))) {
+            let r = egui::Area::new(list_id).order(egui::Order::Foreground).fixed_pos(pos2(rect.left() + 8.0, rect.bottom() + 2.0)).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(260.0_f32.min(rect.width() - 16.0));
+                    for (k, name) in pv.matches.iter().take(pathcomplete::MAX_SHOWN).enumerate() {
+                        if ui.selectable_label(pv.current == Some(k), name).clicked() {
+                            *text = pathcomplete::accept(&pv.typed, name, true);
+                            pathcomplete::reset();
+                            caret_to_end(ui, id, text);
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
+                    }
+                    if pv.matches.len() > pathcomplete::MAX_SHOWN {
+                        ui.label(egui::RichText::new(format!("… {} more  (Tab cycles)", pv.matches.len() - pathcomplete::MAX_SHOWN)).weak().small());
+                    }
+                });
+            });
+            list_shown = Some(r.response.rect);
+        }
+        ui.data_mut(|d| match list_shown {
+            Some(r) => {
+                d.insert_temp(list_id, r);
+            }
+            None => d.remove::<Rect>(list_id),
+        });
+        // A press on the list takes focus from the box for a moment: that isn't leaving the bar.
+        let on_list = list_rect.is_some_and(|r| ui.input(|i| i.pointer.interact_pos().is_some_and(|p| r.contains(p))));
+        if resp.lost_focus() && on_list {
+            resp.request_focus();
+        }
         if *focus {
             resp.request_focus();
             if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
@@ -304,7 +375,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
             if enter {
                 submit = Some(text.clone());
                 finish = true;
-            } else if esc || resp.lost_focus() {
+            } else if esc || (resp.lost_focus() && !on_list) {
                 finish = true;
             }
         }
@@ -314,6 +385,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
     }
     if finish {
         *edit = None;
+        pathcomplete::clear();
     }
     if edit.is_some() {
         return rect;
@@ -424,4 +496,12 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         *focus = true;
     }
     rect
+}
+
+/// Puts the text cursor at the end of the address bar's text (after a completion was put in).
+fn caret_to_end(ui: &Ui, id: egui::Id, text: &str) {
+    let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let n = text.chars().count();
+    st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(n))));
+    st.store(ui.ctx(), id);
 }
