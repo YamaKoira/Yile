@@ -128,6 +128,8 @@ pub struct Thumbs {
     tex: HashMap<PathBuf, Entry>,
     failed: HashMap<PathBuf, (u64, u64)>,
     frame: u64,
+    /// A finished thumbnail received past this frame's upload budget, uploaded first next frame.
+    carry: Option<Done>,
 }
 
 impl Thumbs {
@@ -173,7 +175,7 @@ impl Thumbs {
                 wake();
             });
         }
-        Self { shared, rx, tex: HashMap::new(), failed: HashMap::new(), frame: 0 }
+        Self { shared, rx, tex: HashMap::new(), failed: HashMap::new(), frame: 0, carry: None }
     }
 
     pub fn set_on_drive(&self, on_drive: bool) {
@@ -189,7 +191,7 @@ impl Thumbs {
     /// Uploads finished thumbnails (a few per frame so scrolling never hitches).
     pub fn poll(&mut self, ctx: &Context) {
         for _ in 0..8 {
-            let Ok(d) = self.rx.try_recv() else { break };
+            let Some(d) = self.carry.take().or_else(|| self.rx.try_recv().ok()) else { break };
             match d.img {
                 Some((w, h, rgba)) => {
                     let image = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
@@ -201,9 +203,14 @@ impl Thumbs {
                 }
             }
         }
-        if self.rx.try_recv().is_ok() {
-            // Can't un-receive; the loop above handles the usual case, so just ask for another frame.
-        }
+        // Peeking with try_recv would drop a finished thumbnail on the floor; instead stash it for the next frame.
+        let got_more = match self.rx.try_recv() {
+            Ok(d) => {
+                self.carry = Some(d);
+                true
+            }
+            Err(_) => false,
+        };
         if self.tex.len() > MAX_TEXTURES {
             let mut order: Vec<(u64, PathBuf)> = self.tex.iter().map(|(k, v)| (v.last_used, k.clone())).collect();
             order.sort();
@@ -211,7 +218,20 @@ impl Thumbs {
                 self.tex.remove(&k);
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        // Workers wake the UI themselves when a thumbnail is done, so only keep a timer while something here still
+        // needs frames: a fade-in, uploads left over from this frame, or a "still being written" retry coming due.
+        // (An unconditional timer kept Yile redrawing ~30 times a second while idle.)
+        let fading = self.tex.values().any(|e| e.born.elapsed().as_secs_f32() < FADE);
+        let backlog = got_more;
+        let retry = {
+            let g = self.shared.0.lock().unwrap();
+            g.later.values().min().map(|t| t.saturating_duration_since(std::time::Instant::now()))
+        };
+        if fading || backlog {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else if let Some(d) = retry {
+            ctx.request_repaint_after(d + std::time::Duration::from_millis(10));
+        }
     }
 
     /// The thumbnail, its size and how opaque to draw it (fading in when it just arrived).
