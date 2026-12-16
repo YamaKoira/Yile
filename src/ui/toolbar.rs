@@ -289,12 +289,16 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         let mut stepped = None;
         if has_focus && !*focus {
             if let Some(v) = &view {
-                let (fwd, back) = ui.input_mut(|i| {
-                    let fwd = i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) | i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                // Ctrl+Tab / Down: next match. Shift+Tab / Up: previous. Tab: go into the highlighted (or first) one.
+                let (fwd, back, enter) = ui.input_mut(|i| {
+                    let fwd = i.consume_key(egui::Modifiers::COMMAND, egui::Key::Tab) | i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
                     let back = i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab) | i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
-                    (fwd, back)
+                    let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Tab);
+                    (fwd, back, enter)
                 });
-                if fwd || back {
+                if enter {
+                    stepped = pathcomplete::enter(v);
+                } else if fwd || back {
                     stepped = pathcomplete::step(v, if fwd { 1 } else { -1 });
                 }
             }
@@ -346,7 +350,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
                         }
                     }
                     if pv.matches.len() > pathcomplete::MAX_SHOWN {
-                        ui.label(egui::RichText::new(format!("… {} more  (Tab cycles)", pv.matches.len() - pathcomplete::MAX_SHOWN)).weak().small());
+                        ui.label(egui::RichText::new(format!("… {} more  (Ctrl+Tab cycles)", pv.matches.len() - pathcomplete::MAX_SHOWN)).weak().small());
                     }
                 });
             });

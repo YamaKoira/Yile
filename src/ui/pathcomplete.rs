@@ -1,5 +1,5 @@
-//! Address bar completion: the rest of the first matching folder as grey ghost text, Tab / Shift+Tab (or Down / Up)
-//! to take it and cycle through the others, and a small list of the matches under the bar.
+//! Address bar completion: the rest of the first matching folder as grey ghost text, Ctrl+Tab / Shift+Tab (or Down /
+//! Up) to cycle through the matches, Tab to go into the highlighted one, and a small list of the matches under the bar.
 //!
 //! Folders only, matched by the start of their name (case ignored). The folder being typed in is listed on its own
 //! thread, so a slow drive never stalls typing. Network paths are never listed.
@@ -109,7 +109,15 @@ pub fn ghost(text: &str, view: &View) -> Option<String> {
     Some(first.chars().skip(leaf.chars().count()).collect())
 }
 
-/// Tab (+1) / Shift+Tab (-1): put the next match in the box. Returns the new text.
+/// Tab: go into the highlighted match (the first one when none is highlighted), ready for the next level.
+pub fn enter(view: &View) -> Option<String> {
+    let name = view.matches.get(view.current.unwrap_or(0))?;
+    let text = accept(&view.typed, name, true);
+    reset();
+    Some(text)
+}
+
+/// Ctrl+Tab (+1) / Shift+Tab (-1): highlight the next match and put it in the box. Returns the new text.
 pub fn step(view: &View, dir: i32) -> Option<String> {
     if view.matches.is_empty() {
         return None;
@@ -120,12 +128,6 @@ pub fn step(view: &View, dir: i32) -> Option<String> {
         None if dir > 0 => 0,
         None => (n - 1) as usize,
     };
-    // One match only: take it and step into it, so Tab keeps going down the tree.
-    if n == 1 {
-        let text = accept(&view.typed, &view.matches[0], true);
-        reset();
-        return Some(text);
-    }
     STATE.with(|st| st.borrow_mut().cycle = Some((view.typed.clone(), next)));
     Some(accept(&view.typed, &view.matches[next], false))
 }
