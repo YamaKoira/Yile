@@ -16,7 +16,8 @@ denser than Firefox's own panel, and uses Yile where Firefox would use Explorer.
   (Reynard 0.8.15 / Niffler 0.6.3 or newer). Hover a failed one to read its error.
 - The **icon** is grey when idle, orange while downloading, green when something finished and red when something
   failed (green for 5 seconds, red for 10, like Reynard and Niffler).
-- Pictures: images and videos show a thumbnail and programs (.exe) their own icon, as in Explorer. Other files get
+- Pictures: images and videos show a thumbnail and programs (.exe) their own icon, as in Explorer. Wide or tall
+  pictures are shown a little bigger than a plain fit, trimming at most a tenth off each end, never squashed. Other files get
   Firefox's icon for their type.
 
 Firefox's own download panel and Save As window are untouched; Yarn only sits beside them. Files opened or shown

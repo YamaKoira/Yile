@@ -213,6 +213,7 @@ function makeTile(key) {
   badge.className = "badge";
   badge.alt = "";
   badge.hidden = true;
+  ic.addEventListener("load", () => fitPicture(ic));
   icw.append(ic, badge);
   const txt = document.createElement("div");
   txt.className = "txt";
@@ -246,6 +247,25 @@ function makeTile(key) {
   });
   tiles.set(key, t);
   return t;
+}
+
+// A wide or tall picture is shown up to a quarter bigger than plain fitting would make it, trimming at most a tenth
+// off each end of its long side; the whole short side always shows. Square pictures and icons stay as they are.
+const PIC = 32; // the picture spot, in CSS pixels (.icw)
+const GROW = 1.25;
+function fitPicture(img) {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  let bw = PIC;
+  let bh = PIC;
+  if (w > 0 && h > 0 && w !== h) {
+    const ratio = Math.max(w, h) / Math.min(w, h);
+    const short = Math.floor((PIC / ratio) * Math.min(GROW, ratio));
+    if (w > h) bh = short;
+    else bw = short;
+  }
+  img.style.width = `${bw}px`;
+  img.style.height = `${bh}px`;
 }
 
 function setIcon(t, src) {

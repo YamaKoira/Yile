@@ -229,7 +229,7 @@ async function picturesFor(items) {
   if (missing.length) {
     let got = {};
     try {
-      const reply = await host({ type: "icons", paths: missing.map((it) => it.path), size: 64 });
+      const reply = await host({ type: "icons", paths: missing.map((it) => it.path), size: 80 });
       if (reply && reply.ok) got = reply.icons || {};
     } catch (_) {
       return out; // no yarn-host: Firefox's own type icons are used

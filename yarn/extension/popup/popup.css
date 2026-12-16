@@ -52,7 +52,7 @@ body {
 .ic {
   width: 32px;
   height: 32px;
-  object-fit: contain;
+  object-fit: cover; /* the box is sized by fitPicture(), so this trims at most a tenth off each side */
 }
 .tile.missing .ic { opacity: 0.4; }
 
@@ -139,7 +139,7 @@ footer button:active { background: var(--press); }
 #all { flex: 1; }
 
 /* the file picture, with a small badge for Reynard / Niffler downloads */
-.icw { position: relative; width: 32px; height: 32px; flex: none; }
+.icw { position: relative; width: 32px; height: 32px; flex: none; display: flex; align-items: center; justify-content: center; }
 .badge {
   position: absolute;
   right: -4px;
