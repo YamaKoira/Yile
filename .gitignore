@@ -3,6 +3,7 @@ target/
 .history/
 scripts/yile.exe
 scripts/yile
+ROADMAP.md
 scripts/yarn-host.exe
 scripts/yarn-host
 dist-dev/

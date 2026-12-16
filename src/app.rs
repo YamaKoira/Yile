@@ -294,6 +294,7 @@ impl YileApp {
         }
         let places_list = places::load_places();
         let sidebar = SidebarCfg::load(&places_list, &places::load_bookmarks());
+        platform::set_jump_list(sidebar.jump_list_items());
         let thumbs = Thumbs::new(wake.clone());
         thumbs.set_on_drive(settings.thumb_cache_on_drive);
         let sidebar_width = session.as_ref().map(|s| s.sidebar_width).filter(|w| *w > 100.0).unwrap_or(220.0);
@@ -2537,6 +2538,7 @@ impl eframe::App for YileApp {
             self.sidebar_changed = false;
             self.sidebar.save();
             self.sidebar_stamp = sidebar_file_stamp();
+            platform::set_jump_list(self.sidebar.jump_list_items());
         }
         self.track_window(ctx);
         if self.last_session_check.elapsed() > Duration::from_secs(3) {

@@ -139,6 +139,67 @@ pub fn eject_drive(root: &Path) {
     });
 }
 
+/// The taskbar Jump List (right-click Yile's taskbar button): a "Bookmarks" category with the sidebar's bookmarks.
+/// Folders open in a new Yile window (`yile.exe <folder>`); bookmarked files open the way a double-click would.
+/// Runs on its own thread (COM and the shell can be slow); failures are silent, the list is a convenience.
+pub fn set_jump_list(items: Vec<(String, PathBuf, bool)>) {
+    let _ = std::thread::Builder::new().name("yile-jumplist".into()).spawn(move || {
+        let _com = Com::new();
+        let _ = unsafe { build_jump_list(&items) };
+    });
+}
+
+unsafe fn build_jump_list(items: &[(String, PathBuf, bool)]) -> windows::core::Result<()> {
+    use windows::{
+        core::{Interface, GUID, PROPVARIANT},
+        Win32::{
+            System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+            UI::Shell::{
+                Common::{IObjectArray, IObjectCollection},
+                DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW,
+                PropertiesSystem::{IPropertyStore, PROPERTYKEY},
+                ShellLink,
+            },
+        },
+    };
+    // PKEY_Title: the text the Jump List shows for a link.
+    let title_key = PROPERTYKEY { fmtid: GUID::from_u128(0xF29F85E0_4FF9_1068_AB91_08002B27B3D9), pid: 2 };
+    let exe = std::env::current_exe().map_err(|_| windows::core::Error::from_win32())?;
+    let exe_w = wide(&exe.to_string_lossy());
+    let list: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+    let mut slots = 0u32;
+    let _removed: IObjectArray = list.BeginList(&mut slots)?;
+    let coll: IObjectCollection = CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+    for (name, path, is_file) in items {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let p = wide(&path.to_string_lossy());
+        if *is_file {
+            link.SetPath(PCWSTR(p.as_ptr()))?;
+        } else {
+            link.SetPath(PCWSTR(exe_w.as_ptr()))?;
+            let args = wide(&format!("\"{}\"", path.to_string_lossy().trim_end_matches('\\')));
+            link.SetArguments(PCWSTR(args.as_ptr()))?;
+            // The ordinary folder icon (shell32 #4), so bookmarks look like folders, not like more Yiles.
+            let icon = wide("%SystemRoot%\\System32\\shell32.dll");
+            link.SetIconLocation(PCWSTR(icon.as_ptr()), 3)?;
+        }
+        let tip = wide(&path.to_string_lossy());
+        link.SetDescription(PCWSTR(tip.as_ptr()))?;
+        let store: IPropertyStore = link.cast()?;
+        let title = PROPVARIANT::from(name.as_str());
+        store.SetValue(&title_key, &title)?;
+        store.Commit()?;
+        coll.AddObject(&link)?;
+    }
+    if !items.is_empty() {
+        let arr: IObjectArray = coll.cast()?;
+        // Fails if the user removed one of these from the list by hand (Windows then refuses it until it changes):
+        // the rest of the list is still committed.
+        let _ = list.AppendCategory(windows::core::w!("Bookmarks"), &arr);
+    }
+    list.CommitList()
+}
+
 /// Which drive letters exist (bit 0 = A:). Free to ask for: no drive is touched, so it can be polled often.
 pub fn drive_mask() -> u64 {
     unsafe { GetLogicalDrives() as u64 }

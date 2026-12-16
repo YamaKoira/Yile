@@ -3,7 +3,7 @@
 Status: planned (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 
-## Where it plugs in (as of 0.7.66)
+## Where it plugs in (as of 0.7.66, when you start, bump to 0.8.0)
 
 - `app.rs::spawn_op(OpRequest)` starts every file op on a `yile-op` thread. It already:
   - makes thumbnails let go of sources/destinations (`thumbs::let_go`)

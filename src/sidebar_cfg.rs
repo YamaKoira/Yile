@@ -53,6 +53,18 @@ pub struct SidebarCfg {
 }
 
 impl SidebarCfg {
+    /// Bookmarks for the taskbar Jump List, in sidebar order: (name, path, is a file). Groups, separators, Home and
+    /// Trash entries and the drives are left out (Windows shows about ten items anyway).
+    pub fn jump_list_items(&self) -> Vec<(String, std::path::PathBuf, bool)> {
+        self.sections
+            .iter()
+            .filter(|s| s.kind == SectionKind::Normal)
+            .flat_map(|s| s.items.iter())
+            .filter(|i| !i.separator && !i.group && !i.trash && !i.home && !i.path.is_empty())
+            .map(|i| (i.name.clone(), std::path::PathBuf::from(&i.path), i.file))
+            .collect()
+    }
+
     /// Point the sidebar's Home entries at `home` (after the Home folder setting changed). True if one changed.
     pub fn set_home(&mut self, home: &std::path::Path) -> bool {
         let home = home.to_string_lossy().into_owned();
