@@ -55,3 +55,38 @@ pub fn context_menu(resp: &Response, add: impl FnOnce(&mut Ui)) -> Option<egui::
     }
     resp.context_menu(add)
 }
+
+/// How long the pointer rests on a submenu's entry before the submenu opens (a click opens it at once). Moving down a
+/// menu past "Open with" or "Archive" no longer throws their submenus open on the way.
+const SUBMENU_DELAY: f64 = 0.4;
+
+/// `ui.menu_button`, but inside a menu its submenu waits for `SUBMENU_DELAY` of hovering. Outside a menu (the toolbar)
+/// it's the ordinary menu button.
+pub fn menu_button<R>(ui: &mut Ui, text: impl Into<egui::WidgetText>, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    use egui::containers::menu::{is_in_menu, SubMenu, SubMenuButton};
+    if !is_in_menu(ui) {
+        return ui.menu_button(text, add).inner;
+    }
+    let my_id = ui.next_auto_id();
+    let state_id = my_id.with("yile_submenu_dwell");
+    // (hovered since, open last frame)
+    let (since, was_open) = ui.data(|d| d.get_temp::<(Option<f64>, bool)>(state_id)).unwrap_or((None, false));
+    let inactive = ui.style().visuals.widgets.inactive;
+    if was_open {
+        ui.style_mut().visuals.widgets.inactive = ui.style().visuals.widgets.open;
+    }
+    let response = ui.add(egui::Button::new(text).right_text(SubMenuButton::RIGHT_ARROW));
+    ui.style_mut().visuals.widgets.inactive = inactive;
+
+    let now = ui.input(|i| i.time);
+    let since = if response.hovered() { Some(since.unwrap_or(now)) } else { None };
+    let rested = since.is_some_and(|t| now - t >= SUBMENU_DELAY);
+    if let Some(t) = since.filter(|_| !rested) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((t + SUBMENU_DELAY - now).max(0.01)));
+    }
+    // Once open it stays drawn (egui closes it when another entry is hovered); before that, only after resting or a click.
+    let shown = if was_open || rested || response.clicked() { SubMenu::new().show(ui, &response, add) } else { None };
+    let open = shown.is_some();
+    ui.data_mut(|d| d.insert_temp(state_id, (since, open)));
+    shown.map(|r| r.inner)
+}

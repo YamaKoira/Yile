@@ -6,7 +6,7 @@
 //! every so often, right away when Yile changed them (recheck), and straight from the listing when they're open in a
 //! pane (learn). The UI thread never touches the disk for this, so a sleeping drive can't stall it.
 //!
-//! Not counted: hidden or system files, `.yuva`, `desktop.ini`, `Thumbs.db`. Network folders are never checked.
+//! Not counted: hidden or system files, `.ycore`, `desktop.ini`, `Thumbs.db`. Network folders are never checked.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -134,7 +134,7 @@ pub fn counts(name: &str, is_dir: bool, hidden: bool) -> bool {
 
 /// Files that don't count as "loose".
 fn ignored(name: &str) -> bool {
-    name.eq_ignore_ascii_case(".yuva") || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db")
+    crate::ycore::is_store_name(std::ffi::OsStr::new(name)) || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db")
 }
 
 #[cfg(windows)]
@@ -181,7 +181,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let dir = base.join("tidy");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::create_dir_all(dir.join(".yuva")).unwrap();
+        std::fs::create_dir_all(dir.join(crate::ycore::NAME)).unwrap();
         std::fs::write(dir.join("desktop.ini"), b"x").unwrap();
         std::fs::write(dir.join("Thumbs.db"), b"x").unwrap();
         #[cfg(not(windows))]

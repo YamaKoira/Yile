@@ -30,6 +30,10 @@ mod trash;
 mod ui;
 mod urldrop;
 mod workspace;
+mod ycore;
+mod anonlog;
+#[cfg(target_os = "linux")]
+mod wl_dnd;
 
 use eframe::egui;
 
@@ -38,7 +42,8 @@ fn install_panic_hook() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = std::fs::create_dir_all(config::config_dir());
-        let _ = std::fs::write(config::config_dir().join("crash.log"), format!("{info}\n"));
+        // Without real paths or file names (see anonlog.rs).
+        let _ = std::fs::write(config::config_dir().join("crash.log"), format!("{}\n", anonlog::anonymize(&info.to_string())));
         default(info);
     }));
 }
@@ -133,6 +138,14 @@ fn main() -> eframe::Result<()> {
     if tiled {
         vp = vp.with_maximized(false);
     }
+    // Linux: matches yile.desktop (icon, taskbar), and KWin knows the window by it.
+    #[cfg(target_os = "linux")]
+    {
+        vp = vp.with_app_id("yile");
+    }
+    // Wayland: Yile does the clipboard itself, so eframe's own doesn't take the drops (see wl_dnd.rs).
+    #[cfg(target_os = "linux")]
+    egui_winit::set_clipboard_hooks(wl_dnd::clipboard_hooks());
     let options = eframe::NativeOptions { viewport: vp, centered: centered && dropped_at.is_none() && !tiled, ..Default::default() };
     eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, start_arg().map(std::path::PathBuf::from))))))
 }

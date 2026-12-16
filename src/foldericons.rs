@@ -2,9 +2,9 @@
 //! directly inside; with only Normal set, that look is Normal plus a small paper badge).
 //!
 //! Two places to keep them, chosen per set:
-//! - **In the folder** (default): `<folder>\.yuva\folder-icon.png` and `folder-icon-loose.png`. The hidden `.yuva`
+//! - **In the folder** (default): `<folder>\.ycore\folder-icon.png` and `folder-icon-loose.png`. The hidden `.ycore`
 //!   folder travels with the folder when it is moved, copied or renamed, by anything.
-//! - **On the drive**: `<drive>\.yuva\icons\` holds the pictures (named by a hash of their bytes, so one picture used
+//! - **On the drive**: `<drive>\.ycore\icons\` holds the pictures (named by a hash of their bytes, so one picture used
 //!   on many folders is stored once) and `index.json`, which maps drive-relative folder paths to them. The system
 //!   drive and network folders use `%LOCALAPPDATA%\Yama\Yile\data\icons` with full paths instead. Yile keeps the
 //!   index up to date when it renames or moves folders itself; "Clean up" in Settings drops folders that are gone.
@@ -39,7 +39,7 @@ pub const PICTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "ico", "gif", "webp", 
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Storage {
-    /// In a hidden `.yuva` folder inside the folder itself.
+    /// In a hidden `.ycore` folder inside the folder itself.
     #[default]
     Folder,
     /// In the drive's (or Yile's) icon index.
@@ -71,7 +71,7 @@ fn local_store() -> PathBuf {
 }
 
 fn own_dir(dir: &Path) -> PathBuf {
-    dir.join(".yuva")
+    dir.join(crate::ycore::NAME)
 }
 
 /// Index keys: Windows paths compare without case.
@@ -84,18 +84,15 @@ fn key_part(s: &str) -> String {
 }
 
 /// Where `dir`'s drive-managed icons live, and its key and stored path there.
-/// On a non-system local drive: `<drive>\.yuva\icons` with the drive-relative path. Otherwise Yile's own data
+/// On a non-system local drive: `<drive>\.ycore\icons` with the drive-relative path. Otherwise Yile's own data
 /// folder with the full path.
 fn store_for(dir: &Path) -> (PathBuf, String, String) {
-    #[cfg(windows)]
     if !crate::platform::is_network_path(dir) {
-        if let Some(root) = crate::thumbs::drive_root(dir) {
-            let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-            if !root.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(system.trim_end_matches('\\')) {
-                let rel: Vec<String> = dir.components().filter_map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy().into_owned()) } else { None }).collect();
-                let stored = rel.join("\\");
-                return (root.join(".yuva").join("icons"), key_part(&rel.join("/")), stored);
-            }
+        if let Some(root) = crate::ycore::drive_root(dir) {
+            let below = dir.strip_prefix(&root).unwrap_or(dir);
+            let rel: Vec<String> = below.components().filter_map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy().into_owned()) } else { None }).collect();
+            let stored = rel.join(std::path::MAIN_SEPARATOR_STR);
+            return (root.join(crate::ycore::NAME).join("icons"), key_part(&rel.join("/")), stored);
         }
     }
     let parts: Vec<String> = dir
@@ -153,7 +150,7 @@ pub fn drive_place(dir: &Path) -> String {
     }
 }
 
-/// The folder a drive store belongs to (`X:\` for `X:\.yuva\icons`), or None for Yile's own store (full paths).
+/// The folder a drive store belongs to (`X:\` for `X:\.ycore\icons`), or None for Yile's own store (full paths).
 fn store_root(store: &Path) -> Option<PathBuf> {
     if store == local_store() {
         return None;
@@ -183,7 +180,7 @@ fn read_index(store: &Path) -> Index {
 
 /// Writes the index (next to it, then renamed) and deletes pictures no folder uses any more.
 fn write_index(store: &Path, index: &Index) -> Result<(), String> {
-    let fresh_yuva = store.parent().filter(|p| p.file_name().is_some_and(|n| n == ".yuva") && !p.exists()).map(Path::to_path_buf);
+    let fresh_yuva = store.parent().filter(|p| p.file_name().is_some_and(|n| n == crate::ycore::NAME) && !p.exists()).map(Path::to_path_buf);
     std::fs::create_dir_all(store).map_err(|e| format!("Couldn't create {}: {e}", store.display()))?;
     if let Some(y) = fresh_yuva {
         crate::platform::hide_path(&y);
@@ -316,7 +313,7 @@ fn write_own(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), String>
             }
         }
     }
-    // Leave no empty `.yuva` behind (it may hold other things, like a converted wallpaper).
+    // Leave no empty `.ycore` behind (it may hold other things, like a converted wallpaper).
     if own.is_dir() && std::fs::read_dir(&own).map(|mut r| r.next().is_none()).unwrap_or(false) {
         let _ = std::fs::remove_dir(&own);
     }
@@ -409,7 +406,7 @@ pub fn follow_move(from: &Path, to: &Path) {
 /// Drops index entries whose folders are gone, in Yile's own store and on the given drives. Returns how many.
 pub fn clean_up(drive_roots: &[PathBuf]) -> usize {
     let mut stores = vec![local_store()];
-    stores.extend(drive_roots.iter().map(|r| r.join(".yuva").join("icons")).filter(|s| s.join(INDEX).is_file()));
+    stores.extend(drive_roots.iter().map(|r| r.join(crate::ycore::NAME).join("icons")).filter(|s| s.join(INDEX).is_file()));
     let _g = INDEX_LOCK.lock().unwrap();
     let mut removed = 0;
     for store in stores {
@@ -695,9 +692,9 @@ mod tests {
         assert_eq!(st, Storage::Folder);
         assert!(files[0].is_some() && files[1].is_none());
 
-        // Keep moves the picture to the other storage; the folder's own copy goes (and its empty .yuva).
+        // Keep moves the picture to the other storage; the folder's own copy goes (and its empty .ycore).
         apply(&dir, &Change::Keep, &Change::Keep, Storage::Drive).unwrap();
-        assert!(!dir.join(".yuva").exists());
+        assert!(!dir.join(crate::ycore::NAME).exists());
         let (files, st) = current(&dir).unwrap();
         assert_eq!(st, Storage::Drive);
         assert_eq!(std::fs::read(files[0].as_ref().unwrap()).unwrap(), *red);

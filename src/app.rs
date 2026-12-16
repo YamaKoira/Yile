@@ -111,6 +111,10 @@ pub struct YileApp {
     pub sidebar: SidebarCfg,
     pub side_drag: Option<SideDrag>,
     pub sidebar_changed: bool,
+    /// sidebar.json as last read or written here (modified time, checked about once a second): another Yile window
+    /// saving it (a new bookmark, say) shows up here too.
+    sidebar_stamp: Option<std::time::SystemTime>,
+    sidebar_checked: Instant,
     pub thumbs: Thumbs,
     pub templates: Vec<(String, PathBuf)>,
     templates_at: Instant,
@@ -118,6 +122,8 @@ pub struct YileApp {
     drop_menu: Option<DropMenu>,
     settings_dirty: bool,
     ext_installed: bool,
+    #[cfg(target_os = "linux")]
+    wl_started: bool,
     undo: Vec<(String, Undo)>,
     /// "New folder" / "New file" just made and being named: Esc takes it away again.
     fresh_item: Option<PathBuf>,
@@ -247,6 +253,8 @@ impl YileApp {
             sidebar,
             side_drag: None,
             sidebar_changed: false,
+            sidebar_stamp: sidebar_file_stamp(),
+            sidebar_checked: Instant::now(),
             thumbs,
             templates: Vec::new(),
             templates_at: Instant::now() - Duration::from_secs(60),
@@ -254,6 +262,8 @@ impl YileApp {
             drop_menu: None,
             settings_dirty: false,
             ext_installed: false,
+            #[cfg(target_os = "linux")]
+            wl_started: false,
             undo: Vec::new(),
             fresh_item: None,
             redo: Vec::new(),
@@ -413,6 +423,15 @@ impl YileApp {
 
     fn poll(&mut self, ctx: &Context) {
         let now = Instant::now();
+        // Another Yile window changed the sidebar (a bookmark added, a group renamed...): show it here as well.
+        if now.duration_since(self.sidebar_checked) > Duration::from_secs(1) && !self.sidebar_changed && self.side_drag.is_none() {
+            self.sidebar_checked = now;
+            let stamp = sidebar_file_stamp();
+            if stamp.is_some() && stamp != self.sidebar_stamp {
+                self.sidebar_stamp = stamp;
+                self.sidebar = SidebarCfg::load(&places::load_places(), &places::load_bookmarks());
+            }
+        }
         // Animated pictures were found: listings grouped by media type sort them into their own group.
         if crate::animated::take_changed() {
             for tab in self.ws.tabs.iter_mut() {
@@ -501,6 +520,15 @@ impl YileApp {
             trash::set_known(&t);
             self.trash_dirs = t;
             self.drives_busy = false;
+        }
+        // Linux: a drive was mounted (open it) or unmounted; either way the list changed.
+        if let Some(result) = platform::take_mount_result() {
+            self.drives_at = now.checked_sub(Duration::from_secs(60)).unwrap_or(self.drives_at);
+            match result {
+                Ok(path) if !path.as_os_str().is_empty() => self.nav(path),
+                Ok(_) => {}
+                Err(e) => self.toast(e, true),
+            }
         }
         if !self.drives_busy && now.duration_since(self.drives_at) > Duration::from_secs(6) {
             self.drives_busy = true;
@@ -1048,6 +1076,19 @@ impl YileApp {
     fn exec(&mut self, ctx: &Context, cmd: Cmd) {
         let now = Instant::now();
         match cmd {
+            Cmd::Mount(device) => {
+                platform::mount_drive(&device, self.wake.clone());
+                self.toast(format!("Mounting {device}…"), false);
+            }
+            Cmd::Unmount(device) => {
+                // Step out of the drive first, or it's busy.
+                if let Some(drive) = self.drives.iter().find(|d| d.device == device).map(|d| d.path.clone()) {
+                    if self.ws.tab().panes.iter().any(|p| p.dir.starts_with(&drive)) {
+                        self.nav(crate::places::home_dir());
+                    }
+                }
+                platform::unmount_drive(&device, self.wake.clone());
+            }
             Cmd::Open(p) => {
                 if p.is_dir() {
                     self.nav(p);
@@ -1580,6 +1621,11 @@ impl YileApp {
                     self.folder_icon = Some(crate::ui::foldericon_dlg::FolderIconDlg::new(dirs, self.settings.folder_icon_storage));
                 }
             }
+            Cmd::OpenLinkLocation(link) => match platform::shortcut_target(&link) {
+                Some(target) if target.exists() => self.exec(ctx, Cmd::OpenLocation(target)),
+                Some(target) => self.toast(format!("What the shortcut points to isn't there any more ({}).", target.display()), true),
+                None => self.toast("This shortcut doesn't point to a file or folder.", true),
+            },
             Cmd::OpenLocation(path) => {
                 if let Some(parent) = path.parent().map(|x| x.to_path_buf()) {
                     self.nav(parent);
@@ -1995,7 +2041,9 @@ impl YileApp {
         let names: Vec<String> = created.iter().filter(|p| p.parent() == Some(dest)).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
         let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned());
         for pane in self.ws.tab_mut().panes.iter_mut() {
-            if pane.search.is_some() || (keep == Some(pane.dir.as_path()) && pane.dir != dest) {
+            // A copy dropped onto a subfolder of the folder it came from highlights that subfolder, like a move does.
+            let into_subfolder_here = dest.parent() == Some(pane.dir.as_path());
+            if pane.search.is_some() || (keep == Some(pane.dir.as_path()) && pane.dir != dest && !into_subfolder_here) {
                 continue;
             }
             let want = if pane.dir == dest && !names.is_empty() {
@@ -2187,6 +2235,9 @@ impl eframe::App for YileApp {
     /// While a drag inside Yile is going on, a right-click switches Move <-> Copy. The click is taken out of the input
     /// so nothing under the pointer opens a context menu.
     fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
+        // Wayland: the button release the compositor kept from us after a window move or a drag out.
+        #[cfg(target_os = "linux")]
+        crate::wl_dnd::raw_input_hook(raw, false);
         let Some(d) = self.drag.as_mut().filter(|d| d.ext_pos.is_none()) else { return };
         if self.settings.drag_toggle == crate::settings::DragToggle::Off {
             return;
@@ -2205,9 +2256,29 @@ impl eframe::App for YileApp {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx_owned = root.ctx().clone();
         let ctx = &ctx_owned;
+        #[cfg(target_os = "linux")]
+        if !self.wl_started {
+            self.wl_started = true;
+            let wake = self.wake.clone();
+            if let Err(e) = crate::wl_dnd::init(frame, move || wake()) {
+                self.toast(format!("Drag-and-drop is unavailable: {e}"), true);
+            }
+            // Plasma: tile against / centre the new window (Wayland apps can't place themselves).
+            let dropped_tab = std::env::args().any(|a| a == "--pos");
+            let centered = self.settings.window_start == crate::settings::WindowStart::Centered;
+            crate::tile::kwin_arrange("yile", true, self.settings.tile_spawn && !dropped_tab, (centered && !dropped_tab).then_some(0.8));
+        }
+        #[cfg(target_os = "linux")]
+        platform::set_native_ppp(ctx.native_pixels_per_point().unwrap_or(1.0));
         if self.hwnd == 0 {
             self.hwnd = platform::window_hwnd(frame);
-            if let Some(place) = self.pending_tile.take().filter(|_| self.hwnd != 0) {
+            // Started with --tile (from another Yile), or, with tiling on, against the topmost other Yile window
+            // whoever started this one (the taskbar, Explorer, another app). Not a tab dragged out (--pos).
+            let place = self.pending_tile.take().or_else(|| {
+                let dropped_tab = std::env::args().any(|a| a == "--pos");
+                (self.hwnd != 0 && self.settings.tile_spawn && !dropped_tab).then(|| crate::tile::sibling_place(self.hwnd, true)).flatten()
+            });
+            if let Some(place) = place.filter(|_| self.hwnd != 0) {
                 crate::tile::apply(self.hwnd, place);
             }
             // Started by another program with a path (Reynard, Niffler, Yarn, a folder link): open in front of it.
@@ -2400,6 +2471,7 @@ impl eframe::App for YileApp {
         if self.sidebar_changed {
             self.sidebar_changed = false;
             self.sidebar.save();
+            self.sidebar_stamp = sidebar_file_stamp();
         }
         self.track_window(ctx);
         if self.last_session_check.elapsed() > Duration::from_secs(3) {
@@ -2419,9 +2491,17 @@ impl eframe::App for YileApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_session(true);
         self.settings.save();
-        self.sidebar.save();
+        // Only if changed since the last save: an unchanged copy here mustn't undo another window's newer one.
+        if self.sidebar_changed {
+            self.sidebar.save();
+        }
         crate::config::write_json("folder_views.json", &self.view_mem);
     }
+}
+
+/// When sidebar.json was last written (by any Yile window).
+fn sidebar_file_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(crate::config::config_dir().join("sidebar.json")).and_then(|m| m.modified()).ok()
 }
 
 /// Dropped paths as command-line arguments.

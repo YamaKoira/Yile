@@ -1,6 +1,6 @@
-//! 7-Zip integration. Yile doesn't implement archives itself; if 7-Zip is installed it adds the same actions
-//! 7-Zip puts in Explorer's menu (Windows 11 hides them under "Show more options"). It drives `7zG.exe`, so the
-//! progress and overwrite prompts are 7-Zip's own.
+//! Archives. Yile doesn't implement them itself: on Windows, if 7-Zip is installed it adds the same actions 7-Zip
+//! puts in Explorer's menu (Windows 11 hides them under "Show more options"), driving `7zG.exe`, so the progress and
+//! overwrite prompts are 7-Zip's own. On Linux the same actions go to KDE's Ark, the way Dolphin's do.
 
 use crate::files::naming::unique_path;
 use std::{
@@ -24,6 +24,13 @@ pub enum ArchiveAction {
 pub struct SevenZip {
     pub gui: PathBuf,
     pub fm: Option<PathBuf>,
+    /// `gui` is KDE's Ark (Linux), not 7-Zip.
+    pub ark: bool,
+}
+
+/// The archive submenu's title.
+pub fn menu_title(z: &SevenZip) -> &'static str {
+    if z.ark { "Archive" } else { "7-Zip" }
 }
 
 static FOUND: Mutex<Option<Option<SevenZip>>> = Mutex::new(None);
@@ -41,6 +48,16 @@ pub fn available() -> Option<SevenZip> {
     g.clone().flatten()
 }
 
+#[cfg(not(windows))]
+fn find(custom: &str) -> Option<SevenZip> {
+    let custom = custom.trim().trim_matches('"');
+    let candidates = std::iter::once(PathBuf::from(custom))
+        .filter(|p| !custom.is_empty() && p.is_file())
+        .chain(std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).map(|d| d.join("ark")).collect::<Vec<_>>()));
+    candidates.into_iter().find(|p| p.is_file()).map(|gui| SevenZip { gui, fm: None, ark: true })
+}
+
+#[cfg(windows)]
 fn find(custom: &str) -> Option<SevenZip> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let custom = custom.trim().trim_matches('"');
@@ -53,7 +70,7 @@ fn find(custom: &str) -> Option<SevenZip> {
             dirs.push(PathBuf::from(v).join("7-Zip"));
         }
     }
-    dirs.into_iter().find(|d| d.join("7zG.exe").is_file()).map(|d| SevenZip { gui: d.join("7zG.exe"), fm: Some(d.join("7zFM.exe")).filter(|f| f.is_file()) })
+    dirs.into_iter().find(|d| d.join("7zG.exe").is_file()).map(|d| SevenZip { gui: d.join("7zG.exe"), fm: Some(d.join("7zFM.exe")).filter(|f| f.is_file()), ark: false })
 }
 
 pub fn is_archive(ext: &str) -> bool {
@@ -73,6 +90,9 @@ pub fn extract_folder_name(archive: &Path) -> String {
 }
 
 pub fn run(z: &SevenZip, action: ArchiveAction, paths: &[PathBuf]) -> Result<(), String> {
+    if z.ark {
+        return run_ark(z, action, paths);
+    }
     let first = paths.first().ok_or("Nothing is selected.")?;
     let parent = first.parent().map(Path::to_path_buf).unwrap_or_default();
     let spawn = |cmd: &mut Command| cmd.current_dir(&parent).spawn().map(|_| ()).map_err(|e| format!("Couldn't start 7-Zip: {e}"));
@@ -110,6 +130,45 @@ pub fn run(z: &SevenZip, action: ArchiveAction, paths: &[PathBuf]) -> Result<(),
                 }
                 cmd.arg(p);
                 cmd.current_dir(&dir).spawn().map_err(|e| format!("Couldn't start 7-Zip: {e}"))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Ark's command line (the same calls Dolphin's Compress / Extract menus make).
+fn run_ark(z: &SevenZip, action: ArchiveAction, paths: &[PathBuf]) -> Result<(), String> {
+    let first = paths.first().ok_or("Nothing is selected.")?;
+    let parent = first.parent().map(Path::to_path_buf).unwrap_or_default();
+    let spawn = |cmd: &mut Command| cmd.current_dir(&parent).spawn().map(|_| ()).map_err(|e| format!("Couldn't start Ark: {e}"));
+    match action {
+        ArchiveAction::Open => spawn(Command::new(&z.gui).arg(first)),
+        ArchiveAction::AddDialog => spawn(Command::new(&z.gui).arg("--changetofirstpath").arg("--add").args(paths)),
+        ArchiveAction::AddSevenZ | ArchiveAction::AddZip => {
+            let ext = if action == ArchiveAction::AddZip { "zip" } else { "7z" };
+            let archive = unique_path(&parent, &format!("{}.{ext}", default_stem(paths)), false);
+            spawn(Command::new(&z.gui).arg("--changetofirstpath").arg("--add-to").arg(&archive).args(paths))
+        }
+        ArchiveAction::ExtractHere | ArchiveAction::ExtractToFolder | ArchiveAction::ExtractDialog => {
+            for p in paths {
+                let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+                let mut cmd = Command::new(&z.gui);
+                cmd.arg("--batch");
+                match action {
+                    ArchiveAction::ExtractHere => {
+                        cmd.arg("--destination").arg(&dir);
+                    }
+                    ArchiveAction::ExtractToFolder => {
+                        let target = unique_path(&dir, &extract_folder_name(p), true);
+                        std::fs::create_dir_all(&target).map_err(|e| format!("Couldn't create {}: {e}", target.display()))?;
+                        cmd.arg("--destination").arg(&target);
+                    }
+                    _ => {
+                        cmd.arg("--dialog");
+                    }
+                }
+                cmd.arg(p);
+                cmd.current_dir(&dir).spawn().map_err(|e| format!("Couldn't start Ark: {e}"))?;
             }
             Ok(())
         }

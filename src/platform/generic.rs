@@ -7,8 +7,37 @@ use std::{
 
 static CLIPBOARD: Mutex<Option<ClipFiles>> = Mutex::new(None);
 
+/// Linux: the drives (partitions) lsblk knows: mounted ones where they're mounted ("/" is "Root"), and ones that
+/// aren't mounted yet (`mounted: false`; Yile can mount them with udisksctl). System mounts (/boot, swap...) are left
+/// out.
 pub fn list_drives() -> Vec<DriveInfo> {
-    vec![DriveInfo { path: PathBuf::from("/"), label: "File system".into(), total: 0, free: 0, removable: false }]
+    let mut out = super::linux::drives();
+    if !out.iter().any(|d| d.mounted && d.path == Path::new("/")) {
+        out.insert(0, DriveInfo { path: PathBuf::from("/"), label: "Root".into(), total: 0, free: 0, removable: false, device: String::new(), mounted: true });
+    }
+    for d in out.iter_mut().filter(|d| d.mounted) {
+        if let Some((total, free)) = super::linux::space(&d.path) {
+            d.total = total;
+            d.free = free;
+        }
+    }
+    out
+}
+
+/// Linux: mounts a drive (udisksctl; Plasma asks for the password if it needs one). The result arrives through
+/// `take_mount_result`.
+pub fn mount_drive(device: &str, wake: crate::files::scan::Wake) {
+    super::linux::mount(device, true, wake);
+}
+
+/// Linux: unmounts a drive (udisksctl).
+pub fn unmount_drive(device: &str, wake: crate::files::scan::Wake) {
+    super::linux::mount(device, false, wake);
+}
+
+/// Where the last mount went (or why it failed); unmounts give an empty path.
+pub fn take_mount_result() -> Option<Result<PathBuf, String>> {
+    super::linux::take_mount_result()
 }
 
 pub fn is_network_path(_path: &Path) -> bool {
@@ -19,40 +48,63 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Linux has no system "choose an app" dialog to call: the menu lists every app instead (`all_apps`).
 pub fn open_with(_path: &Path) -> Result<(), String> {
-    Err("Open with is only available on Windows.".into())
+    Err("Pick the app from Open with > All apps.".into())
+}
+
+/// Every app that can open files, by name (Linux: from the .desktop files).
+pub fn all_apps() -> Vec<OpenWithApp> {
+    super::linux::all_apps()
 }
 
 pub fn change_default_app(_path: &Path) -> Result<(), String> {
     Err("Changing the default app is only available on Windows.".into())
 }
 
-pub fn default_app_name(_ext: &str) -> Option<String> {
-    None
+pub fn default_app_name(ext: &str) -> Option<String> {
+    super::linux::apps_for_ext(ext).into_iter().next().map(|a| a.name)
 }
 
 pub fn show_properties(_hwnd: isize, _paths: &[PathBuf]) -> Result<(), String> {
     Err("The Properties dialog is only available on Windows.".into())
 }
 
-pub fn terminal_here(_dir: &Path) -> Result<(), String> {
-    Err("Open terminal here is only available on Windows.".into())
+/// Konsole, or $TERMINAL, or the first terminal found, started in `dir`.
+pub fn terminal_here(dir: &Path) -> Result<(), String> {
+    super::linux::terminal_here(dir)
 }
 
 pub fn run_file_op(req: &OpRequest, _hwnd: isize) -> Result<(), String> {
     run_portable(req)
 }
 
+/// Copy / cut files: on Wayland onto the real clipboard (Dolphin and others can paste them, and the other way round);
+/// elsewhere only within Yile.
 pub fn clipboard_set(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if crate::wl_dnd::active() {
+        crate::wl_dnd::set_clipboard_files(paths, cut);
+        return Ok(());
+    }
     *CLIPBOARD.lock().unwrap() = Some(ClipFiles { paths: paths.to_vec(), cut });
     Ok(())
 }
 
 pub fn clipboard_get() -> Option<ClipFiles> {
+    #[cfg(target_os = "linux")]
+    if crate::wl_dnd::active() {
+        return crate::wl_dnd::clipboard_files().map(|(paths, cut)| ClipFiles { paths, cut });
+    }
     CLIPBOARD.lock().unwrap().clone()
 }
 
 pub fn clipboard_clear() {
+    #[cfg(target_os = "linux")]
+    if crate::wl_dnd::active() {
+        crate::wl_dnd::clear_clipboard();
+        return;
+    }
     *CLIPBOARD.lock().unwrap() = None;
 }
 
@@ -60,8 +112,19 @@ pub fn native_menu(_hwnd: isize, _paths: &[PathBuf], _extended: bool) -> Result<
     Err("The Windows shell menu is only available on Windows.".into())
 }
 
-pub fn native_drag(_hwnd: isize, _paths: &[PathBuf], _label: &str, _accent: [u8; 3]) -> Result<DragOutcome, String> {
-    Err("Dragging out of the window is only available on Windows.".into())
+/// Wayland: starts a real drag of `paths` (Dolphin, browsers, chat apps... can take the drop) and returns at once;
+/// the file watcher shows whatever the drop changed. (`Cancelled` here only means "nothing to do now".)
+pub fn native_drag(_hwnd: isize, paths: &[PathBuf], _label: &str, accent: [u8; 3]) -> Result<DragOutcome, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let icon = crate::wl_dnd::file_card_icon(paths.len(), accent);
+        crate::wl_dnd::start_drag(paths, Some(&icon)).map(|_| DragOutcome::Cancelled)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (paths, accent);
+        Err("Dragging out of the window isn't available here.".into())
+    }
 }
 
 pub fn type_name(ext: &str, is_dir: bool) -> String {
@@ -78,7 +141,11 @@ pub fn paste_key_edge() -> bool {
     false
 }
 
-pub fn install_fonts(_ctx: &eframe::egui::Context) {}
+/// egui's own fonts have no Chinese, Japanese or Korean: add the system's CJK fonts (Noto Sans CJK and the like)
+/// behind them, lined up on the same baseline.
+pub fn install_fonts(ctx: &eframe::egui::Context) {
+    super::linux::install_fonts(ctx);
+}
 
 /// Windows only: how a right-click during a drag-out toggles copy / move.
 pub fn set_drag_toggle(_mode: u8) {}
@@ -93,6 +160,10 @@ pub fn window_hwnd(_frame: &eframe::Frame) -> isize {
 }
 
 pub fn clipboard_has_files() -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::wl_dnd::active() {
+        return crate::wl_dnd::clipboard_has_files();
+    }
     CLIPBOARD.lock().unwrap().is_some()
 }
 
@@ -107,12 +178,13 @@ pub fn shell_thumbnail(_path: &Path, _px: u32) -> Option<image::RgbaImage> {
     None
 }
 
-pub fn open_with_apps(_ext: &str) -> Vec<OpenWithApp> {
-    Vec::new()
+/// The apps registered for this kind of file (the default first), from the .desktop files and mimeapps.list.
+pub fn open_with_apps(ext: &str) -> Vec<OpenWithApp> {
+    super::linux::apps_for_ext(ext)
 }
 
-pub fn open_with_app(_path: &Path, _app: &OpenWithApp) -> Result<(), String> {
-    Err("Open with is only available on Windows.".into())
+pub fn open_with_app(path: &Path, app: &OpenWithApp) -> Result<(), String> {
+    super::linux::launch_app(&app.id, path)
 }
 
 pub fn restore_from_trash(_paths: &[PathBuf]) -> Result<(), String> {
@@ -121,11 +193,55 @@ pub fn restore_from_trash(_paths: &[PathBuf]) -> Result<(), String> {
 
 pub fn ext_drag_install(_hwnd: isize, _wake: crate::files::scan::Wake) {}
 
+/// Wayland: files and links dragged over Yile from other apps (wl_dnd.rs).
 pub fn ext_drag_take() -> Vec<ExtEvent> {
+    #[cfg(target_os = "linux")]
+    {
+        use super::ExtDragInfo;
+        let scale = f32::from_bits(NATIVE_PPP.load(std::sync::atomic::Ordering::Relaxed)).max(0.5);
+        // Ctrl / Shift can't be seen during a Wayland drag, but the compositor's choice of action says which was held.
+        let info = |pos: (f32, f32), files: Vec<PathBuf>, url: bool, forced: Option<crate::wl_dnd::DragAction>| ExtDragInfo {
+            paths: files,
+            client_px: (pos.0 * scale, pos.1 * scale),
+            ctrl: forced == Some(crate::wl_dnd::DragAction::Copy),
+            shift: forced == Some(crate::wl_dnd::DragAction::Move),
+            is_url: url,
+            staged: false,
+            referer: None,
+        };
+        crate::wl_dnd::take_drop_events()
+            .into_iter()
+            .map(|e| match e {
+                crate::wl_dnd::DropEvent::Hover { pos, files, urls, forced } => {
+                    let url = files.is_empty() && !urls.is_empty();
+                    ExtEvent::Hover(info(pos, files, url, forced))
+                }
+                crate::wl_dnd::DropEvent::Leave => ExtEvent::Left,
+                crate::wl_dnd::DropEvent::Drop { pos, files, urls, forced } => match urls.into_iter().next() {
+                    Some(url) if files.is_empty() => ExtEvent::DroppedUrl(info(pos, Vec::new(), true, forced), url),
+                    _ => ExtEvent::Dropped(info(pos, files, false, forced)),
+                },
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "linux"))]
     Vec::new()
 }
 
-pub fn ext_drag_set_effect(_copy: bool) {}
+/// The window's own scale (physical pixels per logical one), for turning Wayland's positions into client pixels.
+static NATIVE_PPP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+pub fn set_native_ppp(ppp: f32) {
+    NATIVE_PPP.store(ppp.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Wayland: what a drop here would do on its own, so a different answer from the compositor means Ctrl / Shift.
+pub fn ext_drag_set_effect(copy: bool) {
+    #[cfg(target_os = "linux")]
+    crate::wl_dnd::set_drop_preference(if copy { crate::wl_dnd::DragAction::Copy } else { crate::wl_dnd::DragAction::Move });
+    #[cfg(not(target_os = "linux"))]
+    let _ = copy;
+}
 
 pub fn ext_drag_set_launch(_on: bool) {}
 
@@ -135,6 +251,12 @@ pub fn raise_window() {}
 /// Windows shortcuts only; a symlink to a folder is already a folder here.
 pub fn shortcut_folder(_path: &Path) -> Option<PathBuf> {
     None
+}
+
+/// Where a symbolic link points (absolute).
+pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
+    let target = std::fs::read_link(path).ok()?;
+    Some(if target.is_absolute() { target } else { path.parent()?.join(target) })
 }
 
 /// Not known before the window exists here; "Start centered" then keeps the size as it is.

@@ -33,7 +33,7 @@ pub struct SearchJob {
 
 /// Folders a search never looks into: Yile/Yuva's own data (trash, thumbnails, icons).
 fn skip_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case(".yuva")
+    crate::ycore::is_store_name(std::ffi::OsStr::new(name))
 }
 
 /// Wakes the UI thread (repaint) when a worker has something to report.
@@ -101,7 +101,7 @@ impl Scanner {
     }
 
     /// Walks `job.root` and everything below it on a worker thread (breadth first, so nearby results come first),
-    /// streaming the entries whose name matches. Doesn't follow links or junctions. Skips `.yuva`, and hidden items
+    /// streaming the entries whose name matches. Doesn't follow links or junctions. Skips `.ycore`, and hidden items
     /// unless they are shown.
     pub fn spawn_search(&self, job: SearchJob, pane: u64, gen: u64) {
         let tx = self.tx.clone();
@@ -206,12 +206,12 @@ mod tests {
     fn searches_subfolders() {
         let dir = std::env::temp_dir().join(format!("yile-search-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("a/deep")).unwrap();
-        std::fs::create_dir_all(dir.join(".yuva/trash")).unwrap();
+        std::fs::create_dir_all(dir.join(crate::ycore::NAME).join("trash")).unwrap();
         std::fs::create_dir_all(dir.join("cat-pics")).unwrap();
         std::fs::write(dir.join("cat.txt"), b"1").unwrap();
         std::fs::write(dir.join("a/deep/Cat.png"), b"22").unwrap();
         std::fs::write(dir.join("a/dog.png"), b"3").unwrap();
-        std::fs::write(dir.join(".yuva/trash/cat.jpg"), b"4").unwrap();
+        std::fs::write(dir.join(crate::ycore::NAME).join("trash/cat.jpg"), b"4").unwrap();
         let (sc, rx) = Scanner::new(Arc::new(|| {}));
         let progress = Arc::new(SearchProgress::default());
         sc.spawn_search(SearchJob { root: dir.clone(), needle: "cat".into(), show_hidden: true, progress: progress.clone() }, 3, 9);
@@ -228,7 +228,7 @@ mod tests {
         got.sort();
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(got, vec![(format!("a{sep}deep{sep}Cat.png"), format!("a{sep}deep")), ("cat-pics".into(), String::new()), ("cat.txt".into(), String::new())]);
-        // root, a, a/deep, cat-pics (not .yuva)
+        // root, a, a/deep, cat-pics (not .ycore)
         assert_eq!(progress.folders.load(Ordering::Relaxed), 4);
         std::fs::remove_dir_all(&dir).unwrap();
     }

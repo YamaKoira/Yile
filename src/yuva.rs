@@ -110,7 +110,7 @@ pub fn folder_has_audio(dir: &Path, ctx: &eframe::egui::Context) -> Option<bool>
 }
 
 /// Breadth first (songs near the top are found at once), stopping at the first sound file. Skips hidden folders,
-/// `.yuva` and links / junctions, like Yuva does.
+/// `.ycore` and links / junctions, like Yuva does.
 fn has_audio(dir: &Path) -> bool {
     let started = Instant::now();
     let mut level = vec![dir.to_path_buf()];

@@ -781,6 +781,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 let targets = if selected { selected_paths(&pane.listing, &pane.selected) } else { vec![e.path.clone()] };
                 let single_dir = targets.len() == 1 && e.is_dir;
                 let open_with = if targets.len() == 1 && !e.is_dir && !env.in_trash { platform::open_with_apps(&e.ext) } else { Vec::new() };
+                // One shortcut / link: "Open file location" goes to what it points to.
+                let targets_link = targets.len() == 1 && !env.in_trash && (e.ext == "lnk" || std::fs::symlink_metadata(&e.path).is_ok_and(|m| m.file_type().is_symlink()));
                 let archive_ext = targets.len() == 1 && crate::archive::is_archive(&e.ext);
                 let location = (e.folder.is_some() && targets.len() == 1).then(|| targets[0].clone());
                 let all_dirs = if selected { pane.listing.raw.iter().filter(|x| pane.selected.contains(&x.id)).all(|x| x.is_dir) } else { e.is_dir };
@@ -823,6 +825,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         sections: env.sections.to_vec(),
                         in_trash: env.in_trash,
                         location,
+                        link: targets_link,
                         all_dirs,
                         all_audio,
                         all_text,

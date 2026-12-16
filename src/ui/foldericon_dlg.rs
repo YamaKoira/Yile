@@ -224,7 +224,7 @@ pub fn show(ctx: &Context, d: &mut FolderIconDlg) -> Option<Outcome> {
             ui.label(RichText::new("Every folder without a picture of its own uses these. A folder's own pictures always win.").small().weak());
         } else {
             ui.label(RichText::new("Keep the pictures").strong());
-            ui.radio_value(&mut d.storage, Storage::Folder, "Inside the folder (hidden .yuva folder; travels with it)");
+            ui.radio_value(&mut d.storage, Storage::Folder, "Inside the folder (hidden .ycore folder; travels with it)");
             ui.radio_value(&mut d.storage, Storage::Drive, format!("In the icon index: {}", d.drive_place));
         }
         if d.dirs.len() > 1 {

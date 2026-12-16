@@ -68,7 +68,8 @@ impl Default for Rules {
             numbering: false,
             number_start: 1,
             number_digits: 1,
-            number_sep: " ".into(),
+            // Nothing between the name and the number unless asked for ("photo1", not "photo 1").
+            number_sep: String::new(),
             number_at: NumberAt::End,
         }
     }

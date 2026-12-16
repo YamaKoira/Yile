@@ -62,7 +62,7 @@ pub fn media_bucket(kind: crate::ui::fileicon::Kind) -> (i64, String) {
         Archive => (6, "Archives"),
         Code => (7, "Code"),
         Exe => (8, "Programs"),
-        Disk | Font | Other => (9, "Other"),
+        Disk | Font | Other => (11, "Other"),
     };
     (r, l.to_owned())
 }
@@ -71,6 +71,14 @@ pub fn media_bucket(kind: crate::ui::fileicon::Kind) -> (i64, String) {
 /// Photoshop files (an image icon, but not pictures to look at) go with Other.
 fn media_key(e: &FileEntry) -> (i64, String) {
     use crate::ui::fileicon::{kind_of, Kind};
+    if !e.is_dir {
+        // Programs on their own: an .exe is easy to find, not lost among a program's .dll files.
+        match e.ext.as_str() {
+            "lnk" | "bat" | "cmd" | "ps1" | "vbs" | "desktop" | "sh" => return (9, "Shortcuts & scripts".to_owned()),
+            "dll" | "sys" | "ocx" | "drv" | "cpl" | "ax" | "pyd" | "so" | "dylib" | "efi" | "mui" => return (10, "Libraries".to_owned()),
+            _ => {}
+        }
+    }
     let kind = kind_of(&e.ext, e.is_dir);
     if kind == Kind::Image {
         if matches!(e.ext.as_str(), "psd" | "psb") {

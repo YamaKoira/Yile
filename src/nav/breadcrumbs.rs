@@ -47,7 +47,8 @@ pub fn drive_key(path: &Path) -> String {
             Prefix::Disk(d) | Prefix::VerbatimDisk(d) => format!("{}:", (d as char).to_ascii_lowercase()),
             _ => p.as_os_str().to_string_lossy().to_lowercase(),
         },
-        _ => "/".into(),
+        // Linux: the mount point, so a drop onto another drive copies (like between Windows drives).
+        _ => crate::ycore::mount_point(path).map(|m| m.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
     }
 }
 

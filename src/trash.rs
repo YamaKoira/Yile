@@ -1,4 +1,4 @@
-//! Yile's own trash. Deleting is a rename into a trash folder on the same drive (`<drive>\.yuva\trash`, or a folder in
+//! Yile's own trash. Deleting is a rename into a trash folder on the same drive (`<drive>\.ycore\trash`, or a folder in
 //! the user's local data for the system drive), so it is instant even for huge folders, never crosses drives, and can
 //! be restored exactly. A small index remembers where everything came from.
 
@@ -29,15 +29,7 @@ fn local_trash() -> PathBuf {
 
 /// Which trash folder takes files that live at `path`.
 pub fn trash_dir_for(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    if let Some(root) = crate::thumbs::drive_root(path) {
-        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-        if !root.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(system.trim_end_matches('\\')) {
-            return root.join(".yuva").join("trash");
-        }
-    }
-    let _ = path;
-    local_trash()
+    crate::ycore::dir_for(path).map(|store| store.join("trash")).unwrap_or_else(local_trash)
 }
 
 /// The combined trash: every drive's trash in one list. Not a real folder (':' can't be in a Windows name, so no real
@@ -128,12 +120,12 @@ pub fn all_entries() -> Vec<crate::model::FileEntry> {
 }
 
 pub fn is_trash_dir(p: &Path) -> bool {
-    is_all(p) || p == local_trash() || (p.file_name().is_some_and(|n| n == "trash") && p.parent().and_then(|x| x.file_name()).is_some_and(|n| n == ".yuva"))
+    is_all(p) || p == local_trash() || (p.file_name().is_some_and(|n| n == "trash") && p.parent().and_then(|x| x.file_name()).is_some_and(|n| n == crate::ycore::NAME))
 }
 
 /// Every trash folder that currently exists (for the sidebar menu).
 pub fn existing_trash_dirs(drives: &[PathBuf]) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = drives.iter().map(|d| d.join(".yuva").join("trash")).chain(std::iter::once(local_trash())).filter(|p| p.is_dir()).collect();
+    let mut v: Vec<PathBuf> = drives.iter().map(|d| d.join(crate::ycore::NAME).join("trash")).chain(std::iter::once(local_trash())).filter(|p| p.is_dir()).collect();
     v.dedup();
     v
 }
@@ -158,7 +150,7 @@ pub fn move_into(trash: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, String
     let fresh = !trash.exists();
     fs::create_dir_all(trash).map_err(|e| format!("Couldn't create the trash folder ({}): {e}", trash.display()))?;
     if fresh {
-        if let Some(y) = trash.parent().filter(|p| p.file_name().is_some_and(|n| n == ".yuva")) {
+        if let Some(y) = trash.parent().filter(|p| p.file_name().is_some_and(|n| n == crate::ycore::NAME)) {
             crate::platform::hide_path(y);
         }
     }
@@ -254,7 +246,7 @@ mod tests {
         fs::create_dir_all(root.join("docs/sub")).unwrap();
         fs::write(root.join("docs/a.txt"), b"a").unwrap();
         fs::write(root.join("docs/sub/b.txt"), b"b").unwrap();
-        let trash = root.join(".yuva").join("trash");
+        let trash = root.join(crate::ycore::NAME).join("trash");
         assert!(is_trash_dir(&trash));
         assert!(is_trash_dir(&all_path()) && is_all(&all_path()));
 
@@ -272,7 +264,7 @@ mod tests {
         assert!(load(&trash).is_empty());
 
         // The combined view lists items from every known trash, with where they came from.
-        let other = root.join("other").join(".yuva").join("trash");
+        let other = root.join("other").join(crate::ycore::NAME).join("trash");
         fs::write(root.join("docs/x.txt"), b"x").unwrap();
         fs::create_dir_all(root.join("other/docs")).unwrap();
         fs::write(root.join("other/docs/x.txt"), b"y").unwrap();

@@ -11,6 +11,10 @@ pub struct DriveInfo {
     pub total: u64,
     pub free: u64,
     pub removable: bool,
+    /// Linux: the device ("/dev/sdb1"), to mount or unmount it. Empty on Windows.
+    pub device: String,
+    /// False: a Linux drive that isn't mounted (shown under "Not mounted"; `path` is empty).
+    pub mounted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -65,5 +69,7 @@ pub use windows_impl::*;
 
 #[cfg(not(windows))]
 mod generic;
+#[cfg(not(windows))]
+mod linux;
 #[cfg(not(windows))]
 pub use generic::*;

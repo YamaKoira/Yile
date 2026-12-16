@@ -1,4 +1,4 @@
-//! Thumbnails: generated on worker threads, cached on disk (in `.yuva\thumbs` at the root of the file's own drive,
+//! Thumbnails: generated on worker threads, cached on disk (in `.ycore\thumbs` at the root of the file's own drive,
 //! except on the system drive), uploaded to the GPU a few at a time. The UI only ever asks "do you have one yet?".
 
 use crate::{files::scan::Wake, model::FileEntry};
@@ -7,7 +7,7 @@ use image::{DynamicImage, RgbaImage};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         mpsc::{channel, Receiver},
         Arc, Condvar, Mutex, OnceLock,
@@ -17,7 +17,10 @@ use std::{
 
 pub const THUMB_PX: u32 = 256;
 const MAX_TEXTURES: usize = 700;
-const WORKERS: usize = 3;
+/// Thumbnail threads: one per core (at least 3, at most 8).
+fn workers() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(3, 8)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Source {
@@ -132,7 +135,7 @@ impl Thumbs {
         let shared = Arc::new((Mutex::new(Shared { on_drive: true, ..Default::default() }), Condvar::new()));
         let _ = SHARED.set(shared.clone());
         let (tx, rx) = channel();
-        for i in 0..WORKERS {
+        for i in 0..workers() {
             let (shared, tx, wake) = (shared.clone(), tx.clone(), wake.clone());
             let _ = std::thread::Builder::new().name(format!("yile-thumb-{i}")).spawn(move || loop {
                 let (req, on_drive) = {
@@ -269,6 +272,18 @@ fn make(req: &Req, on_drive: bool) -> Option<RgbaImage> {
             }
         }
     }
+    // Linux: a thumbnail Dolphin (or another file manager) already made.
+    #[cfg(target_os = "linux")]
+    if req.source == Source::Image || req.source == Source::Video {
+        if let Some(img) = freedesktop_thumbnail(&req.path) {
+            for d in &dirs {
+                if write_cache(d, &key, &img).is_ok() {
+                    break;
+                }
+            }
+            return Some(img);
+        }
+    }
     let img = generate(req)?;
     for d in &dirs {
         if write_cache(d, &key, &img).is_ok() {
@@ -289,7 +304,65 @@ fn open_picture(path: &Path) -> Option<image::ImageReader<std::io::BufReader<std
     image::ImageReader::open(path).ok()?.with_guessed_format().ok()
 }
 
+/// The shared thumbnail cache (~/.cache/thumbnails/large or x-large, named by the MD5 of the file's URI), if its
+/// thumbnail is newer than the file.
+#[cfg(target_os = "linux")]
+fn freedesktop_thumbnail(path: &Path) -> Option<RgbaImage> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let name = format!("{:x}.png", md5::compute(uri.as_bytes()));
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?
+        .join("thumbnails");
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    for size in ["large", "x-large", "xx-large"] {
+        let f = base.join(size).join(&name);
+        let Ok(meta) = std::fs::metadata(&f) else { continue };
+        if meta.modified().is_ok_and(|t| t >= modified) {
+            if let Ok(img) = image::open(&f) {
+                return Some(if img.width() > THUMB_PX || img.height() > THUMB_PX { img.thumbnail(THUMB_PX, THUMB_PX).to_rgba8() } else { img.to_rgba8() });
+            }
+        }
+    }
+    None
+}
+
+/// A JPEG decoded straight at 1/2, 1/4 or 1/8 size (whichever still covers THUMB_PX): many times faster than
+/// decoding every pixel and shrinking afterwards.
+fn scaled_jpeg(path: &Path) -> Option<RgbaImage> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut dec = jpeg_decoder::Decoder::new(std::io::BufReader::new(file));
+    let (w, h) = dec.scale(THUMB_PX as u16, THUMB_PX as u16).ok()?;
+    let pixels = dec.decode().ok()?;
+    let rgba: Vec<u8> = match dec.info()?.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        jpeg_decoder::PixelFormat::L8 => pixels.iter().flat_map(|&l| [l, l, l, 255]).collect(),
+        // CMYK and 16-bit grey: the image crate's way handles those.
+        _ => return None,
+    };
+    let img = RgbaImage::from_raw(w as u32, h as u32, rgba)?;
+    Some(if img.width() > THUMB_PX || img.height() > THUMB_PX {
+        DynamicImage::ImageRgba8(img).thumbnail(THUMB_PX, THUMB_PX).to_rgba8()
+    } else {
+        img
+    })
+}
+
 fn picture_thumbnail(path: &Path) -> Option<RgbaImage> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "jpg" | "jpeg" | "jpe") {
+        if let Some(img) = scaled_jpeg(path) {
+            return Some(img);
+        }
+    }
     let (w, h) = open_picture(path)?.into_dimensions().ok()?;
     let pixels = w as u64 * h as u64;
     if pixels > MAX_PIXELS {
@@ -552,35 +625,21 @@ fn local_cache_dir() -> PathBuf {
     directories::ProjectDirs::from("", "Yama", "Yile").map(|d| d.cache_dir().join("thumbs")).unwrap_or_else(|| std::env::temp_dir().join("yile-thumbs"))
 }
 
-#[cfg(windows)]
-pub(crate) fn drive_root(path: &Path) -> Option<PathBuf> {
-    let mut it = path.components();
-    match (it.next(), it.next()) {
-        (Some(Component::Prefix(p)), Some(Component::RootDir)) => Some(PathBuf::from(format!("{}\\", p.as_os_str().to_string_lossy()))),
-        _ => None,
-    }
-}
-
 /// Where thumbnails for `path` live: first entry is where new ones are written, the rest are also searched.
 pub fn cache_dirs(path: &Path, on_drive: bool) -> Vec<PathBuf> {
     let local = local_cache_dir();
-    #[cfg(windows)]
     if on_drive {
-        if let Some(root) = drive_root(path) {
-            let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-            if !root.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(system.trim_end_matches('\\')) {
-                return vec![root.join(".yuva").join("thumbs"), local];
-            }
+        if let Some(store) = crate::ycore::dir_for(path) {
+            return vec![store.join("thumbs"), local];
         }
     }
-    let _ = (path, on_drive);
     vec![local]
 }
 
 /// Stable (FNV-1a) key from the drive-relative path, size and modification time, so the cache survives a
 /// reinstall or a changed drive letter.
 pub fn cache_key(path: &Path, stamp: (u64, u64)) -> String {
-    let rel: Vec<String> = path.components().filter_map(|c| if let Component::Normal(n) = c { Some(n.to_string_lossy().to_lowercase()) } else { None }).collect();
+    let rel = crate::ycore::key_parts(path);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in rel.join("/").bytes().chain(stamp.0.to_le_bytes()).chain(stamp.1.to_le_bytes()) {
         h ^= b as u64;
@@ -591,7 +650,7 @@ pub fn cache_key(path: &Path, stamp: (u64, u64)) -> String {
 
 fn write_cache(dir: &Path, key: &str, img: &RgbaImage) -> std::io::Result<()> {
     let shard = dir.join(&key[..2]);
-    let fresh_yuva = dir.parent().filter(|p| p.file_name().is_some_and(|n| n == ".yuva")).filter(|p| !p.exists()).map(Path::to_path_buf);
+    let fresh_yuva = dir.parent().filter(|p| p.file_name().is_some_and(|n| n == crate::ycore::NAME)).filter(|p| !p.exists()).map(Path::to_path_buf);
     std::fs::create_dir_all(&shard)?;
     if let Some(y) = fresh_yuva {
         crate::platform::hide_path(&y);
@@ -709,5 +768,26 @@ mod tests {
         assert!(local_cache_dir().join(&key[..2]).join(format!("{key}.jpg")).exists());
         assert!(make(&req, false).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod scaled_jpeg_tests {
+    #[test]
+    fn decodes_small_and_fast() {
+        let dir = std::env::temp_dir().join("yile-jpeg-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.jpg");
+        let img = image::RgbImage::from_fn(4000, 3000, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 128]));
+        img.save(&path).unwrap();
+        let t = std::time::Instant::now();
+        let fast = super::scaled_jpeg(&path).unwrap();
+        let fast_time = t.elapsed();
+        let t = std::time::Instant::now();
+        let _ = image::open(&path).unwrap().thumbnail(256, 256);
+        let full_time = t.elapsed();
+        assert_eq!(fast.width(), 256);
+        assert_eq!(fast.height(), 192);
+        eprintln!("scaled {fast_time:?} vs full {full_time:?}");
     }
 }

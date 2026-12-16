@@ -103,7 +103,7 @@ impl DragToggle {
 pub struct Settings {
     pub label_len: LabelLen,
     pub ellipsis: Ellipsis,
-    /// Delete moves files into Yile's own trash (`.yuva\trash`) instead of the Windows Recycle Bin.
+    /// Delete moves files into Yile's own trash (`.ycore\trash`) instead of the Windows Recycle Bin.
     pub use_yile_trash: bool,
     /// Dropping a web link downloads it (Ctrl keeps a .url shortcut).
     pub allow_url_drops: bool,

@@ -15,11 +15,20 @@ pub fn accepts_drop(_path: &Path, ext: &str) -> bool {
     RUNNABLE.contains(&ext)
 }
 
-/// Linux: anything with the executable bit (binaries, AppImages, scripts with a #!), and the usual script types.
+/// Linux: the usual script types, and executable files that really are programs: a binary (ELF, which AppImages are
+/// too) or a script starting with `#!`. The executable bit alone isn't enough: NTFS and FAT drives mount with it set
+/// on every file, which made a video look like something to open other videos with.
 #[cfg(not(windows))]
 pub fn accepts_drop(path: &Path, ext: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    SCRIPTS.contains(&ext) || std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    use std::{io::Read, os::unix::fs::PermissionsExt};
+    if SCRIPTS.contains(&ext) {
+        return true;
+    }
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+        return false;
+    }
+    let mut head = [0u8; 4];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && (head == *b"\x7fELF" || head.starts_with(b"#!"))
 }
 
 /// Quotes one argument for a Windows command line (paths can't hold `"`; a dropped link could, so it's escaped).
@@ -44,6 +53,26 @@ pub fn command_line(args: &[String], ext: &str) -> Result<String, String> {
         return Err(format!("That's too many files to hand to one program at once ({} items). Try fewer at a time.", args.len()));
     }
     Ok(line)
+}
+
+#[cfg(all(test, not(windows)))]
+mod linux_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_real_programs_take_drops() {
+        let dir = std::env::temp_dir().join("yile-launch-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o777)).unwrap();
+            p
+        };
+        assert!(!super::accepts_drop(&make("clip.webm", b"\x1aE\xdf\xa3 video"), "webm"));
+        assert!(super::accepts_drop(&make("tool", b"\x7fELF...."), ""));
+        assert!(super::accepts_drop(&make("run", b"#!/bin/sh\necho"), ""));
+    }
 }
 
 #[cfg(test)]

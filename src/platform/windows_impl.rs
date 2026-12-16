@@ -102,7 +102,7 @@ pub fn list_drives() -> Vec<DriveInfo> {
             let mut label = [0u16; 261];
             let _ = GetVolumeInformationW(PCWSTR(rw.as_ptr()), Some(&mut label), None, None, None, None);
             let len = label.iter().position(|&c| c == 0).unwrap_or(0);
-            out.push(DriveInfo { path: PathBuf::from(root), label: String::from_utf16_lossy(&label[..len]), total, free, removable: kind == 2 });
+            out.push(DriveInfo { path: PathBuf::from(root), label: String::from_utf16_lossy(&label[..len]), total, free, removable: kind == 2, device: String::new(), mounted: true });
         }
     }
     out
@@ -292,6 +292,13 @@ pub fn primary_work_area() -> Option<(f32, f32)> {
 /// instead of starting a new Explorer or Yile window. Shortcuts to programs, files, network places or Control Panel
 /// items give None and are opened as before.
 pub fn shortcut_folder(path: &Path) -> Option<PathBuf> {
+    let target = shortcut_target(path)?;
+    (!is_network_path(&target) && target.is_dir()).then_some(target)
+}
+
+/// What a shortcut (.lnk) points to: a file or a folder. None for anything else, and for shortcuts to things that
+/// aren't files (Control Panel, This PC...).
+pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
     use windows::Win32::{
         System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ},
         UI::Shell::{IShellLinkW, ShellLink},
@@ -311,7 +318,7 @@ pub fn shortcut_folder(path: &Path) -> Option<PathBuf> {
         // Empty: a shortcut to something that isn't a file at all (Control Panel, This PC...).
         (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len])))?
     };
-    (!is_network_path(&target) && target.is_dir()).then_some(target)
+    Some(target)
 }
 
 pub fn open_path(path: &Path) -> Res<()> {
@@ -1895,3 +1902,24 @@ pub fn release_stuck_left_button(hwnd: isize, x: i32, y: i32) {
         PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam);
     }
 }
+
+// ---- Linux-only features (nothing to do on Windows) --------------------------------------------------------------
+
+/// Linux only: mounting drives.
+pub fn mount_drive(_device: &str, _wake: crate::files::scan::Wake) {}
+
+/// Linux only: unmounting drives.
+pub fn unmount_drive(_device: &str, _wake: crate::files::scan::Wake) {}
+
+/// Linux only.
+pub fn take_mount_result() -> Option<Result<PathBuf, String>> {
+    None
+}
+
+/// Linux only: Windows has its own "Choose another app" dialog (`open_with`).
+pub fn all_apps() -> Vec<super::OpenWithApp> {
+    Vec::new()
+}
+
+/// Linux only (Wayland positions).
+pub fn set_native_ppp(_ppp: f32) {}

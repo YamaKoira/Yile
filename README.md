@@ -24,11 +24,11 @@ What it is:
 - Grouping by name, type, media type (animated GIF / PNG / WebP get their own group), size or date, and sorting
   with folders first.
 - Each folder remembers its own view, and folders that are mostly pictures or videos open in Icons view.
-- Thumbnails for pictures, videos (with ffmpeg) and the icons of programs and shortcuts (`.lnk`; `.desktop` on Linux). They're cached in a hidden `.yuva` folder
+- Thumbnails for pictures, videos (with ffmpeg) and the icons of programs and shortcuts (`.lnk`; `.desktop` on Linux). They're cached in a hidden `.ycore` folder
   on each drive (shared with Yuva, my image viewer), or in Yile's own folder for the
   system drive.
 - Folders that have files directly inside them (not only subfolders) get a small sheet-of-paper mark.
-- Custom folder icons, kept inside the folder or in the drive's `.yuva` folder. Nothing touches `desktop.ini`.
+- Custom folder icons, kept inside the folder or in the drive's `.ycore` folder. Nothing touches `desktop.ini`.
 - Tabs that can be reordered, dragged out into a new window, or reopened after closing (Ctrl+Shift+T), plus a split
   view with two panes (F3); drag the line between them to resize (double-click: back to halves).
 - Breadcrumbs with a menu on each arrow (right-click or middle-click a folder there to open it in a new tab or
@@ -123,7 +123,29 @@ You need [Rust](https://rustup.rs) (stable, with the MSVC toolchain on Windows).
 - `make-release.bat`: an optimized build in a ready-to-install `release\` folder, with `yile.exe`, `yarn-host.exe`,
   the install scripts, this README and the Yarn add-on as a zip.
 
-It also builds and runs on Linux (`cargo run`), for development. Windows is what it's made for.
+### Linux
+
+Yile runs on Linux too (made for Arch and KDE Plasma on Wayland). You need Rust and a C linker
+(`sudo pacman -S rust base-devel`). Then:
+
+```sh
+./build.sh            # target/release/yile and yarn-host
+scripts/install.sh    # for your user; asks whether Yile should open folders
+```
+
+`install.sh` puts the programs in `~/.local/share/yile/app`, links `~/.local/bin/yile`, adds a menu entry, registers
+Yarn's helper with Firefox, and (if you say yes) makes Yile the default for folders in `~/.config/mimeapps.list`
+(`make-default.sh` / `restore-default.sh` switch that later). `uninstall.sh` takes it all away again, leaving your
+settings.
+
+On Linux:
+
+- Drag and drop and the clipboard work with other apps on Wayland (`src/wl_dnd.rs`; `vendor/egui-winit` is eframe's
+  window layer with one small change that makes it possible). Copy / cut in Yile, paste in Dolphin, and back.
+- Drives come from lsblk: `/` is "Root", other drives show by name with their free space; drives that aren't mounted
+  are listed under "Not mounted" and mount with a click (udisksctl). A drop onto another drive copies, like on Windows.
+- The archive entries use Ark. "Open with" lists the apps from your .desktop files.
+- Plasma: "Start centered" and tiling use a KWin script.
 
 ## Installing
 
@@ -141,7 +163,7 @@ Optional extras, used when they're there:
 
 - **ffmpeg**, for video thumbnails: next to `yile.exe` (install.bat copies an `ffmpeg.exe` that sits beside it) or on
   your PATH.
-- **7-Zip**, for the archive menu entries.
+- **7-Zip**, for the archive menu entries (Ark on Linux).
 - **Yuva**, my image viewer, for "Play in Yuva" on sound files.
 
 ## License

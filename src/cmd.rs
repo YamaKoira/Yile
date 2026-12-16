@@ -7,6 +7,10 @@ use std::path::PathBuf;
 /// Everything the UI can ask the app to do. Widgets push these while drawing; the app runs them afterwards,
 /// which keeps drawing code free of borrow gymnastics and gives every action exactly one implementation.
 pub enum Cmd {
+    /// Linux: mount a drive (by device) and open it.
+    Mount(String),
+    /// Linux: unmount a drive (by device).
+    Unmount(String),
     // Opening
     Open(PathBuf),
     OpenInNewTab(PathBuf),
@@ -116,6 +120,8 @@ pub enum Cmd {
     StopSearch,
     /// Go to the folder an item (a search result) is in and select it.
     OpenLocation(PathBuf),
+    /// A shortcut (.lnk) or link: go to the folder of what it points to and select that.
+    OpenLinkLocation(PathBuf),
     /// Open the Folder icon window for these folders.
     FolderIcon(Vec<PathBuf>),
     OpenSettings,

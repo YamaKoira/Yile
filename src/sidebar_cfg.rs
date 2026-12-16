@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn drive_order_is_remembered() {
-        let d = |p: &str| DriveInfo { path: PathBuf::from(p), label: String::new(), total: 0, free: 0, removable: false };
+        let d = |p: &str| DriveInfo { path: PathBuf::from(p), label: String::new(), total: 0, free: 0, removable: false, device: String::new(), mounted: true };
         let drives = vec![d("C:\\"), d("D:\\"), d("E:\\")];
         let mut c = cfg();
         c.move_drive(&drives, 2, 0);

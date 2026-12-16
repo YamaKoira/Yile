@@ -19,6 +19,8 @@ pub struct ItemMenu {
     pub in_trash: bool,
     /// A search result: offer "Open file location" (go to its folder and select it).
     pub location: Option<PathBuf>,
+    /// One shortcut (.lnk) or symbolic link is selected.
+    pub link: bool,
     /// Every target is a folder: offer "Folder icon…".
     pub all_dirs: bool,
     /// Every target is a sound file: offer "Play in Yuva" / "Add to queue".
@@ -39,12 +41,12 @@ fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
 
 /// Set as wallpaper… > Set as wallpaper (every monitor) / On monitor… / Fit…
 pub fn wallpaper_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, picture: &std::path::Path) {
-    ui.menu_button("Set as wallpaper…", |ui| {
+    crate::ui::widgets::menu_button(ui, "Set as wallpaper…", |ui| {
         let info = crate::wallpaper::cached_info();
         if item(ui, "Set as wallpaper", "") {
             cmds.push(Cmd::SetWallpaper(picture.to_path_buf(), None));
         }
-        ui.menu_button("On monitor…", |ui| {
+        crate::ui::widgets::menu_button(ui, "On monitor…", |ui| {
             if info.monitors.is_empty() {
                 ui.label("No monitors found");
             }
@@ -54,7 +56,7 @@ pub fn wallpaper_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, picture: &std::path::Pat
                 }
             }
         });
-        ui.menu_button("Fit…", |ui| {
+        crate::ui::widgets::menu_button(ui, "Fit…", |ui| {
             for fit in crate::wallpaper::Fit::ALL {
                 if ui.radio(info.fit == Some(fit), fit.label()).clicked() {
                     cmds.push(Cmd::SetWallpaperFit(fit));
@@ -105,7 +107,7 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
             cmds.push(Cmd::OpenInOtherPane(first.clone()));
         }
     } else if count == 1 {
-        ui.menu_button("Open with", |ui| {
+        crate::ui::widgets::menu_button(ui, "Open with", |ui| {
             for app in &m.open_with {
                 if ui.button(&app.name).clicked() {
                     cmds.push(Cmd::OpenWithApp(first.clone(), app.clone()));
@@ -115,9 +117,23 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
             if !m.open_with.is_empty() {
                 ui.separator();
             }
-            if ui.button("Choose another app…").clicked() {
-                cmds.push(Cmd::OpenWith(first.clone()));
-                ui.close();
+            if cfg!(windows) {
+                if ui.button("Choose another app…").clicked() {
+                    cmds.push(Cmd::OpenWith(first.clone()));
+                    ui.close();
+                }
+            } else {
+                // Linux has no system app chooser to call: every app that opens files, by name.
+                crate::ui::widgets::menu_button(ui, "All apps", |ui| {
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        for app in crate::platform::all_apps() {
+                            if ui.button(&app.name).clicked() {
+                                cmds.push(Cmd::OpenWithApp(first.clone(), app.clone()));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
             }
         });
         if cfg!(windows) && !m.in_trash && crate::wallpaper::is_picture(&first) {
@@ -138,6 +154,11 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     if let Some(p) = &m.location {
         if item(ui, "Open file location", "") {
             cmds.push(Cmd::OpenLocation(p.clone()));
+        }
+    } else if count == 1 && m.link {
+        // A shortcut: where the thing it points to is.
+        if item(ui, "Open file location", "") {
+            cmds.push(Cmd::OpenLinkLocation(first.clone()));
         }
     }
     ui.separator();
@@ -181,7 +202,7 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
             cmds.push(Cmd::MoveToOther);
         }
     }
-    ui.menu_button("Add to sidebar", |ui| {
+    crate::ui::widgets::menu_button(ui, "Add to sidebar", |ui| {
         for (si, title) in m.sections.iter().enumerate() {
             if !title.is_empty() && ui.button(title).clicked() {
                 for p in &m.targets {
@@ -197,15 +218,16 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         }
     }
     ui.separator();
-    if m.sevenzip {
-        ui.menu_button("7-Zip", |ui| {
-            let stem = crate::archive::default_stem(&m.targets);
+    if let Some(z) = crate::archive::available().filter(|_| m.sevenzip) {
+        crate::ui::widgets::menu_button(ui, crate::archive::menu_title(&z), |ui| {
+            // Long names (a URL saved as a file name, say) are shortened in the middle so the menu stays narrow.
+            let stem = short_name(&crate::archive::default_stem(&m.targets));
             if m.archive {
-                let folder = crate::archive::extract_folder_name(&first);
+                let folder = short_name(&crate::archive::extract_folder_name(&first));
                 if item(ui, "Extract here", "") {
                     cmds.push(Cmd::SevenZip(ArchiveAction::ExtractHere, m.targets.clone()));
                 }
-                if item(ui, &format!("Extract to \"{folder}\\\""), "") {
+                if item(ui, &format!("Extract to \"{folder}{}\"", std::path::MAIN_SEPARATOR), "") {
                     cmds.push(Cmd::SevenZip(ArchiveAction::ExtractToFolder, m.targets.clone()));
                 }
                 if item(ui, "Extract files…", "") {
@@ -226,12 +248,13 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
                 cmds.push(Cmd::SevenZip(ArchiveAction::AddZip, m.targets.clone()));
             }
         });
+        ui.separator();
     }
-    ui.separator();
     if item(ui, "Properties", "Alt+Enter") {
         cmds.push(Cmd::Properties(m.targets.clone()));
     }
-    if item(ui, "More options…", "Shift+F10") {
+    // Windows' own shell menu (there is none to show elsewhere).
+    if cfg!(windows) && item(ui, "More options…", "Shift+F10") {
         cmds.push(Cmd::NativeMenu(m.targets.clone()));
     }
 }
@@ -283,8 +306,8 @@ pub fn view_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, split: Opti
     ui.set_min_width(200.0);
     mode_items(ui, cmds, v);
     ui.separator();
-    ui.menu_button(format!("Sort by: {}", v.sort.label()), |ui| sort_items(ui, cmds, v));
-    ui.menu_button(format!("Group by: {}", v.group.label()), |ui| group_items(ui, cmds, v));
+    crate::ui::widgets::menu_button(ui, format!("Sort by: {}", v.sort.label()), |ui| sort_items(ui, cmds, v));
+    crate::ui::widgets::menu_button(ui, format!("Group by: {}", v.group.label()), |ui| group_items(ui, cmds, v));
     ui.separator();
     if ui.selectable_label(v.show_hidden, "Show hidden files").clicked() {
         cmds.push(Cmd::ToggleHidden);
@@ -334,21 +357,21 @@ pub fn background_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, clip_
             cmds.push(Cmd::EmptyTrash);
         }
         ui.separator();
-        ui.menu_button("View", |ui| mode_items(ui, cmds, v));
-        ui.menu_button("Sort by", |ui| sort_items(ui, cmds, v));
+        crate::ui::widgets::menu_button(ui, "View", |ui| mode_items(ui, cmds, v));
+        crate::ui::widgets::menu_button(ui, "Sort by", |ui| sort_items(ui, cmds, v));
         if item(ui, "Refresh", "F5") {
             cmds.push(Cmd::Refresh);
         }
         return;
     }
-    ui.menu_button("New", |ui| new_items(ui, cmds, templates));
+    crate::ui::widgets::menu_button(ui, "New", |ui| new_items(ui, cmds, templates));
     if item_enabled(ui, clip_has_files, "Paste", "Ctrl+V") {
         cmds.push(Cmd::Paste);
     }
     ui.separator();
-    ui.menu_button("View", |ui| mode_items(ui, cmds, v));
-    ui.menu_button("Sort by", |ui| sort_items(ui, cmds, v));
-    ui.menu_button("Group by", |ui| group_items(ui, cmds, v));
+    crate::ui::widgets::menu_button(ui, "View", |ui| mode_items(ui, cmds, v));
+    crate::ui::widgets::menu_button(ui, "Sort by", |ui| sort_items(ui, cmds, v));
+    crate::ui::widgets::menu_button(ui, "Group by", |ui| group_items(ui, cmds, v));
     if ui.selectable_label(v.show_hidden, "Show hidden files").clicked() {
         cmds.push(Cmd::ToggleHidden);
         ui.close();
@@ -366,4 +389,16 @@ pub fn background_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, clip_
     if item(ui, "Properties", "") {
         cmds.push(Cmd::Properties(vec![]));
     }
+}
+
+/// At most 40 characters: the start and the end, with "…" between.
+fn short_name(name: &str) -> String {
+    const MAX: usize = 40;
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= MAX {
+        return name.to_owned();
+    }
+    let head: String = chars[..MAX * 2 / 3].iter().collect();
+    let tail: String = chars[chars.len() - (MAX / 3 - 1)..].iter().collect();
+    format!("{head}…{tail}")
 }

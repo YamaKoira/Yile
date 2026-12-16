@@ -342,12 +342,12 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.add_space(8.0);
             ui.heading("Thumbnails");
             ui.checkbox(&mut s.thumbnails, "Show thumbnails in Icons view (jpg, png, webp, gif, bmp, exe icons, videos)");
-            ui.checkbox(&mut s.thumb_cache_on_drive, "Keep the cache in a .yuva folder on each drive (not the system drive)");
+            ui.checkbox(&mut s.thumb_cache_on_drive, "Keep the cache in a .ycore folder on each drive (not the system drive)");
             ui.checkbox(&mut s.list_thumbnails, "Also show small thumbnails in Details and List view");
             ui.label(RichText::new("Video thumbnails need ffmpeg next to yile.exe or on your PATH.").weak().small());
             ui.add_space(8.0);
             ui.heading("Files");
-            ui.checkbox(&mut s.use_yile_trash, "Delete into Yile's own trash (.yuva\\trash on each drive) instead of the Recycle Bin");
+            ui.checkbox(&mut s.use_yile_trash, "Delete into Yile's own trash (in .ycore on each drive) instead of the Recycle Bin");
             ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Recycle Bin");
             ui.checkbox(&mut s.native_drag_out, "Drag files out of the window into other apps");
             ui.checkbox(&mut s.drop_on_programs, "Dropping files onto a program or script (.exe, .bat, .cmd, .ps1, .sh, .lua, .py) starts it with those files");

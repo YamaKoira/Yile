@@ -96,7 +96,10 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
     let v = ui.visuals().clone();
     let accent = theme::accent(v.dark_mode);
     let dim = v.weak_text_color();
-    let ordered = env.cfg.ordered_drives(env.drives);
+    // Drives that aren't mounted (Linux) are listed on their own, below the others.
+    let mounted: Vec<DriveInfo> = env.drives.iter().filter(|d| d.mounted).cloned().collect();
+    let unmounted: Vec<DriveInfo> = env.drives.iter().filter(|d| !d.mounted).cloned().collect();
+    let ordered = env.cfg.ordered_drives(&mounted);
     let mut rows: Vec<RowInfo> = Vec::new();
     let mut toggle: Option<usize> = None;
     let mut toggle_item: Option<(usize, usize)> = None;
@@ -365,7 +368,9 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         glyphs::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.top() + 17.0), vec2(20.0, 20.0)), Glyph::Drive, accent);
                         let letter = dr.path.to_string_lossy().trim_end_matches(['\\', '/']).to_owned();
                         let label = if dr.label.is_empty() { if dr.removable { "Removable Disk".to_owned() } else { "Local Disk".to_owned() } } else { dr.label.clone() };
-                        util::text_elided(ui.painter(), pos2(r.left() + 42.0, r.top() + 17.0), r.width() - 54.0, &format!("{label} ({letter})"), FontId::proportional(14.0), if here { v.strong_text_color() } else { v.text_color() });
+                        // Windows: "Data (H:)". Linux: the name only; where it's mounted shows on hover.
+                        let text = if cfg!(windows) { format!("{label} ({letter})") } else { label };
+                        util::text_elided(ui.painter(), pos2(r.left() + 42.0, r.top() + 17.0), r.width() - 54.0, &text, FontId::proportional(14.0), if here { v.strong_text_color() } else { v.text_color() });
                         if dr.total > 0 {
                             let used = (dr.total - dr.free.min(dr.total)) as f32 / dr.total as f32;
                             let bar = Rect::from_min_size(pos2(r.left() + 42.0, r.top() + 29.0), vec2(r.width() - 58.0, 4.0));
@@ -378,6 +383,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         if resp.drag_started_by(eframe::egui::PointerButton::Primary) {
                             start_drag = Some(SideDrag::Drive(di));
                         }
+                        let resp = if cfg!(windows) { resp } else { resp.on_hover_text(dr.path.to_string_lossy()) };
                         crate::ui::widgets::context_menu(&resp, |ui| {
                             if ui.button("Open in new tab").clicked() {
                                 env.cmds.push(Cmd::OpenInNewTab(dr.path.clone()));
@@ -387,8 +393,32 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 env.cmds.push(Cmd::Properties(vec![dr.path.clone()]));
                                 ui.close();
                             }
+                            // Linux: drives mounted by the desktop (USB sticks, other partitions) can be unmounted.
+                            if !cfg!(windows) && !dr.device.is_empty() && dr.path != std::path::Path::new("/") {
+                                ui.separator();
+                                if ui.button("Unmount").clicked() {
+                                    env.cmds.push(Cmd::Unmount(dr.device.clone()));
+                                    ui.close();
+                                }
+                            }
                         });
                         rows.push(RowInfo { rect: r, sec: si, idx: di, kind: Rk::Drive, span: 1 });
+                    }
+                    // Linux: drives that aren't mounted yet. Clicking one mounts it and opens it.
+                    if !unmounted.is_empty() && sec_open > 0.0 {
+                        let (r, _) = alloc_row(ui, base_clip, w, 22.0, sec_open, Sense::hover());
+                        ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, "Not mounted", FontId::proportional(11.5), dim);
+                        for dr in &unmounted {
+                            let (r, resp) = alloc_row(ui, base_clip, w, 30.0, sec_open, Sense::click());
+                            row_bg(ui, r, false, resp.hovered(), false);
+                            glyphs::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(18.0, 18.0)), Glyph::Drive, dim);
+                            let text = format!("{} \u{2022} {}", dr.label, util::format_size(dr.total));
+                            util::text_elided(ui.painter(), pos2(r.left() + 42.0, r.center().y), r.width() - 54.0, &text, FontId::proportional(13.0), dim);
+                            let resp = resp.on_hover_text(format!("{}: click to mount and open", dr.device));
+                            if resp.clicked() {
+                                env.cmds.push(Cmd::Mount(dr.device.clone()));
+                            }
+                        }
                     }
                 }
             }
