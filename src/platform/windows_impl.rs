@@ -327,8 +327,38 @@ pub fn open_path(path: &Path) -> Res<()> {
 
 /// "Choose another app": the same Open With window Explorer shows. (The old ShellExecute "openas" verb fails on
 /// Windows 10 and 11 with error 31, "no association".)
+/// The "How do you want to open this file?" window. It returns at once: the window runs on a thread of its own.
 pub fn open_with(path: &Path) -> Res<()> {
-    open_with_flags(path, 0x1 | 0x4) // OAIF_ALLOW_REGISTRATION | OAIF_EXEC
+    let path = path.to_path_buf();
+    on_own_thread(move || open_with_flags(&path, 0x1 | 0x4)); // OAIF_ALLOW_REGISTRATION | OAIF_EXEC
+    Ok(())
+}
+
+/// Errors from the Open with windows (they run on their own threads), for the app to show.
+static BACKGROUND_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn take_background_error() -> Option<String> {
+    BACKGROUND_ERROR.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Windows' Open with windows belong to another program (OpenWith.exe) and the calls that show them only return once
+/// they close. Made from Yile's window thread with Yile as their owner, the two waited on each other for good: the
+/// dialog froze, Yile stopped drawing, and only Task Manager ended it. So they run on a thread of their own, owned by
+/// nobody, and Yile's window carries on meanwhile.
+fn on_own_thread(job: impl FnOnce() -> Res<()> + Send + 'static) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn AllowSetForegroundWindow(pid: u32) -> i32;
+    }
+    const ASFW_ANY: u32 = u32::MAX;
+    // Without an owner the dialog must be allowed to come to the front by itself.
+    // SAFETY: plain Win32 call.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    let _ = std::thread::Builder::new().name("yile-open-with".into()).spawn(move || {
+        if let Err(e) = job() {
+            *BACKGROUND_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+        }
+    });
 }
 
 /// The undocumented interface behind Explorer's own Properties "Change…" button (Chromium uses it the same way to
@@ -378,20 +408,25 @@ pub fn change_default_app(path: &Path) -> Res<()> {
     if ext.is_empty() {
         return Err("Files without an extension have no default app.".into());
     }
-    let owner = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-    let launched = unsafe {
-        CoCreateInstance::<_, IOpenWithLauncher>(&open_with_launcher_clsid(), None, windows::Win32::System::Com::CLSCTX_LOCAL_SERVER).ok().map(|launcher| {
-            let ext_w = wide(&ext);
-            // 0x2004: the flags Chromium found to give exactly this dialog.
-            launcher.Launch(owner, PCWSTR(ext_w.as_ptr()), 0x2004).is_ok()
-        })
-    };
-    if launched == Some(true) {
-        return Ok(());
-    }
-    // Not available (an older or trimmed Windows): the "How do you want to open this file?" picker, which also
-    // opens the file once chosen.
-    open_with(path)
+    let path = path.to_path_buf();
+    // On a thread of its own and owned by nobody, like open_with (see on_own_thread).
+    on_own_thread(move || {
+        let _com = Com::new();
+        let launched = unsafe {
+            CoCreateInstance::<_, IOpenWithLauncher>(&open_with_launcher_clsid(), None, windows::Win32::System::Com::CLSCTX_LOCAL_SERVER).ok().map(|launcher| {
+                let ext_w = wide(&ext);
+                // 0x2004: the flags Chromium found to give exactly this dialog.
+                launcher.Launch(hwnd_of(0), PCWSTR(ext_w.as_ptr()), 0x2004).is_ok()
+            })
+        };
+        if launched == Some(true) {
+            return Ok(());
+        }
+        // Not available (an older or trimmed Windows): the "How do you want to open this file?" picker, which also
+        // opens the file once chosen.
+        open_with_flags(&path, 0x1 | 0x4)
+    });
+    Ok(())
 }
 
 /// The name of the app that opens files of this type by default ("Photos", "Yuva"...).
@@ -435,7 +470,8 @@ fn open_with_flags(path: &Path, flags: u32) -> Res<()> {
     let info = OpenAsInfo { file: file.as_ptr(), class: std::ptr::null(), flags };
     let _com = Com::new();
     // SAFETY: `info` and the string it points to live until the call returns.
-    let hr = unsafe { SHOpenWithDialog(OUR_HWND.load(Ordering::Relaxed), &info) };
+    // No owner window: see on_own_thread.
+    let hr = unsafe { SHOpenWithDialog(0, &info) };
     if hr >= 0 || hr == CANCELLED {
         Ok(())
     } else {

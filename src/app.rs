@@ -521,6 +521,10 @@ impl YileApp {
             self.trash_dirs = t;
             self.drives_busy = false;
         }
+        // Windows: the Open with window (on its own thread) couldn't be shown.
+        if let Some(e) = platform::take_background_error() {
+            self.toast(e, true);
+        }
         // Linux: a drive was mounted (open it) or unmounted; either way the list changed.
         if let Some(result) = platform::take_mount_result() {
             self.drives_at = now.checked_sub(Duration::from_secs(60)).unwrap_or(self.drives_at);

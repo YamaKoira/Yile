@@ -48,6 +48,11 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Windows only: errors from the Open with windows, which run on their own threads there.
+pub fn take_background_error() -> Option<String> {
+    None
+}
+
 /// Linux has no system "choose an app" dialog to call: the menu lists every app instead (`all_apps`).
 pub fn open_with(_path: &Path) -> Result<(), String> {
     Err("Pick the app from Open with > All apps.".into())
