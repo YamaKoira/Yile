@@ -614,7 +614,6 @@ impl YileApp {
             self.templates = v;
         }
         self.sync_views();
-        crate::workspace::pane::REMEMBER_PLACE.store(self.settings.exp_remember_place, std::sync::atomic::Ordering::Relaxed);
         crate::workspace::pane::SEARCH_SUBFOLDERS_DEFAULT.store(self.settings.search_subfolders, std::sync::atomic::Ordering::Relaxed);
         let sc = self.scanner.clone();
         let mut timer = !self.shreds.is_empty();
@@ -1133,6 +1132,18 @@ impl YileApp {
             Cmd::Mount(device) => {
                 platform::mount_drive(&device, self.wake.clone());
                 self.toast(format!("Mounting {device}…"), false);
+            }
+            Cmd::SafelyRemove(root) => {
+                // Step out of the drive first (and give the folder watcher a moment to let go), or it's busy.
+                for p in self.ws.tab_mut().panes.iter_mut() {
+                    if p.dir.starts_with(&root) {
+                        let _ = p.go(crate::places::home_dir(), &self.scanner, true);
+                    }
+                }
+                let wanted: HashSet<PathBuf> = self.ws.tab().panes.iter().map(|p| p.dir.clone()).collect();
+                self.watcher.sync(&wanted);
+                platform::eject_drive(&root);
+                self.drives_at = Instant::now().checked_sub(Duration::from_secs(600)).unwrap_or(self.drives_at);
             }
             Cmd::Unmount(device) => {
                 // Step out of the drive first, or it's busy.

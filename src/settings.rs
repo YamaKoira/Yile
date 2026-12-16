@@ -136,8 +136,6 @@ pub struct Settings {
     pub loose_files: bool,
     /// New tabs start with "Include subfolders" on in the filter box.
     pub search_subfolders: bool,
-    /// Experimental: Back/Forward bring back the scroll position and every selected item, not just the cursor.
-    pub exp_remember_place: bool,
     /// Search results (the filter with "Include subfolders") in the folder's own view, as filtering does...
     pub search_view_default: bool,
     /// ...or always in this one.
@@ -184,7 +182,6 @@ impl Default for Settings {
             thumbnails: true,
             loose_files: true,
             search_subfolders: false,
-            exp_remember_place: false,
             search_view_default: true,
             search_view: crate::model::view::ViewMode::Details,
             folder_icon_storage: crate::foldericons::Storage::Folder,

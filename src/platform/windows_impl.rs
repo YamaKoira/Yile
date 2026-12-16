@@ -80,6 +80,62 @@ impl Drop for Com {
 
 // ---- drives, paths, types ----------------------------------------------------------------------------------------
 
+/// Whether the disk behind a drive letter hangs off USB, FireWire or a card reader (so it can be safely removed). Opens
+/// the volume with no access rights at all: no admin prompt, and the disk itself isn't read.
+fn is_external_bus(letter: char) -> bool {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        Storage::FileSystem::{CreateFileW, BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
+        System::{
+            Ioctl::{PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY},
+            IO::DeviceIoControl,
+        },
+    };
+    let name = wide(&format!("\\\\.\\{letter}:"));
+    unsafe {
+        let Ok(hnd) = CreateFileW(PCWSTR(name.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), windows::Win32::Foundation::HANDLE::default()) else { return false };
+        let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceProperty, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
+        let mut desc = STORAGE_DEVICE_DESCRIPTOR::default();
+        let mut got = 0u32;
+        let ok = DeviceIoControl(
+            hnd,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&query as *const _ as *const c_void),
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some(&mut desc as *mut _ as *mut c_void),
+            std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() as u32,
+            Some(&mut got),
+            None,
+        )
+        .is_ok();
+        let _ = CloseHandle(hnd);
+        ok && [BusTypeUsb, BusType1394, BusTypeSd, BusTypeMmc].contains(&desc.BusType)
+    }
+}
+
+/// Safely remove: Windows' own "Eject" from the drive's shell menu (flushes, dismounts and powers the device down,
+/// with Windows' own "Safe to remove" note, or its "in use" message when something still has files open). Runs on its
+/// own thread, so a busy device can't freeze Yile.
+pub fn eject_drive(root: &Path) {
+    let root = root.to_path_buf();
+    on_own_thread(move || {
+        let _com = Com::new();
+        unsafe {
+            let pidls = parse_pidls(std::slice::from_ref(&root))?;
+            let pidl = *pidls.0.first().ok_or("Couldn't find that drive.")?;
+            let mut child = std::ptr::null_mut();
+            let folder: IShellFolder = SHBindToParent(pidl, Some(&mut child)).map_err(err)?;
+            let cm: IContextMenu = folder.GetUIObjectOf(HWND::default(), &[child as *const _], None).map_err(err)?;
+            let menu = CreatePopupMenu().map_err(err)?;
+            let _ = cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL);
+            let info = CMINVOKECOMMANDINFO { cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32, lpVerb: PCSTR(b"eject\0".as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
+            let r = cm.InvokeCommand(&info);
+            let _ = DestroyMenu(menu);
+            r.map_err(|_| format!("Windows can't safely remove {} (it offers no Eject for it).", root.display()))
+        }
+    });
+}
+
 /// Which drive letters exist (bit 0 = A:). Free to ask for: no drive is touched, so it can be polled often.
 pub fn drive_mask() -> u64 {
     unsafe { GetLogicalDrives() as u64 }
@@ -110,7 +166,9 @@ pub fn list_drives() -> Vec<DriveInfo> {
             let mut label = [0u16; 261];
             let _ = GetVolumeInformationW(PCWSTR(rw.as_ptr()), Some(&mut label), None, None, None, None);
             let len = label.iter().position(|&c| c == 0).unwrap_or(0);
-            out.push(DriveInfo { path: PathBuf::from(root), label: String::from_utf16_lossy(&label[..len]), total, free, removable: kind == 2, device: String::new(), mounted: true });
+            // USB hard drives and SSDs call themselves fixed disks; their bus says otherwise.
+            let removable = kind == 2 || (kind == 3 && is_external_bus(letter));
+            out.push(DriveInfo { path: PathBuf::from(root), label: String::from_utf16_lossy(&label[..len]), total, free, removable, device: String::new(), mounted: true });
         }
     }
     out

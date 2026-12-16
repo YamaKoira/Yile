@@ -10,6 +10,10 @@ static CLIPBOARD: Mutex<Option<ClipFiles>> = Mutex::new(None);
 /// Linux: the drives (partitions) lsblk knows: mounted ones where they're mounted ("/" is "Root"), and ones that
 /// aren't mounted yet (`mounted: false`; Yile can mount them with udisksctl). System mounts (/boot, swap...) are left
 /// out.
+/// Windows only (Linux unmounts instead).
+#[allow(dead_code)]
+pub fn eject_drive(_root: &Path) {}
+
 /// Linux has no cheap drive mask; drives are found by the regular refresh (and mount results) instead.
 pub fn drive_mask() -> u64 {
     0

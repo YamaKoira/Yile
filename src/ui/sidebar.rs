@@ -393,6 +393,13 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 env.cmds.push(Cmd::Properties(vec![dr.path.clone()]));
                                 ui.close();
                             }
+                            if cfg!(windows) && dr.removable {
+                                ui.separator();
+                                if ui.button("Safely remove").clicked() {
+                                    env.cmds.push(Cmd::SafelyRemove(dr.path.clone()));
+                                    ui.close();
+                                }
+                            }
                             // Linux: drives mounted by the desktop (USB sticks, other partitions) can be unmounted.
                             if !cfg!(windows) && !dr.device.is_empty() && dr.path != std::path::Path::new("/") {
                                 ui.separator();

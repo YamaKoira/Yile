@@ -16,9 +16,6 @@ use std::{
 
 /// Settings > "Include subfolders when filtering" (new panes start with it). Kept in sync by the app.
 pub static SEARCH_SUBFOLDERS_DEFAULT: AtomicBool = AtomicBool::new(false);
-/// Settings > Experimental: Back/Forward restore the scroll position and the whole selection.
-pub static REMEMBER_PLACE: AtomicBool = AtomicBool::new(false);
-
 /// Where the view was in a folder when it was left: brought back by Back/Forward (experimental).
 #[derive(Clone, Debug, Default)]
 pub struct Place {
@@ -340,13 +337,11 @@ impl Pane {
                 }
                 self.left_on.insert(self.dir.clone(), c);
             }
-            if REMEMBER_PLACE.load(Ordering::Relaxed) {
-                if self.places.len() > 300 {
-                    self.places.clear();
-                }
-                let place = Place { scroll: (self.scroll_x, self.scroll_y), selected: self.selected.iter().cloned().collect(), cursor: self.cursor.clone() };
-                self.places.insert(self.dir.clone(), place);
+            if self.places.len() > 300 {
+                self.places.clear();
             }
+            let place = Place { scroll: (self.scroll_x, self.scroll_y), selected: self.selected.iter().cloned().collect(), cursor: self.cursor.clone() };
+            self.places.insert(self.dir.clone(), place);
         }
         // Going to a folder above this one: the subfolder we came out of. Elsewhere: what we were on last time.
         // Callers that want something else selected set pending_select after this.
@@ -375,14 +370,16 @@ impl Pane {
         Ok(())
     }
 
-    /// Back/Forward: go there and, with the experimental setting on, put the view back where it was left.
+    /// Back/Forward: go there and put the view back where it was left (scroll position and the whole selection).
     fn go_restoring(&mut self, dir: PathBuf, sc: &Scanner) -> Result<(), String> {
         self.go(dir, sc, false)?;
-        if REMEMBER_PLACE.load(Ordering::Relaxed) {
-            if let Some(place) = self.places.get(&self.dir).cloned() {
+        // With nothing selected there when we left, the usual highlight (the folder we came out of) still applies;
+        // only the scroll position comes back.
+        if let Some(place) = self.places.get(&self.dir).cloned() {
+            if !place.selected.is_empty() {
                 self.pending_select = None;
-                self.pending_place = Some(place);
             }
+            self.pending_place = Some(place);
         }
         Ok(())
     }
@@ -620,7 +617,8 @@ impl Pane {
                 }
                 self.rebuild();
                 self.prune_selection();
-                if let Some(place) = self.pending_place.take() {
+                let place = self.pending_place.take();
+                if let Some(place) = place.clone().filter(|pl| !pl.selected.is_empty()) {
                     // Items deleted meanwhile are simply left out; the cursor falls back to the last one still here.
                     let ids: Vec<String> = place.selected.into_iter().filter(|id| self.listing.by_id.contains_key(id)).collect();
                     let cursor = place.cursor.filter(|c| self.listing.by_id.contains_key(c)).or_else(|| ids.last().cloned());
@@ -631,6 +629,8 @@ impl Pane {
                     // After the scroll is back, the cursor is brought into view only if it ended up off screen.
                     self.reveal = self.cursor.is_some();
                     self.refresh_selection_summary();
+                } else if let Some(place) = place {
+                    self.restore_scroll = Some(place.scroll);
                 }
                 if !self.pending_select_many.is_empty() {
                     let ids: HashSet<String> = std::mem::take(&mut self.pending_select_many).into_iter().filter(|id| self.listing.by_id.contains_key(id)).collect();
