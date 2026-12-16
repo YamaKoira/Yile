@@ -145,11 +145,16 @@ pub fn eject_drive(root: &Path) {
 pub fn set_jump_list(items: Vec<(String, PathBuf, bool)>) {
     let _ = std::thread::Builder::new().name("yile-jumplist".into()).spawn(move || {
         let _com = Com::new();
-        let _ = unsafe { build_jump_list(&items) };
+        // Whatever goes wrong is noted in jumplist.log (next to settings.json), so a silent taskbar can be explained.
+        let note = match unsafe { build_jump_list(&items) } {
+            Ok(how) => format!("ok: {} bookmarks as {how}\n", items.len()),
+            Err(e) => format!("failed: {e}\n"),
+        };
+        let _ = std::fs::write(crate::config::config_dir().join("jumplist.log"), note);
     });
 }
 
-unsafe fn build_jump_list(items: &[(String, PathBuf, bool)]) -> windows::core::Result<()> {
+unsafe fn build_jump_list(items: &[(String, PathBuf, bool)]) -> windows::core::Result<&'static str> {
     use windows::{
         core::{Interface, GUID, PROPVARIANT},
         Win32::{
@@ -191,13 +196,22 @@ unsafe fn build_jump_list(items: &[(String, PathBuf, bool)]) -> windows::core::R
         store.Commit()?;
         coll.AddObject(&link)?;
     }
+    let mut how = "nothing";
     if !items.is_empty() {
         let arr: IObjectArray = coll.cast()?;
-        // Fails if the user removed one of these from the list by hand (Windows then refuses it until it changes):
-        // the rest of the list is still committed.
-        let _ = list.AppendCategory(windows::core::w!("Bookmarks"), &arr);
+        // A "Bookmarks" category is refused when "Show recently opened items in Jump Lists" is off in Windows'
+        // Start settings (or after an entry was removed from the list by hand). Tasks are always shown, so fall back
+        // to those.
+        how = match list.AppendCategory(windows::core::w!("Bookmarks"), &arr) {
+            Ok(()) => "the Bookmarks category",
+            Err(_) => {
+                list.AddUserTasks(&arr)?;
+                "Tasks (Windows refused a custom category)"
+            }
+        };
     }
-    list.CommitList()
+    list.CommitList()?;
+    Ok(how)
 }
 
 /// Which drive letters exist (bit 0 = A:). Free to ask for: no drive is touched, so it can be polled often.
