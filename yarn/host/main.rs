@@ -240,6 +240,18 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
+/// The size a `w` x `h` picture gets when it is shrunk to fit inside `px` x `px`, keeping its shape.
+/// None = it already fits.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fit_within(w: u32, h: u32, px: u32) -> Option<(u32, u32)> {
+    if w <= px && h <= px {
+        return None;
+    }
+    let scale = px as f64 / w.max(h) as f64;
+    let side = |n: u32| ((n as f64 * scale).round() as u32).clamp(1, px);
+    Some((side(w), side(h)))
+}
+
 #[cfg(windows)]
 mod icon {
     use std::ffi::c_void;
@@ -262,8 +274,12 @@ mod icon {
                 CoUninitialize();
             }
             let img = out?;
-            // The Shell may hand back a bigger picture than asked for.
-            Some(if img.width() > px || img.height() > px { image::imageops::thumbnail(&img, px.min(img.width()), px.min(img.height())) } else { img })
+            // The Shell may hand back a bigger picture than asked for: shrink it to fit, keeping its shape
+            // (a 16:9 video stays 16:9 instead of being squashed square).
+            Some(match super::fit_within(img.width(), img.height(), px) {
+                Some((w, h)) => image::imageops::thumbnail(&img, w, h),
+                None => img,
+            })
         }
     }
 
@@ -427,6 +443,20 @@ mod win {
             let name = path.file_name()?.to_string_lossy().to_lowercase();
             (got && name.ends_with(".exe") && !matches!(name.as_str(), "cmd.exe" | "powershell.exe" | "pwsh.exe" | "explorer.exe")).then_some(path)
         }
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::fit_within;
+
+    #[test]
+    fn pictures_keep_their_shape_when_shrunk() {
+        assert_eq!(fit_within(256, 144, 64), Some((64, 36))); // a 16:9 video thumbnail
+        assert_eq!(fit_within(144, 256, 64), Some((36, 64))); // a phone video
+        assert_eq!(fit_within(256, 256, 64), Some((64, 64)));
+        assert_eq!(fit_within(2000, 10, 64), Some((64, 1))); // never 0 pixels
+        assert_eq!(fit_within(48, 30, 64), None); // small enough already
     }
 }
 
