@@ -211,7 +211,7 @@ pub struct SettingsOut {
     pub default_icons: bool,
 }
 
-pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path, sections: &[String]) -> SettingsOut {
+pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path, sections: &[String], templates: &[(String, std::path::PathBuf)]) -> SettingsOut {
     let before = s.clone();
     let mut out = SettingsOut::default();
     let closed = detached(ctx, "yile_settings", "Yile Settings", [560.0, 720.0], |ui| {
@@ -358,6 +358,21 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 ui.radio_value(&mut s.drag_toggle, crate::settings::DragToggle::KeyInjection, "Key injection");
             });
             ui.label(RichText::new("Works inside Yile and when dragging out to other apps. If it does nothing in another app, try Key injection.").weak().small());
+            ui.horizontal(|ui| {
+                ui.label("Ctrl+N makes:");
+                let shown = if s.new_file_template.is_empty() { "Text Document.txt".to_owned() } else { s.new_file_template.clone() };
+                egui::ComboBox::from_id_salt("new_file_template").selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.new_file_template, String::new(), "Text Document.txt");
+                    for (name, _) in templates {
+                        ui.selectable_value(&mut s.new_file_template, name.clone(), name);
+                    }
+                });
+            });
+            if !s.new_file_template.is_empty() && !templates.iter().any(|(n, _)| *n == s.new_file_template) {
+                ui.label(RichText::new("That template isn't in the Templates folder any more, so Ctrl+N makes a Text Document.txt.").weak().small());
+            } else {
+                ui.label(RichText::new("Choices come from the Templates folders (New > Open Templates folder).").weak().small());
+            }
             ui.add_space(8.0);
             ui.heading("7-Zip");
             ui.horizontal(|ui| {

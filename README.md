@@ -85,6 +85,7 @@ What it is:
 | Enter, Ctrl+Enter, Alt+Enter | Open, open in a new tab, Properties |
 | F2, Shift+F2 | Rename, batch rename |
 | Ctrl+Shift+N | New folder |
+| Ctrl+N | New file (Text Document.txt, or the template picked in Settings > Files) |
 | Ctrl+C / X / V, Ctrl+Shift+C | Copy / cut / paste, copy path |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Delete, Shift+Delete, Ctrl+Shift+Delete | Trash, delete, shred |

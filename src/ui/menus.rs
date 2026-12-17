@@ -332,16 +332,29 @@ pub fn view_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, split: Opti
 }
 
 /// New > Folder, Text document, the templates. Used by the folder's right-click menu and the toolbar's + button.
+static NEW_DEFAULT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Which New item Ctrl+N makes (a template's name, blank = Text document), so the menu can show the shortcut there.
+pub fn set_new_default(name: &str) {
+    if let Ok(mut d) = NEW_DEFAULT.lock() {
+        if *d != name {
+            *d = name.to_owned();
+        }
+    }
+}
+
 pub fn new_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, templates: &[(String, PathBuf)]) {
+    let want = NEW_DEFAULT.lock().map(|d| d.clone()).unwrap_or_default();
+    let want = if templates.iter().any(|(n, _)| *n == want) { want } else { String::new() };
     if item(ui, "Folder", "Ctrl+Shift+N") {
         cmds.push(Cmd::NewFolder);
     }
-    if item(ui, "Text document", "") {
+    if item(ui, "Text document", if want.is_empty() { "Ctrl+N" } else { "" }) {
         cmds.push(Cmd::NewFile);
     }
     ui.separator();
     for (name, path) in templates {
-        if item(ui, name, "") {
+        if item(ui, name, if *name == want { "Ctrl+N" } else { "" }) {
             cmds.push(Cmd::NewFromTemplate(path.clone()));
         }
     }

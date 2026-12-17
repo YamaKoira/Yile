@@ -253,6 +253,7 @@ fn take_key(ctx: &Context, key: Key) -> Option<Modifiers> {
 impl YileApp {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, session: Option<Session>, start_arg: Option<PathBuf>) -> Self {
         ui::util::set_ellipsis(settings.ellipsis);
+        ui::menus::set_new_default(&settings.new_file_template);
         places::set_home(&settings.home_path);
         platform::install_fonts(&cc.egui_ctx);
         ui::theme::apply(&cc.egui_ctx, settings.theme);
@@ -765,8 +766,8 @@ impl YileApp {
         if take_key(ctx, Key::A).is_some_and(|m| m.command) {
             cmds.push(Cmd::SelectAll);
         }
-        if take_key(ctx, Key::N).is_some_and(|m| m.command && m.shift) {
-            cmds.push(Cmd::NewFolder);
+        if let Some(m) = take_key(ctx, Key::N).filter(|m| m.command) {
+            cmds.push(if m.shift { Cmd::NewFolder } else { self.default_new_file() });
         }
         if take_key(ctx, Key::R).is_some_and(|m| m.command) || take_key(ctx, Key::F5).is_some() {
             cmds.push(Cmd::Refresh);
@@ -2130,9 +2131,18 @@ impl YileApp {
         }
     }
 
+    /// Ctrl+N: the template picked in Settings, or an empty text document when none is picked (or it's gone).
+    fn default_new_file(&self) -> Cmd {
+        let want = &self.settings.new_file_template;
+        match self.templates.iter().find(|(n, _)| !want.is_empty() && n == want) {
+            Some((_, p)) => Cmd::NewFromTemplate(p.clone()),
+            None => Cmd::NewFile,
+        }
+    }
+
     fn create_item(&mut self, folder: bool) {
         let dir = self.ws.pane().dir.clone();
-        let target = unique_path(&dir, if folder { "New folder" } else { "New text document.txt" }, folder);
+        let target = unique_path(&dir, if folder { "New folder" } else { "Text Document.txt" }, folder);
         let made = if folder { std::fs::create_dir(&target) } else { std::fs::File::create(&target).map(|_| ()) };
         match made {
             Ok(()) => {
@@ -2393,10 +2403,11 @@ impl eframe::App for YileApp {
             let mut open = true;
             let cur = self.ws.pane().dir.clone();
             let titles: Vec<String> = self.sidebar.sections.iter().filter(|s| s.kind == crate::sidebar_cfg::SectionKind::Normal).map(|s| s.title.clone()).collect();
-            let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur, &titles);
+            let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur, &titles, &self.templates);
             if out.changed {
                 ui::theme::apply(ctx, self.settings.theme);
                 ui::util::set_ellipsis(self.settings.ellipsis);
+                ui::menus::set_new_default(&self.settings.new_file_template);
                 archive::configure(&self.settings.sevenzip_path);
                 self.thumbs.set_on_drive(self.settings.thumb_cache_on_drive);
                 places::set_home(&self.settings.home_path);

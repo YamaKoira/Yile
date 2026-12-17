@@ -157,6 +157,8 @@ pub struct Settings {
     /// Double-click opens text files (not scripts: those still run) in the text editor above,
     /// instead of whatever Windows has for that extension.
     pub text_in_editor: bool,
+    /// What Ctrl+N makes: the name of a template in the Templates folders, or blank for an empty "Text Document.txt".
+    pub new_file_template: String,
     pub default_view: ViewSettings,
 }
 
@@ -198,6 +200,7 @@ impl Default for Settings {
             yuva_path: String::new(),
             text_editor: String::new(),
             text_in_editor: false,
+            new_file_template: String::new(),
             default_view: ViewSettings::default(),
         }
     }
