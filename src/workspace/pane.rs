@@ -843,6 +843,11 @@ impl Pane {
         self.reveal = true;
     }
 
+    /// A jump-to-file name is being typed (a key went in less than 0.9 s ago).
+    pub fn typing_ahead(&self, now: Instant) -> bool {
+        !self.typeahead.is_empty() && now.duration_since(self.typeahead_at) <= Duration::from_millis(900)
+    }
+
     /// Type-to-select: typing "pho" jumps to the first item starting with "pho".
     pub fn type_ahead(&mut self, text: &str, now: Instant) {
         if now.duration_since(self.typeahead_at) > Duration::from_millis(900) {

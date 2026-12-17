@@ -766,8 +766,16 @@ impl YileApp {
         if take_key(ctx, Key::A).is_some_and(|m| m.command) {
             cmds.push(Cmd::SelectAll);
         }
-        if let Some(m) = take_key(ctx, Key::N).filter(|m| m.command) {
-            cmds.push(if m.shift { Cmd::NewFolder } else { self.default_new_file() });
+        // Shift+N: the folder on screen in a new window (an "oh wait" look that leaves this one alone). Not while a
+        // name is being typed for jump-to-file, so a capital N in the middle of one still jumps.
+        let mut new_window_key = false;
+        if let Some(m) = take_key(ctx, Key::N) {
+            if m.command {
+                cmds.push(if m.shift { Cmd::NewFolder } else { self.default_new_file() });
+            } else if m.shift && !m.alt && !self.ws.pane().typing_ahead(now) {
+                new_window_key = true;
+                cmds.push(Cmd::OpenInNewWindow(self.ws.pane().dir.clone()));
+            }
         }
         if take_key(ctx, Key::R).is_some_and(|m| m.command) || take_key(ctx, Key::F5).is_some() {
             cmds.push(Cmd::Refresh);
@@ -852,7 +860,7 @@ impl YileApp {
             }
             i.events.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect()
         });
-        if !typed.is_empty() && typed.chars().all(|c| !c.is_control()) && self.ws.pane().rename.is_none() {
+        if !new_window_key && !typed.is_empty() && typed.chars().all(|c| !c.is_control()) && self.ws.pane().rename.is_none() {
             self.ws.pane_mut().type_ahead(&typed, now);
         }
     }
