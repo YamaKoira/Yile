@@ -464,6 +464,11 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         } else if resp.middle_clicked() {
             cmds.push(Cmd::OpenInNewTab(c.path.clone()));
         }
+        if resp.hovered() {
+            if let Some(next) = crumb_scroll(ui, &c.path) {
+                cmds.push(Cmd::Navigate(next));
+            }
+        }
         resp.context_menu(|ui| {
             if ui.button("Open").clicked() {
                 cmds.push(Cmd::Navigate(c.path.clone()));
@@ -500,6 +505,41 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
         *focus = true;
     }
     rect
+}
+
+/// Mouse wheel over a path bar entry: step to the folder next to it (same parent, same order as the chevron
+/// menu). Down = next, up = previous; stops at the ends, no wrap. A root (drive, "/") has no siblings: nothing.
+fn crumb_scroll(ui: &Ui, path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let dy: f32 = ui.input(|i| {
+        i.raw.events.iter().map(|e| match e {
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, .. } => delta.y * 50.0,
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Page, delta, .. } => delta.y * 200.0,
+            egui::Event::MouseWheel { delta, .. } => delta.y,
+            _ => 0.0,
+        }).sum()
+    });
+    if dy == 0.0 {
+        return None;
+    }
+    // One wheel notch is about 50 points; touchpads send many small steps, so add them up.
+    let id = egui::Id::new("yile_crumb_scroll");
+    let mut acc: f32 = ui.data(|d| d.get_temp(id).unwrap_or(0.0));
+    if acc.signum() != dy.signum() {
+        acc = 0.0;
+    }
+    acc += dy;
+    if acc.abs() < 40.0 {
+        ui.data_mut(|d| d.insert_temp(id, acc));
+        return None;
+    }
+    ui.data_mut(|d| d.insert_temp(id, 0.0f32));
+    let parent = path.parent()?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let list = list_subdirs(parent, usize::MAX);
+    let pos = list.iter().position(|n| n.eq_ignore_ascii_case(&name))?;
+    // Wheel up gives a positive delta.
+    let target = if acc > 0.0 { pos.checked_sub(1)? } else { pos + 1 };
+    list.get(target).map(|n| parent.join(n))
 }
 
 /// Puts the text cursor at the end of the address bar's text (after a completion was put in).
