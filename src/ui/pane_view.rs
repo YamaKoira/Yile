@@ -305,6 +305,8 @@ fn columns(left: f32, right: f32, v: &ViewSettings, search: bool) -> Cols {
 }
 
 pub struct PaneEnv<'a> {
+    /// Mounted drives: a folder that is one gets a drive badge.
+    pub mounts: &'a [PathBuf],
     pub cmds: &'a mut Vec<Cmd>,
     pub drag: &'a mut Option<DragState>,
     pub cut: &'a HashSet<PathBuf>,
@@ -1030,13 +1032,25 @@ fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, 
 /// The type icon; a folder with a custom icon gets that picture.
 fn paint_entry_icon(ui: &Ui, env: &PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool) {
     let loose = folder_is_loose(env, e);
-    if e.is_dir && !env.in_trash {
-        if let Some(look) = crate::foldericons::look(&e.path, e.modified, loose) {
-            fileicon::paint_custom_folder(ui.painter(), rect, &look, dimmed);
-            return;
-        }
+    let custom = (e.is_dir && !env.in_trash).then(|| crate::foldericons::look(&e.path, e.modified, loose)).flatten();
+    if let Some(look) = custom {
+        fileicon::paint_custom_folder(ui.painter(), rect, &look, dimmed);
+    } else {
+        fileicon::paint_ex(ui.painter(), rect, kind, &e.ext, dimmed, loose);
     }
-    fileicon::paint_ex(ui.painter(), rect, kind, &e.ext, dimmed, loose);
+    if e.is_dir && env.mounts.iter().any(|m| *m == e.path) {
+        paint_mount_badge(ui, rect, dimmed);
+    }
+}
+
+/// A drive is mounted on this folder: a small drive mark on a dark disc in the icon's lower-right corner.
+fn paint_mount_badge(ui: &Ui, rect: Rect, dimmed: bool) {
+    let d = (rect.width() * 0.46).clamp(10.0, 40.0);
+    let c = pos2(rect.right() - d * 0.45, rect.bottom() - d * 0.45);
+    let alpha = if dimmed { 0.5 } else { 1.0 };
+    ui.painter().circle_filled(c, d / 2.0, Color32::from_black_alpha((190.0 * alpha) as u8));
+    let accent = theme::accent(ui.visuals().dark_mode).gamma_multiply(alpha);
+    crate::ui::glyphs::paint(ui.painter(), Rect::from_center_size(c, vec2(d * 0.7, d * 0.7)), crate::ui::glyphs::Glyph::Drive, accent);
 }
 
 /// A folder with loose files gets the paper-sheet icon (when the setting is on).

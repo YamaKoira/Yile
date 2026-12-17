@@ -14,6 +14,8 @@ use crate::{
 use eframe::egui::{self, pos2, text::CCursor, text::CCursorRange, vec2, Color32, FontId, Margin, Rect, Sense, Stroke, Ui};
 
 pub struct BarState<'a> {
+    /// Mounted drives in sidebar order (scrolling a root entry cycles them; mount points get a drive mark).
+    pub drives: &'a [std::path::PathBuf],
     pub path_edit: &'a mut Option<String>,
     pub path_focus: &'a mut bool,
     pub filter_focus: &'a mut bool,
@@ -116,12 +118,12 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
                 let active = i == st.active_index;
                 let p: &Pane = if active { &*pane } else { other };
                 if active {
-                    let r = ui.push_id(("yile_pathbar", i), |ui| pathbar(ui, widths[i], p, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag)).inner;
+                    let r = ui.push_id(("yile_pathbar", i), |ui| pathbar(ui, widths[i], p, st.drives, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag)).inner;
                     underline(ui, r);
                 } else {
                     // The other pane's bar: anything done here first makes that pane the active one.
                     let (mut edit, mut focus, mut local) = (None, false, Vec::new());
-                    let r = ui.push_id(("yile_pathbar", i), |ui| pathbar(ui, widths[i], p, &mut edit, &mut focus, st.crumb_menu, &mut local, drag)).inner;
+                    let r = ui.push_id(("yile_pathbar", i), |ui| pathbar(ui, widths[i], p, st.drives, &mut edit, &mut focus, st.crumb_menu, &mut local, drag)).inner;
                     let pressed = ui.input(|inp| inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|q| r.contains(q)));
                     if pressed || edit.is_some() || !local.is_empty() {
                         cmds.push(Cmd::FocusPane(i));
@@ -134,7 +136,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
                 }
             }
         } else {
-            pathbar(ui, path_w, pane, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag);
+            pathbar(ui, path_w, pane, st.drives, st.path_edit, st.path_focus, st.crumb_menu, cmds, drag);
         }
         ui.add_space(6.0);
 
@@ -267,7 +269,8 @@ fn underline(ui: &Ui, r: Rect) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focus: &mut bool, crumb_menu: &mut Option<CrumbMenu>, cmds: &mut Vec<Cmd>, drag: &mut Option<DragState>) -> Rect {
+#[allow(clippy::too_many_arguments)]
+fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], edit: &mut Option<String>, focus: &mut bool, crumb_menu: &mut Option<CrumbMenu>, cmds: &mut Vec<Cmd>, drag: &mut Option<DragState>) -> Rect {
     let v = ui.visuals().clone();
     let accent = theme::accent(v.dark_mode);
     let (rect, bg) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
@@ -397,7 +400,14 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
 
     let list = crumbs(&pane.dir);
     let font = FontId::proportional(14.0);
-    let widths: Vec<f32> = list.iter().map(|c| ui.painter().layout_no_wrap(c.label.clone(), font.clone(), Color32::WHITE).size().x + 14.0).collect();
+    // A folder some drive is mounted on (Linux: /mnt/data, /run/media/...) gets a small drive mark before its name.
+    // Roots are drives anyway (C:, /), so they don't.
+    let mounted: Vec<bool> = list.iter().map(|c| c.path.parent().is_some() && drives.iter().any(|d| *d == c.path)).collect();
+    let widths: Vec<f32> = list
+        .iter()
+        .zip(&mounted)
+        .map(|(c, &m)| ui.painter().layout_no_wrap(c.label.clone(), font.clone(), Color32::WHITE).size().x + 14.0 + if m { MARK } else { 0.0 })
+        .collect();
     let chev = 18.0;
     let avail = rect.width() - 16.0;
     let mut start = list.len();
@@ -450,9 +460,15 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
             painter.rect_stroke(r, 4.0, Stroke::new(1.5, accent), eframe::egui::StrokeKind::Middle);
         }
         let color = if i == n - 1 { v.strong_text_color() } else { v.text_color() };
+        let mark = if mounted[i] { MARK } else { 0.0 };
+        if mounted[i] {
+            let g = Rect::from_center_size(pos2(r.left() + 6.0 + MARK / 2.0, r.center().y), vec2(14.0, 14.0));
+            crate::ui::glyphs::paint(&painter, g, Glyph::Drive, accent);
+        }
+        let r = Rect::from_min_max(pos2(r.left() + mark, r.top()), r.max);
         if cut {
             let mut job = egui::text::LayoutJob::simple_singleline(c.label.clone(), font.clone(), color);
-            job.wrap = egui::text::TextWrapping { max_width: w - 14.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            job.wrap = egui::text::TextWrapping { max_width: w - 14.0 - mark, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
             let galley = painter.layout_job(job);
             painter.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, color);
         } else {
@@ -465,7 +481,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
             cmds.push(Cmd::OpenInNewTab(c.path.clone()));
         }
         if resp.hovered() {
-            if let Some(next) = crumb_scroll(ui, &c.path) {
+            if let Some(next) = crumb_scroll(ui, &c.path, &pane.dir, drives) {
                 cmds.push(Cmd::Navigate(next));
             }
         }
@@ -507,9 +523,13 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, edit: &mut Option<String>, focu
     rect
 }
 
+/// Room for the drive mark in front of a mount point's name.
+const MARK: f32 = 16.0;
+
 /// Mouse wheel over a path bar entry: step to the folder next to it (same parent, same order as the chevron
-/// menu). Down = next, up = previous; stops at the ends, no wrap. A root (drive, "/") has no siblings: nothing.
-fn crumb_scroll(ui: &Ui, path: &std::path::Path) -> Option<std::path::PathBuf> {
+/// menu). Down = next, up = previous; stops at the ends, no wrap. A root (C:, /) steps through the mounted drives
+/// instead, in the sidebar's order, starting from the drive the current folder is on.
+fn crumb_scroll(ui: &Ui, path: &std::path::Path, dir: &std::path::Path, drives: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
     let dy: f32 = ui.input(|i| {
         i.raw.events.iter().map(|e| match e {
             egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, .. } => delta.y * 50.0,
@@ -533,7 +553,12 @@ fn crumb_scroll(ui: &Ui, path: &std::path::Path) -> Option<std::path::PathBuf> {
         return None;
     }
     ui.data_mut(|d| d.insert_temp(id, 0.0f32));
-    let parent = path.parent()?;
+    let Some(parent) = path.parent() else {
+        // The drive the open folder is on: the longest drive path it's under (/run/media/... beats /).
+        let here = drives.iter().enumerate().filter(|(_, d)| dir.starts_with(d)).max_by_key(|(_, d)| d.as_os_str().len()).map(|(i, _)| i)?;
+        let target = if acc > 0.0 { here.checked_sub(1)? } else { here + 1 };
+        return drives.get(target).cloned();
+    };
     let name = path.file_name()?.to_string_lossy().into_owned();
     let list = list_subdirs(parent, usize::MAX);
     let pos = list.iter().position(|n| n.eq_ignore_ascii_case(&name))?;
