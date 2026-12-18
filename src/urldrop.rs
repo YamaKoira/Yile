@@ -108,6 +108,12 @@ pub fn make_shortcut(url: &str, dir: &Path) -> Result<PathBuf, String> {
 
 /// Blocking; run it on a worker thread. `page` is where the link was dragged from (sent as the referrer).
 pub fn download(url: &str, dir: &Path, page: Option<&str>) -> Result<PathBuf, String> {
+    download_with(url, dir, page, None)
+}
+
+/// [`download`], reporting bytes so far into `progress` (its `done`; the size isn't known beforehand) and stopping
+/// when it's cancelled.
+pub fn download_with(url: &str, dir: &Path, page: Option<&str>, progress: Option<&crate::progress::Progress>) -> Result<PathBuf, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("Only http and https links can be downloaded.".into());
     }
@@ -117,9 +123,13 @@ pub fn download(url: &str, dir: &Path, page: Option<&str>) -> Result<PathBuf, St
     // protection often turns away a program claiming to be a browser but lets an honestly named one through.
     let referer = referer_for(url, page);
     let honest = format!("Yile/{} (file manager)", env!("CARGO_PKG_VERSION"));
-    let mut result = fetch(url, &target, USER_AGENT, Some(&referer));
+    if let Some(p) = progress {
+        p.set_current(&name);
+        p.set_phase(crate::progress::phase::RUNNING);
+    }
+    let mut result = fetch(url, &target, USER_AGENT, Some(&referer), progress);
     if matches!(&result, Err(e) if refused(e)) {
-        result = fetch(url, &target, &honest, None);
+        result = fetch(url, &target, &honest, None, progress);
     }
     let content_type = match result {
         Ok(t) => t,
@@ -156,7 +166,7 @@ pub fn refused(err: &str) -> bool {
 }
 
 /// One curl run into `target`. Ok = the Content-Type of what arrived; Err = curl's message.
-fn fetch(url: &str, target: &Path, agent: &str, referer: Option<&str>) -> Result<String, String> {
+fn fetch(url: &str, target: &Path, agent: &str, referer: Option<&str>, progress: Option<&crate::progress::Progress>) -> Result<String, String> {
     let mut cmd = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     cmd.args(["-L", "--fail", "-sS", "--max-redirs", "10", "--connect-timeout", "20", "-A", agent]);
     if let Some(r) = referer {
@@ -170,7 +180,36 @@ fn fetch(url: &str, target: &Path, agent: &str, referer: Option<&str>) -> Result
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd.output().map_err(|e| format!("Couldn't run curl.exe (needs Windows 10 or newer): {e}"))?;
+    let out = match progress {
+        None => cmd.output().map_err(|e| format!("Couldn't run curl.exe (needs Windows 10 or newer): {e}"))?,
+        Some(p) => {
+            // Watched: the growing file's size is the progress; Cancel stops curl.
+            cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            let mut child = cmd.spawn().map_err(|e| format!("Couldn't run curl.exe (needs Windows 10 or newer): {e}"))?;
+            loop {
+                if p.cancelled() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(target);
+                    return Err("cancelled".into());
+                }
+                if let Ok(md) = std::fs::metadata(target) {
+                    p.done.store(md.len(), std::sync::atomic::Ordering::Relaxed);
+                }
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        if let Ok(md) = std::fs::metadata(target) {
+                            p.done.store(md.len(), std::sync::atomic::Ordering::Relaxed);
+                        }
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(150)),
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            child.wait_with_output().map_err(|e| e.to_string())?
+        }
+    };
     if out.status.success() && target.exists() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     } else {
@@ -243,6 +282,31 @@ mod tests {
         assert_eq!(std::fs::read(&got).unwrap(), b"PNG!");
         let agents = server.join().unwrap();
         assert!(agents[0].contains("Firefox") && agents[1].starts_with("Yile/"), "{agents:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_watched_download_reports_its_bytes() {
+        use std::io::{Read, Write};
+        for v in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
+            std::env::remove_var(v);
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 5\r\nConnection: close\r\n\r\nPNG!!").unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!("yile-urldrop-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = crate::progress::Progress::default();
+        let got = download_with(&format!("http://127.0.0.1:{port}/w.png"), &dir, None, Some(&p)).unwrap();
+        server.join().unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), b"PNG!!");
+        assert_eq!(p.done.load(std::sync::atomic::Ordering::Relaxed), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

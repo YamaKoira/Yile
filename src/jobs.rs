@@ -28,6 +28,17 @@ const KEEP_FINISHED: usize = 5;
 pub enum JobKind {
     Copy,
     Move,
+    /// Overwrite, then delete.
+    Shred,
+    /// A link dropped from a browser.
+    Download,
+}
+
+impl JobKind {
+    /// Copies and moves can be paused (the others just run or get cancelled).
+    pub fn pausable(self) -> bool {
+        matches!(self, JobKind::Copy | JobKind::Move)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -123,9 +134,15 @@ impl Job {
             (JobKind::Copy, false) => "Copied",
             (JobKind::Move, true) => "Moving",
             (JobKind::Move, false) => "Moved",
+            (JobKind::Shred, true) => "Shredding",
+            (JobKind::Shred, false) => "Shredded",
+            (JobKind::Download, true) => "Downloading",
+            (JobKind::Download, false) => "Downloaded",
         };
         let dest = self.dest_name();
-        if dest.is_empty() {
+        if self.kind == JobKind::Download && !dest.is_empty() {
+            format!("{verb} {} into {dest}", self.what)
+        } else if dest.is_empty() || self.kind == JobKind::Shred {
             format!("{verb} {}", self.what)
         } else {
             format!("{verb} {} to {dest}", self.what)
@@ -143,7 +160,11 @@ impl Job {
     pub fn seconds_left(&self) -> Option<f64> {
         let speed = self.speed().filter(|s| *s > 1.0)?;
         let p = &self.progress;
-        let left = p.total.load(Ordering::Relaxed).saturating_sub(p.done.load(Ordering::Relaxed));
+        let total = p.total.load(Ordering::Relaxed);
+        if total == 0 {
+            return None;
+        }
+        let left = total.saturating_sub(p.done.load(Ordering::Relaxed));
         Some(left as f64 / speed)
     }
 
@@ -153,6 +174,7 @@ impl Job {
             self.samples.clear();
             return;
         }
+        // (A download's size isn't known: its bytes-so-far still give a speed.)
         if self.samples.back().is_some_and(|(t, _)| now.duration_since(*t) < Duration::from_millis(250)) {
             return;
         }

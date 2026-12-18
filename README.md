@@ -41,6 +41,11 @@ What it is:
 **Files**
 - Copy, move, rename and delete go through Windows' own file operations: the same progress window, conflict prompts
   and long-path handling as Explorer.
+- Experimental (Settings → Experimental): Yile's own copy engine. Same-drive moves are instant renames, files arrive
+  as `name.ycopy-part` and only get their real name when complete, copies to one drive take turns, and a jobs button
+  (Nautilus style) shows progress, speed and time left with Pause and Cancel. Names that already exist are asked
+  about in the jobs window, both files side by side (Keep both / Replace / Skip); identical files are skipped by
+  themselves and Replace sends the old one to Yile's trash. Shredding and dropped-link downloads show there too.
 - Undo and redo (Ctrl+Z, Ctrl+Y) for moves, copies, renames, new items and deletes.
 - Batch rename (Shift+F2), with find and replace (regular expressions too) and a preview.
 - Yile's own trash per drive (optional, the Recycle Bin otherwise), restorable and listed together in one view.

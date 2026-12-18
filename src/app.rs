@@ -229,6 +229,9 @@ pub struct YileApp {
     watcher: DirWatcher,
     op_tx: Sender<OpResult>,
     op_rx: Receiver<OpResult>,
+    /// Jobs that aren't file operations (downloads) report here when they end.
+    job_tx: Sender<(u64, crate::jobs::JobEnd)>,
+    job_rx: Receiver<(u64, crate::jobs::JobEnd)>,
     drives_tx: Sender<(Vec<DriveInfo>, Vec<PathBuf>)>,
     drives_rx: Receiver<(Vec<DriveInfo>, Vec<PathBuf>)>,
     drives_at: Instant,
@@ -267,6 +270,7 @@ impl YileApp {
         crate::instance::serve(wake.clone());
         let (scanner, scan_rx) = Scanner::new(wake.clone());
         let (op_tx, op_rx) = channel();
+        let (job_tx, job_rx) = channel();
         let (drives_tx, drives_rx) = channel();
         let (note_tx, note_rx) = channel();
         let watcher = DirWatcher::new(wake.clone());
@@ -365,6 +369,8 @@ impl YileApp {
             scan_rx,
             watcher,
             op_tx,
+            job_tx,
+            job_rx,
             op_rx,
             drives_tx,
             drives_rx,
@@ -411,9 +417,15 @@ impl YileApp {
         self.ops_running += 1;
         // Experimental: Yile's own copy engine for copies and moves.
         let engine = self.settings.copy_engine && matches!(req.kind, OpKind::Copy | OpKind::Move) && req.dest.is_some();
+        // With the engine on, shredding is a job in the jobs window too (otherwise: the status bar, as before).
+        let shred_job = req.kind == OpKind::Shred && self.settings.copy_engine;
         let progress = if req.kind == OpKind::Shred {
             let p = Arc::new(Progress::new("Shredding"));
-            self.shreds.push(p.clone());
+            if shred_job {
+                p.set_phase(crate::progress::phase::RUNNING);
+            } else {
+                self.shreds.push(p.clone());
+            }
             Some(p)
         } else if engine {
             Some(Arc::new(Progress::new(if req.kind == OpKind::Move { "Moving" } else { "Copying" })))
@@ -421,9 +433,13 @@ impl YileApp {
             None
         };
         let ask: Arc<crate::jobs::Ask> = Arc::default();
-        let job = match (&progress, engine) {
+        let job = match (&progress, engine || shred_job) {
             (Some(p), true) => {
-                let kind = if req.kind == OpKind::Move { crate::jobs::JobKind::Move } else { crate::jobs::JobKind::Copy };
+                let kind = match req.kind {
+                    OpKind::Move => crate::jobs::JobKind::Move,
+                    OpKind::Shred => crate::jobs::JobKind::Shred,
+                    _ => crate::jobs::JobKind::Copy,
+                };
                 Some(self.jobs.add(kind, p.clone(), ask.clone(), &req.sources, req.dest.clone()))
             }
             _ => None,
@@ -500,6 +516,10 @@ impl YileApp {
             };
             if let Some(p) = &progress {
                 p.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+                if req.kind == OpKind::Shred && p.cancelled() {
+                    cancelled = true;
+                }
+                p.set_phase(crate::progress::phase::DONE);
             }
             // Folders this changed: their loose-files marks (the sidebar's too) are checked again now.
             let mut touched: HashSet<std::path::PathBuf> = req.sources.iter().filter_map(|p| p.parent().map(|d| d.to_path_buf())).collect();
@@ -609,7 +629,11 @@ impl YileApp {
             // (quick ones), and for errors.
             let mut shown_in_jobs = false;
             if let Some(id) = r.job {
-                let verb = if r.request.kind == OpKind::Move { "Moved" } else { "Copied" };
+                let verb = match r.request.kind {
+                    OpKind::Move => "Moved",
+                    OpKind::Shred => "Shredded",
+                    _ => "Copied",
+                };
                 let n = r.request.sources.len();
                 let text = if r.cancelled {
                     "Cancelled. What was already done stays.".to_owned()
@@ -620,11 +644,20 @@ impl YileApp {
                     Some(note) if !r.cancelled => format!("{text}  ·  {note}"),
                     _ => text,
                 };
-                shown_in_jobs = self.jobs.finish(id, crate::jobs::JobEnd { text, cancelled: r.cancelled, errors: r.errors.clone() });
+                // (Shredding reports one error text, not a list: it still counts as a problem.)
+                let errors = match (&r.error, r.errors.is_empty()) {
+                    (Some(e), true) if !r.cancelled => vec![(PathBuf::new(), e.clone())],
+                    _ => r.errors.clone(),
+                };
+                shown_in_jobs = self.jobs.finish(id, crate::jobs::JobEnd { text, cancelled: r.cancelled, errors });
             }
             if r.cancelled {
                 if !shown_in_jobs {
-                    let verb = if r.request.kind == OpKind::Move { "Move" } else { "Copy" };
+                    let verb = match r.request.kind {
+                        OpKind::Move => "Move",
+                        OpKind::Shred => "Shredding",
+                        _ => "Copy",
+                    };
                     self.toast(format!("{verb} cancelled. What was already done stays."), false);
                 }
                 for p in self.ws.tab_mut().panes.iter_mut() {
@@ -656,6 +689,18 @@ impl YileApp {
                         self.toast(msg, false);
                     }
                 }
+            }
+            for p in self.ws.tab_mut().panes.iter_mut() {
+                p.mark_changed(now);
+            }
+        }
+        while let Ok((id, end)) = self.job_rx.try_recv() {
+            let failed = !end.errors.is_empty();
+            let text = end.text.clone();
+            let cancelled = end.cancelled;
+            // Toast only when the button never showed it (a quick one), or when it failed.
+            if (!self.jobs.finish(id, end) || failed) && !cancelled {
+                self.toast(text, failed);
             }
             for p in self.ws.tab_mut().panes.iter_mut() {
                 p.mark_changed(now);
@@ -1165,6 +1210,25 @@ impl YileApp {
         }
         if !self.settings.allow_url_drops {
             self.toast("Downloading dropped links is turned off in Settings.", true);
+            return;
+        }
+        if self.settings.copy_engine {
+            // A job in the jobs window (the button only shows if it takes longer than a moment).
+            let p = Arc::new(Progress::new("Downloading"));
+            let name = urldrop::file_name_from_url(&url);
+            let id = self.jobs.add(crate::jobs::JobKind::Download, p.clone(), Arc::default(), &[PathBuf::from(name)], Some(dest.clone()));
+            let (tx, wake) = (self.job_tx.clone(), self.wake.clone());
+            let _ = std::thread::Builder::new().name("yile-download".into()).spawn(move || {
+                let r = urldrop::download_with(&url, &dest, page.as_deref(), Some(&p));
+                p.set_phase(crate::progress::phase::DONE);
+                let end = match r {
+                    Ok(path) => crate::jobs::JobEnd { text: format!("Downloaded {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), cancelled: false, errors: vec![] },
+                    Err(_) if p.cancelled() => crate::jobs::JobEnd { text: "Cancelled.".into(), cancelled: true, errors: vec![] },
+                    Err(e) => crate::jobs::JobEnd { text: format!("Download failed: {e}"), cancelled: false, errors: vec![(PathBuf::from(&url), e)] },
+                };
+                let _ = tx.send((id, end));
+                wake();
+            });
             return;
         }
         self.ops_running += 1;

@@ -44,6 +44,9 @@ A name that turns up after planning (another program / Yile window) is kept besi
 "do the same for the other N"), both files side by side (thumbnail, size, date, "newer"), identical files (same size,
 time within 2 s, same bytes) skipped without asking, Replace → Yile's trash (setting), "Automatically show the jobs
 window when names already exist" (on, once per job). Closing Yile cancels running copies so no part file stays.
+**0.8.3 done**: with the engine on, Shred (`JobKind::Shred`, no pause) and URL-drop downloads (`JobKind::Download`,
+`urldrop::download_with` polls the growing file: bytes so far + speed, no percentage; Cancel kills curl) are jobs.
+Engine off: both behave exactly as before (status bar / toasts). Next: real use, then out of Experimental, then Versions.
 Planned before that (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 

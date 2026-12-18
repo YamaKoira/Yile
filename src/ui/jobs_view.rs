@@ -3,7 +3,7 @@
 use crate::{
     cmd::Cmd,
     files::engine::Resolution,
-    jobs::{format_secs, ButtonState, Job, Jobs},
+    jobs::{format_secs, ButtonState, Job, JobKind, Jobs},
     progress::phase,
     ui::{glyphs::Glyph, theme, util::format_size, widgets::icon_button_id},
 };
@@ -165,7 +165,7 @@ fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumb
                     p.paused.store(false, Ordering::Relaxed);
                 }
                 let paused = p.paused.load(Ordering::Relaxed);
-                if p.phase() == phase::RUNNING && !p.cancelled() {
+                if p.phase() == phase::RUNNING && !p.cancelled() && job.kind.pausable() {
                     let (g, tip) = if paused { (Glyph::Play, "Resume") } else { (Glyph::Pause, "Pause") };
                     if icon_button_id(ui, egui::Id::new(("job_pause", job.id)), g, tip, true, false).clicked() {
                         p.paused.store(!paused, Ordering::Relaxed);
@@ -196,6 +196,21 @@ fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumb
                 (if n == 1 { "Waiting for you: 1 name already exists".to_owned() } else { format!("Waiting for you: {n} names already exist") }, None)
             }
             _ if p.cancelled() => ("Cancelling…".to_owned(), Some(f)),
+            _ if job.kind == JobKind::Download => {
+                // The size isn't known beforehand: bytes so far and the speed.
+                let mut line = format!("{} so far", format_size(done));
+                if let Some(sp) = job.speed() {
+                    line.push_str(&format!("  ·  {}/s", format_size(sp as u64)));
+                }
+                (line, None)
+            }
+            _ if job.kind == JobKind::Shred => {
+                let mut line = format!("{:.0}%", f * 100.0);
+                if let Some(left) = job.seconds_left() {
+                    line.push_str(&format!("  ·  {} left", format_secs(left)));
+                }
+                (line, Some(f))
+            }
             _ => {
                 let items = format!("{} of {} files", p.items_done.load(Ordering::Relaxed), p.items_total.load(Ordering::Relaxed));
                 let mut line = format!("{} of {}  ·  {items}", format_size(done), format_size(total));
@@ -228,7 +243,7 @@ fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumb
             conflict_card(ui, job, thumbs);
         }
         let current = p.current.lock().map(|c| c.clone()).unwrap_or_default();
-        if !current.is_empty() && p.phase() == phase::RUNNING {
+        if !current.is_empty() && p.phase() == phase::RUNNING && job.kind.pausable() {
             ui.add(egui::Label::new(RichText::new(current).small().weak()).truncate());
         }
     } else if let Some(end) = &job.end {
@@ -251,7 +266,8 @@ fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumb
             egui::CollapsingHeader::new(RichText::new(format!("{} problem(s)", end.errors.len())).small()).id_salt("errors").show(ui, |ui| {
                 for (path, why) in end.errors.iter().take(200) {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-                    ui.label(RichText::new(format!("{name}: {why}")).small()).on_hover_text(path.display().to_string());
+                    let line = if name.is_empty() { why.clone() } else { format!("{name}: {why}") };
+                    ui.label(RichText::new(line).small()).on_hover_text(path.display().to_string());
                 }
                 if end.errors.len() > 200 {
                     ui.label(RichText::new(format!("…and {} more", end.errors.len() - 200)).small().weak());
