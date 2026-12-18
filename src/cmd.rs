@@ -8,6 +8,8 @@ use std::path::PathBuf;
 /// which keeps drawing code free of borrow gymnastics and gives every action exactly one implementation.
 #[allow(dead_code)] // a few commands (Home, Invert selection, Copy name...) are handled but have no key or menu item yet
 pub enum Cmd {
+    /// Open or close the jobs window (copy engine).
+    ToggleJobs,
     /// Windows: Safely remove (eject) a USB stick, card or USB disk.
     SafelyRemove(PathBuf),
     /// Linux: mount a drive (by device) and open it.

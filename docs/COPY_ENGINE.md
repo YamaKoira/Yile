@@ -36,6 +36,10 @@
 5. Out of Experimental after real use; then Versions.
 
 Status: **0.8.0 done** (engine core: `src/files/engine.rs`; conflicts are kept side by side until 0.8.2).
+**0.8.1 done**: `src/jobs.rs` (job list, 1.5 s show delay, last 5, speed), `src/ui/jobs_view.rs` (button + window),
+per-drive queue `engine::DriveTurn` (taken *before* planning, so a queued job sees what the one before it left).
+A name that turns up after planning (another program / Yile window) is kept beside it ("name (2)"), never overwritten.
+`YILE_SLOW_COPY=<ms per chunk>` slows copies in debug builds, for looking at the window.
 Planned before that (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 

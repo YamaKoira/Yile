@@ -335,6 +335,20 @@ fn plan(req: &OpRequest, p: &Progress) -> Plan {
 
 /// Runs a Copy or Move with the engine. `resolve` is asked about names that already exist (all at once).
 pub fn run(req: &OpRequest, p: &Progress, resolve: &mut Resolver) -> Outcome {
+    // One job at a time per drive. The turn comes before the plan, so the plan sees what the job before this one
+    // left there (otherwise its files would turn up as "already there" halfway through). Same-drive moves are only
+    // renames: they write no data and don't wait.
+    let needs_turn = req.dest.as_deref().is_some_and(|d| req.kind == OpKind::Copy || req.sources.iter().any(|s| !same_volume(s, d)));
+    let _turn = match req.dest.as_deref() {
+        Some(d) if needs_turn => match DriveTurn::wait(&crate::nav::drive_key(d), p) {
+            Some(t) => Some(t),
+            None => {
+                p.set_phase(phase::DONE);
+                return Outcome { cancelled: true, ..Default::default() };
+            }
+        },
+        _ => None,
+    };
     p.set_phase(phase::PLANNING);
     let mut plan = plan(req, p);
     let mut out = Outcome { errors: std::mem::take(&mut plan.errors), ..Default::default() };
@@ -360,7 +374,8 @@ pub fn run(req: &OpRequest, p: &Progress, resolve: &mut Resolver) -> Outcome {
     let parallel = plan.steps.iter().any(|s| matches!(s, Step::File { .. })) && req.dest.as_deref().and_then(crate::platform::is_ssd).unwrap_or(false);
     let errors = Mutex::new(std::mem::take(&mut out.errors));
     let replaced = Mutex::new(Vec::new());
-    let ctx = Ctx { p, moving, errors: &errors, replaced: &replaced };
+    let moved_aside = Mutex::new(Vec::new());
+    let ctx = Ctx { p, moving, errors: &errors, replaced: &replaced, moved_aside: &moved_aside };
     let steps = &plan.steps;
     // Folders that were there before (merges), so they aren't reported as new arrivals.
     let existed_before: HashSet<PathBuf> = steps.iter().filter(|s| matches!(s, Step::Dir { .. }) && req.sources.iter().any(|r| r == s.src())).map(|s| s.dst().to_path_buf()).filter(|d| d.is_dir()).collect();
@@ -404,7 +419,8 @@ pub fn run(req: &OpRequest, p: &Progress, resolve: &mut Resolver) -> Outcome {
     // What arrived where (for Ctrl+Z): each source's own step, if it had one (merged folders don't).
     for src in &req.sources {
         if let Some(s) = steps.iter().find(|s| s.src() == src.as_path()) {
-            let dst = s.dst();
+            let aside = moved_aside.lock().unwrap().iter().find(|(planned, _)| planned == s.dst()).map(|(_, got)| got.clone());
+            let dst = aside.as_deref().unwrap_or(s.dst());
             let new = !existed_before.contains(dst) && exists(dst);
             if new && (!moving || !exists(src)) {
                 out.arrived.push((src.clone(), dst.to_path_buf()));
@@ -416,6 +432,41 @@ pub fn run(req: &OpRequest, p: &Progress, resolve: &mut Resolver) -> Outcome {
     out.replaced = replaced.into_inner().unwrap_or_default();
     p.set_phase(phase::DONE);
     out
+}
+
+/// Jobs waiting for, or holding, a drive: (drive, ticket), first come first served. Two copies to one hard drive
+/// run one after the other (both at once would make the heads jump back and forth); different drives run side by side.
+static DRIVE_QUEUE: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+static NEXT_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+struct DriveTurn(u64);
+
+impl DriveTurn {
+    /// Waits until this job is first in line for `drive` (phase QUEUED meanwhile). None if cancelled while waiting.
+    fn wait(drive: &str, p: &Progress) -> Option<DriveTurn> {
+        let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+        DRIVE_QUEUE.lock().unwrap().push((drive.to_owned(), ticket));
+        let turn = DriveTurn(ticket);
+        loop {
+            let first = DRIVE_QUEUE.lock().unwrap().iter().find(|(d, _)| d == drive).map(|(_, t)| *t);
+            if first == Some(ticket) {
+                return Some(turn);
+            }
+            if p.cancelled() {
+                return None; // (dropping `turn` takes the ticket out of the line)
+            }
+            p.set_phase(phase::QUEUED);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+}
+
+impl Drop for DriveTurn {
+    fn drop(&mut self) {
+        if let Ok(mut q) = DRIVE_QUEUE.lock() {
+            q.retain(|(_, t)| *t != self.0);
+        }
+    }
 }
 
 fn is_small_file(s: &Step) -> bool {
@@ -447,6 +498,8 @@ struct Ctx<'a> {
     moving: bool,
     errors: &'a Mutex<Vec<(PathBuf, String)>>,
     replaced: &'a Mutex<Vec<PathBuf>>,
+    /// (planned name, the free name it got instead)
+    moved_aside: &'a Mutex<Vec<(PathBuf, PathBuf)>>,
 }
 
 fn cancelled_err() -> io::Error {
@@ -454,6 +507,17 @@ fn cancelled_err() -> io::Error {
 }
 
 impl Ctx<'_> {
+    /// [`settle`], remembering where things really went (so Ctrl+Z never touches the other file).
+    fn settle(&self, dst: &Path, is_dir: bool) -> PathBuf {
+        let got = settle(dst, is_dir);
+        if got != dst {
+            if let Ok(mut m) = self.moved_aside.lock() {
+                m.push((dst.to_path_buf(), got.clone()));
+            }
+        }
+        got
+    }
+
     fn fail(&self, path: &Path, e: &io::Error) {
         if let Ok(mut v) = self.errors.lock() {
             v.push((path.to_path_buf(), friendly(e)));
@@ -487,9 +551,8 @@ impl Ctx<'_> {
             Step::Rename { src, dst, replace } => {
                 if *replace {
                     self.clear_for_replace(dst)?;
-                } else if exists(dst) {
-                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something with that name appeared meanwhile"));
                 }
+                let dst = &self.settle(dst, src.is_dir());
                 match fs::rename(src, dst) {
                     Ok(()) => {
                         if src.is_dir() || dst.is_dir() {
@@ -527,7 +590,7 @@ impl Ctx<'_> {
                 if *replace {
                     self.clear_for_replace(dst)?;
                 }
-                make_link(src, dst)?;
+                make_link(src, &self.settle(dst, false))?;
                 self.p.items_done.fetch_add(1, Ordering::Relaxed);
                 if self.moving {
                     fs::remove_file(src)?;
@@ -565,7 +628,12 @@ impl Ctx<'_> {
         let part = part_path(dst);
         let _ = fs::remove_file(&part);
         let mut counted = 0u64;
+        let slow: u64 = if cfg!(debug_assertions) { std::env::var("YILE_SLOW_COPY").ok().and_then(|v| v.parse().ok()).unwrap_or(0) } else { 0 };
         let result = copy_contents(src, &part, size, &mut |bytes| {
+            if slow > 0 {
+                // Development builds only (YILE_SLOW_COPY=ms per chunk): copies slow enough to look at the jobs window.
+                std::thread::sleep(std::time::Duration::from_millis(slow));
+            }
             counted += bytes;
             self.p.add_done(bytes);
             self.p.wait_if_paused()
@@ -577,10 +645,7 @@ impl Ctx<'_> {
             if got != want {
                 return Err(io::Error::other(format!("the copy came out {got} bytes instead of {want}")));
             }
-            if exists(dst) {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something with that name appeared meanwhile"));
-            }
-            fs::rename(&part, dst)
+            fs::rename(&part, self.settle(dst, false))
         });
         if result.is_err() {
             let _ = fs::remove_file(&part);
@@ -593,6 +658,16 @@ impl Ctx<'_> {
         }
         result
     }
+}
+
+/// Something took the name since the plan was made (another program, another Yile window): this one is kept
+/// beside it under a free name rather than overwriting it or giving up.
+fn settle(dst: &Path, is_dir: bool) -> PathBuf {
+    if !exists(dst) {
+        return dst.to_path_buf();
+    }
+    let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    free_name(dst.parent().unwrap_or(Path::new("")), &name, is_dir, &HashSet::new())
 }
 
 pub fn part_path(dst: &Path) -> PathBuf {
@@ -916,7 +991,8 @@ mod tests {
         let errors = Mutex::new(Vec::new());
         let replaced = Mutex::new(Vec::new());
         let p = Progress::default();
-        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced };
+        let aside = Mutex::new(Vec::new());
+        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, moved_aside: &aside };
         let dir = plan.steps.remove(0);
         ctx.step(&dir).unwrap();
         run_parallel(&plan.steps, &ctx);
@@ -925,6 +1001,46 @@ mod tests {
             assert_eq!(fs::read_to_string(root.join(format!("d/src/f{i}.txt"))).unwrap(), format!("{i}"));
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_name_taken_meanwhile_is_kept_beside_it() {
+        let root = temp("meanwhile");
+        fs::write(root.join("f.txt"), b"new").unwrap();
+        fs::create_dir(root.join("d")).unwrap();
+        let errors = Mutex::new(Vec::new());
+        let replaced = Mutex::new(Vec::new());
+        let p = Progress::default();
+        let aside = Mutex::new(Vec::new());
+        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, moved_aside: &aside };
+        // Planned when d/f.txt didn't exist; then something else put one there.
+        fs::write(root.join("d/f.txt"), b"theirs").unwrap();
+        ctx.step(&Step::File { src: root.join("f.txt"), dst: root.join("d/f.txt"), size: 3, replace: false }).unwrap();
+        assert_eq!(fs::read(root.join("d/f.txt")).unwrap(), b"theirs");
+        assert_eq!(fs::read(root.join("d/f (2).txt")).unwrap(), b"new");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn jobs_to_one_drive_take_turns() {
+        let a = Progress::default();
+        let first = DriveTurn::wait("test-drive-q", &a).unwrap();
+        let b = std::sync::Arc::new(Progress::default());
+        let b2 = b.clone();
+        let waiter = std::thread::spawn(move || DriveTurn::wait("test-drive-q", &b2).is_some());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(b.phase(), phase::QUEUED);
+        // Another drive doesn't wait.
+        assert!(DriveTurn::wait("test-drive-other", &Progress::default()).is_some());
+        drop(first);
+        assert!(waiter.join().unwrap());
+        // Cancelled while waiting: gives up its place.
+        let hold = DriveTurn::wait("test-drive-q", &a).unwrap();
+        let c = Progress::default();
+        c.cancel.store(true, Ordering::Relaxed);
+        assert!(DriveTurn::wait("test-drive-q", &c).is_none());
+        drop(hold);
+        assert!(!DRIVE_QUEUE.lock().unwrap().iter().any(|(d, _)| d == "test-drive-q"));
     }
 
     #[cfg(unix)]
@@ -949,7 +1065,8 @@ mod tests {
         let errors = Mutex::new(Vec::new());
         let replaced = Mutex::new(Vec::new());
         let p = Progress::default();
-        let ctx = Ctx { p: &p, moving: true, errors: &errors, replaced: &replaced };
+        let aside = Mutex::new(Vec::new());
+        let ctx = Ctx { p: &p, moving: true, errors: &errors, replaced: &replaced, moved_aside: &aside };
         ctx.rename_fallback(&root.join("src"), &root.join("d/src")).unwrap();
         assert!(!root.join("src").exists());
         assert_eq!(fs::read(root.join("d/src/in/f")).unwrap(), b"f");

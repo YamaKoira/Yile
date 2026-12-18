@@ -26,6 +26,8 @@ pub enum Glyph {
     Search,
     /// Three dots: more (things that didn't fit).
     More,
+    Pause,
+    Play,
 }
 
 pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
@@ -97,6 +99,13 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
         Glyph::Plus => {
             line(vec![v(-0.3, 0.0), v(0.3, 0.0)]);
             line(vec![v(0.0, -0.3), v(0.0, 0.3)]);
+        }
+        Glyph::Pause => {
+            line(vec![v(-0.12, -0.24), v(-0.12, 0.24)]);
+            line(vec![v(0.12, -0.24), v(0.12, 0.24)]);
+        }
+        Glyph::Play => {
+            line(vec![v(-0.16, -0.26), v(0.24, 0.0), v(-0.16, 0.26), v(-0.16, -0.26)]);
         }
         Glyph::Close => {
             line(vec![v(-0.24, -0.24), v(0.24, 0.24)]);

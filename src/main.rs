@@ -9,6 +9,7 @@ mod files;
 mod fontfix;
 mod foldericons;
 mod instance;
+mod jobs;
 mod launch;
 mod loose;
 mod wallpaper;

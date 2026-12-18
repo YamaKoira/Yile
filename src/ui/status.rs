@@ -15,7 +15,7 @@ fn grouped(n: usize) -> String {
     out
 }
 
-pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, shreds: &[std::sync::Arc<crate::progress::Progress>], copies: &[std::sync::Arc<crate::progress::Progress>], cmds: &mut Vec<Cmd>) {
+pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, shreds: &[std::sync::Arc<crate::progress::Progress>], cmds: &mut Vec<Cmd>) {
     ui.horizontal_centered(|ui| {
         ui.add_space(10.0);
         let l = &pane.listing;
@@ -62,23 +62,6 @@ pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, 
                 for p in shreds {
                     p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-            }
-        } else if let Some(p) = copies.first() {
-            let f = p.fraction();
-            let label = p.label.lock().map(|l| l.clone()).unwrap_or_default();
-            let items = format!("{} / {}", p.items_done.load(Ordering::Relaxed), p.items_total.load(Ordering::Relaxed));
-            let more = if copies.len() > 1 { format!(" (+{})", copies.len() - 1) } else { String::new() };
-            let text = match p.phase() {
-                crate::progress::phase::PLANNING => format!("{label}{more}: looking at the files…"),
-                _ => format!("{label}{more} {:.0}%  ·  {items}", f * 100.0),
-            };
-            ui.add(eframe::egui::ProgressBar::new(f).desired_width(240.0).text(text));
-            let paused = p.paused.load(Ordering::Relaxed);
-            if ui.small_button(if paused { "Resume" } else { "Pause" }).clicked() {
-                p.paused.store(!paused, Ordering::Relaxed);
-            }
-            if ui.small_button("Cancel").clicked() {
-                p.cancel.store(true, Ordering::Relaxed);
             }
         } else if ops_running > 0 {
             ui.label(RichText::new("Working…").small().weak());

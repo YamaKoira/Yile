@@ -65,6 +65,9 @@ pub struct OpResult {
     pub cancelled: bool,
     /// Copy engine: exactly where each top-level item went, (from, to). Undo uses this instead of guessing by name.
     pub moved: Option<Vec<(PathBuf, PathBuf)>>,
+    /// Copy engine: the job in the jobs window, and every item that failed (with why).
+    pub job: Option<u64>,
+    pub errors: Vec<(PathBuf, String)>,
 }
 
 fn is_inside(dir: &Path, folder: &Path) -> bool {

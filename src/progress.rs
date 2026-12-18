@@ -8,7 +8,6 @@ pub mod phase {
     /// Looking at what's to be copied (sizes, names that already exist).
     pub const PLANNING: u8 = 0;
     /// Waiting for another job writing to the same drive.
-    #[allow(dead_code)] // the per-drive queue (0.8.1)
     pub const QUEUED: u8 = 1;
     pub const RUNNING: u8 = 2;
     /// Waiting for you to decide about files that already exist.

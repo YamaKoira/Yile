@@ -28,6 +28,9 @@ pub struct BarState<'a> {
     pub active_index: usize,
     /// Split view: where the divider between the panes is (last frame), so the two bars split above it.
     pub divider_x: Option<f32>,
+    /// The jobs button (copy engine): hidden unless something has been running a while.
+    pub jobs: crate::jobs::ButtonState,
+    pub jobs_open: bool,
 }
 
 /// Width of the filter field when open.
@@ -94,7 +97,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         let views_small = 8.0 + 18.0 + 4.0 + 12.0 + 6.0;
         let gaps = 6.0 + 4.0 + 4.0 + 4.0 + 10.0;
         let avail = ui.available_width();
-        let need = |views: f32| filter_w + views + BTN * 2.0 + gaps;
+        let jobs_w = if st.jobs == crate::jobs::ButtonState::Hidden { 0.0 } else { BTN + 4.0 };
+        let need = |views: f32| filter_w + jobs_w + views + BTN * 2.0 + gaps;
         let (views_w, overflow) = if avail - need(views_full) >= MIN_PATH {
             (Some(views_full), false)
         } else if avail - need(views_small) >= MIN_PATH {
@@ -102,7 +106,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         } else {
             (None, true)
         };
-        let right_w = if overflow { filter_w + BTN * 2.0 + gaps } else { need(views_w.unwrap_or(0.0)) };
+        let right_w = if overflow { filter_w + jobs_w + BTN * 2.0 + gaps } else { need(views_w.unwrap_or(0.0)) };
         let path_w = (avail - right_w).max(MIN_PATH);
         if let Some(other) = st.other {
             // Split view: one bar per pane, split above the panes' divider when it fits.
@@ -142,6 +146,11 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
 
         filter_box(ui, pane, st.filter_focus, cmds, filter_open, filter_closing, filter_w);
         ui.add_space(4.0);
+        // Jobs sit right of the filter: the filter grows to the left, so this button never moves.
+        if st.jobs != crate::jobs::ButtonState::Hidden {
+            crate::ui::jobs_view::button(ui, st.jobs, st.jobs_open, cmds);
+            ui.add_space(4.0);
+        }
         if let Some(w) = views_w {
             views_button(ui, pane, cmds, w, w >= views_full);
         }
