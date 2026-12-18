@@ -166,6 +166,8 @@ pub struct Settings {
     pub jobs_auto_show: bool,
     /// Copy engine: Replace sends the old file to Yile's trash (off: it's deleted).
     pub replace_to_trash: bool,
+    /// Copy engine: the jobs button is always in the toolbar (otherwise only while something runs or just ran).
+    pub jobs_always_show: bool,
 }
 
 impl Default for Settings {
@@ -211,6 +213,7 @@ impl Default for Settings {
             copy_engine: false,
             jobs_auto_show: true,
             replace_to_trash: true,
+            jobs_always_show: false,
         }
     }
 }

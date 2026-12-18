@@ -48,6 +48,14 @@ pub struct JobEnd {
     pub errors: Vec<(PathBuf, String)>,
 }
 
+/// The window closed with jobs still running ("Finish in background"): nobody can answer conflicts any more, so
+/// names that already exist are kept side by side (nothing overwritten, nothing skipped).
+static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_background() {
+    BACKGROUND.store(true, Ordering::Relaxed);
+}
+
 /// Conflicts waiting for an answer: the worker puts them here and waits; the jobs window answers them one by one.
 #[derive(Default)]
 pub struct Ask {
@@ -88,6 +96,10 @@ impl Ask {
         }
         wake();
         loop {
+            if BACKGROUND.load(Ordering::Relaxed) {
+                *self.inner.lock().unwrap() = AskInner::default();
+                return Some(vec![Resolution::KeepBoth; list.len()]);
+            }
             std::thread::sleep(Duration::from_millis(100));
             if p.cancelled() {
                 return None;
@@ -128,7 +140,15 @@ impl Job {
     }
 
     /// "Copying 3 items to Pictures" / "Copied 3 items to Pictures"
+    #[cfg(test)]
     pub fn title(&self) -> String {
+        let (a, b, c) = self.title_parts();
+        format!("{a}{b}{c}")
+    }
+
+    /// The title in three parts: before the name, the name (or "3 items"), after it. Only the name gets shortened
+    /// when the window is too narrow.
+    pub fn title_parts(&self) -> (String, String, String) {
         let verb = match (self.kind, self.running()) {
             (JobKind::Copy, true) => "Copying",
             (JobKind::Copy, false) => "Copied",
@@ -139,14 +159,19 @@ impl Job {
             (JobKind::Download, true) => "Downloading",
             (JobKind::Download, false) => "Downloaded",
         };
+        let (open, name, close) = match self.what.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+            Some(n) => ("\"", n.to_owned(), "\""),
+            None => ("", self.what.clone(), ""),
+        };
         let dest = self.dest_name();
-        if self.kind == JobKind::Download && !dest.is_empty() {
-            format!("{verb} {} into {dest}", self.what)
+        let tail = if self.kind == JobKind::Download && !dest.is_empty() {
+            format!("{close} into {dest}")
         } else if dest.is_empty() || self.kind == JobKind::Shred {
-            format!("{verb} {}", self.what)
+            close.to_owned()
         } else {
-            format!("{verb} {} to {dest}", self.what)
-        }
+            format!("{close} to {dest}")
+        };
+        (format!("{verb} {open}"), name, tail)
     }
 
     /// Bytes per second over the last few seconds (None until there's enough to tell).
@@ -221,6 +246,8 @@ pub struct Jobs {
     unseen_failure: bool,
     /// Jobs whose conflicts already opened the window by themselves (once is enough).
     popped: HashSet<u64>,
+    /// The window opened by itself (for conflicts): it closes again once they're answered.
+    auto_opened: bool,
 }
 
 impl Jobs {
@@ -289,13 +316,46 @@ impl Jobs {
 
     pub fn toggle(&mut self) {
         self.open = !self.open;
+        self.auto_opened = false;
         if self.open {
             self.unseen_failure = false;
         }
     }
 
-    /// Once per frame: speed samples and what the button looks like.
-    pub fn tick(&mut self) -> ButtonState {
+    pub fn close(&mut self) {
+        self.open = false;
+        self.auto_opened = false;
+    }
+
+    /// Opened by itself for conflicts ("Automatically show for conflicts").
+    pub fn open_for_conflicts(&mut self) {
+        if !self.open {
+            self.toggle();
+            self.auto_opened = true;
+        }
+    }
+
+    /// Seconds since the last job ended (for the check mark drawing itself).
+    pub fn done_for(&self) -> f32 {
+        self.last_end.map(|t| t.elapsed().as_secs_f32()).unwrap_or(10.0)
+    }
+
+    /// Once per frame: speed samples and what the button looks like. `always`: Settings → "Always show the jobs
+    /// button" (it never hides; idle it's the plain transfers icon).
+    pub fn tick(&mut self, always: bool) -> ButtonState {
+        // The window opened by itself for conflicts: shut again once nothing waits for you any more.
+        if self.auto_opened && self.open && !self.list.iter().any(Job::waiting_for_you) {
+            self.close();
+        }
+        let state = self.state();
+        if always && state == ButtonState::Hidden {
+            ButtonState::Idle { failed: false }
+        } else {
+            state
+        }
+    }
+
+    fn state(&mut self) -> ButtonState {
         let now = Instant::now();
         for j in self.list.iter_mut().filter(|j| j.running()) {
             j.sample(now);
@@ -362,9 +422,9 @@ mod tests {
     fn quick_jobs_never_show_the_button() {
         let mut jobs = Jobs::default();
         let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), Arc::default(), &[PathBuf::from("/a/x.txt")], Some("/b".into()));
-        assert_eq!(jobs.tick(), ButtonState::Hidden);
+        assert_eq!(jobs.tick(false), ButtonState::Hidden);
         assert!(!jobs.finish(id, JobEnd { text: "Copied".into(), cancelled: false, errors: vec![] }));
-        assert_eq!(jobs.tick(), ButtonState::Hidden);
+        assert_eq!(jobs.tick(false), ButtonState::Hidden);
         assert_eq!(jobs.list[0].title(), "Copied \"x.txt\" to b");
     }
 
@@ -376,13 +436,13 @@ mod tests {
         p.done.store(25, Ordering::Relaxed);
         let id = jobs.add(JobKind::Move, p, Arc::default(), &[PathBuf::from("a"), PathBuf::from("b")], None);
         jobs.list[0].started -= SHOW_AFTER;
-        assert_eq!(jobs.tick(), ButtonState::Running(0.25));
+        assert_eq!(jobs.tick(false), ButtonState::Running(0.25));
         assert!(jobs.finish(id, JobEnd { text: "Moved".into(), cancelled: false, errors: vec![] }));
-        assert_eq!(jobs.tick(), ButtonState::Done);
+        assert_eq!(jobs.tick(false), ButtonState::Done);
         jobs.last_end = Some(Instant::now() - CHECK_FOR);
-        assert_eq!(jobs.tick(), ButtonState::Idle { failed: false });
+        assert_eq!(jobs.tick(false), ButtonState::Idle { failed: false });
         jobs.last_end = Some(Instant::now() - LINGER);
-        assert_eq!(jobs.tick(), ButtonState::Hidden);
+        assert_eq!(jobs.tick(false), ButtonState::Hidden);
     }
 
     #[test]
@@ -390,14 +450,14 @@ mod tests {
         let mut jobs = Jobs::default();
         let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), Arc::default(), &[PathBuf::from("a")], None);
         jobs.finish(id, JobEnd { text: "x".into(), cancelled: false, errors: vec![("a".into(), "denied".into())] });
-        assert_eq!(jobs.tick(), ButtonState::Idle { failed: true });
+        assert_eq!(jobs.tick(false), ButtonState::Idle { failed: true });
         jobs.toggle();
         jobs.toggle();
-        assert_eq!(jobs.tick(), ButtonState::Hidden);
+        assert_eq!(jobs.tick(false), ButtonState::Hidden);
         let p = Arc::new(Progress::default());
         p.set_phase(phase::CONFLICTS);
         jobs.add(JobKind::Copy, p, Arc::default(), &[PathBuf::from("a")], None);
-        assert_eq!(jobs.tick(), ButtonState::Attention);
+        assert_eq!(jobs.tick(false), ButtonState::Attention);
         assert!(jobs.wants_attention());
         assert!(jobs.take_new_attention());
         assert!(!jobs.take_new_attention());
@@ -426,6 +486,25 @@ mod tests {
             g.answer(Resolution::Skip);
         }
         assert_eq!(t.join().unwrap(), Some(vec![Resolution::KeepBoth, Resolution::Skip]));
+    }
+
+    #[test]
+    fn always_shows_when_asked_and_closes_after_conflicts_only_if_it_opened_by_itself() {
+        let mut jobs = Jobs::default();
+        assert_eq!(jobs.tick(true), ButtonState::Idle { failed: false });
+        let p = Arc::new(Progress::default());
+        p.set_phase(phase::CONFLICTS);
+        jobs.add(JobKind::Copy, p.clone(), Arc::default(), &[PathBuf::from("a")], None);
+        jobs.open_for_conflicts();
+        assert!(jobs.open);
+        p.set_phase(phase::RUNNING);
+        jobs.tick(false);
+        assert!(!jobs.open, "answered: closes again");
+        p.set_phase(phase::CONFLICTS);
+        jobs.toggle();
+        p.set_phase(phase::RUNNING);
+        jobs.tick(false);
+        assert!(jobs.open, "opened by hand: stays");
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub struct OpResult {
     pub errors: Vec<(PathBuf, String)>,
     /// Copy engine: what else to say ("2 skipped, 1 was already there").
     pub note: Option<String>,
+    /// Copy engine: what Replace sent to Yile's trash, (where it was, where it is in the trash), for Ctrl+Z.
+    pub replaced: Vec<(PathBuf, PathBuf)>,
 }
 
 fn is_inside(dir: &Path, folder: &Path) -> bool {

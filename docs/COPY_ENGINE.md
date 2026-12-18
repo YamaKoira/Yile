@@ -46,7 +46,16 @@ time within 2 s, same bytes) skipped without asking, Replace → Yile's trash (s
 window when names already exist" (on, once per job). Closing Yile cancels running copies so no part file stays.
 **0.8.3 done**: with the engine on, Shred (`JobKind::Shred`, no pause) and URL-drop downloads (`JobKind::Download`,
 `urldrop::download_with` polls the growing file: bytes so far + speed, no percentage; Cancel kills curl) are jobs.
-Engine off: both behave exactly as before (status bar / toasts). Next: real use, then out of Experimental, then Versions.
+Engine off: both behave exactly as before (status bar / toasts).
+**0.8.4** (Yama's first test round): moving onto an identical file removes the original; Ctrl+Z after Replace brings
+the replaced file back from the trash (`followups` in app.rs: the restore starts once the undo op is done); planning
+lists each existing destination folder once instead of one look per file (`walk_with`), shows "N so far" while
+looking, and compares candidate-identical files in their own phase (`phase::COMPARING`, both files read at once);
+"Always show the jobs button" setting; the window closes again after conflicts if it opened by itself; closing
+Yile during jobs asks: Finish in background (window hides, process quits when done, `--tab` hand-offs open a new
+window meanwhile) / Cancel and quit / Don't quit; button slides in/out, window drops down, check mark draws itself;
+long names in the jobs window are cut by the end/middle setting and never run under the buttons; middle cut keeps
+the 5 characters before the extension everywhere. Next: real use, then out of Experimental, then Versions.
 Planned before that (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 

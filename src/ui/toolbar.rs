@@ -31,6 +31,10 @@ pub struct BarState<'a> {
     /// The jobs button (copy engine): hidden unless something has been running a while.
     pub jobs: crate::jobs::ButtonState,
     pub jobs_open: bool,
+    /// How far the button has slid in (0..1).
+    pub jobs_t: f32,
+    /// Seconds since the last job ended (the check mark draws itself).
+    pub jobs_done_for: f32,
 }
 
 /// Width of the filter field when open.
@@ -97,7 +101,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         let views_small = 8.0 + 18.0 + 4.0 + 12.0 + 6.0;
         let gaps = 6.0 + 4.0 + 4.0 + 4.0 + 10.0;
         let avail = ui.available_width();
-        let jobs_w = if st.jobs == crate::jobs::ButtonState::Hidden { 0.0 } else { BTN + 4.0 };
+        let jobs_w = (BTN + 4.0) * st.jobs_t;
         let need = |views: f32| filter_w + jobs_w + views + BTN * 2.0 + gaps;
         let (views_w, overflow) = if avail - need(views_full) >= MIN_PATH {
             (Some(views_full), false)
@@ -147,9 +151,9 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         filter_box(ui, pane, st.filter_focus, cmds, filter_open, filter_closing, filter_w);
         ui.add_space(4.0);
         // Jobs sit right of the filter: the filter grows to the left, so this button never moves.
-        if st.jobs != crate::jobs::ButtonState::Hidden {
-            crate::ui::jobs_view::button(ui, st.jobs, st.jobs_open, cmds);
-            ui.add_space(4.0);
+        if st.jobs_t > 0.0 {
+            crate::ui::jobs_view::button(ui, st.jobs, st.jobs_t, st.jobs_done_for, st.jobs_open, cmds);
+            ui.add_space(4.0 * st.jobs_t);
         }
         if let Some(w) = views_w {
             views_button(ui, pane, cmds, w, w >= views_full);

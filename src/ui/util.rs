@@ -52,6 +52,10 @@ pub fn text_elided_centered(p: &Painter, top_center: Pos2, max_w: f32, text: &st
 
 static MIDDLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+pub fn middle_ellipsis() -> bool {
+    MIDDLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn set_ellipsis(style: Ellipsis) {
     MIDDLE.store(style == Ellipsis::Middle, std::sync::atomic::Ordering::Relaxed);
 }
@@ -74,7 +78,8 @@ pub fn shorten_middle(p: &Painter, text: &str, max_w: f32, font: &FontId) -> Str
     }
     let chars: Vec<char> = text.chars().collect();
     let ext_len = text.rfind('.').map(|i| text[i..].chars().count()).filter(|n| *n <= 8).unwrap_or(0);
-    let tail_len = (ext_len + 2).clamp(3, chars.len() / 2);
+    // The extension plus the 5 characters before it stay: "a very long na…ame (2).png", not "…2).png".
+    let tail_len = (ext_len + 5).clamp(3, chars.len() / 2);
     let tail: String = chars[chars.len() - tail_len..].iter().collect();
     let (mut lo, mut hi) = (0usize, chars.len().saturating_sub(tail_len));
     while lo < hi {

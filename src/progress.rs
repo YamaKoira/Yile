@@ -13,6 +13,8 @@ pub mod phase {
     /// Waiting for you to decide about files that already exist.
     pub const CONFLICTS: u8 = 3;
     pub const DONE: u8 = 4;
+    /// Comparing files that are already there with the incoming ones (identical ones aren't asked about).
+    pub const COMPARING: u8 = 5;
 }
 
 /// Shared between a long-running worker and the status bar.

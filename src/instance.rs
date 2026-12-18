@@ -51,11 +51,22 @@ pub fn incoming() -> Vec<PathBuf> {
     INCOMING.get().and_then(|m| m.lock().ok().map(|rx| rx.try_iter().collect())).unwrap_or_default()
 }
 
+/// This Yile has no window any more (finishing copies in the background): paths handed to it open in a new window.
+static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn go_background() {
+    BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn deliver(bytes: &[u8], tx: &Sender<PathBuf>) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim();
     if text.is_empty() {
         return true;
+    }
+    if BACKGROUND.load(std::sync::atomic::Ordering::Relaxed) {
+        // `yile <path>` opens a window of its own (and selects the file, if it is one).
+        return std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(text).spawn()).is_ok();
     }
     let ok = tx.send(PathBuf::from(text)).is_ok();
     if let Some(w) = WAKE.get() {

@@ -36,11 +36,13 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         });
     }
 
-    let jobs_state = app.jobs.tick();
-    if jobs_state != crate::jobs::ButtonState::Hidden {
+    let jobs_state = app.jobs.tick(app.settings.jobs_always_show && app.settings.copy_engine);
+    if jobs_state != crate::jobs::ButtonState::Hidden && app.jobs.any_running() || matches!(jobs_state, crate::jobs::ButtonState::Done) {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
     let jobs_open = app.jobs.open;
+    let jobs_t = jobs_view::reveal(ctx, jobs_state);
+    let jobs_done_for = app.jobs.done_for();
     egui::Panel::top("toolbar").exact_size(46.0).show(root, |ui| {
         let split = app.ws.tab().panes.len() > 1;
         let in_trash = crate::trash::is_trash_dir(&app.ws.pane().dir);
@@ -53,7 +55,7 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             (true, _) => (&mut right[0], left.first()),
             _ => (&mut left[0], None),
         };
-        let st = toolbar::BarState { drives: &drive_points, path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, other, active_index, divider_x, jobs: jobs_state, jobs_open };
+        let st = toolbar::BarState { drives: &drive_points, path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, other, active_index, divider_x, jobs: jobs_state, jobs_open, jobs_t, jobs_done_for };
         toolbar::show(ui, pane, st, cmds, &mut app.drag);
     });
 

@@ -63,33 +63,70 @@ impl Conflict {
         }
     }
 
-    /// Two files with the same size, the same modified time (within FAT's 2 s) and the same bytes: copying this one
-    /// would change nothing, so it's skipped without asking.
-    fn identical(&self) -> bool {
+    /// Same size and the same modified time (within FAT's 2 s): worth comparing the bytes.
+    fn maybe_identical(&self) -> bool {
         if self.src_dir || self.dst_dir || self.src_size != self.dst_size {
             return false;
         }
-        let close = match (self.src_time, self.dst_time) {
+        match (self.src_time, self.dst_time) {
             (Some(a), Some(b)) => a.duration_since(b).or_else(|_| b.duration_since(a)).map(|d| d.as_secs() <= 2).unwrap_or(false),
             _ => false,
-        };
-        close && same_bytes(&self.src, &self.dst).unwrap_or(false)
+        }
     }
+
 }
 
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+/// Compares two files byte for byte. The second one is read on its own thread at the same time, so two drives are
+/// read side by side instead of one after the other. `on_bytes(n)` hears progress (n bytes of each file); false stops
+/// (counts as different).
+fn same_bytes(a: &Path, b: &Path, on_bytes: &mut dyn FnMut(u64) -> bool) -> io::Result<bool> {
+    const CHUNK: usize = 4 << 20;
     let (mut fa, mut fb) = (fs::File::open(a)?, fs::File::open(b)?);
-    let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
-    loop {
-        let n = read_full(&mut fa, &mut ba)?;
-        let m = read_full(&mut fb, &mut bb)?;
-        if n != m || ba[..n] != bb[..m] {
-            return Ok(false);
-        }
-        if n == 0 {
-            return Ok(true);
-        }
-    }
+    let (tx, rx) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(2);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let stop = &stop;
+        scope.spawn(move || loop {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut buf = vec![0u8; CHUNK];
+            let r = read_full(&mut fb, &mut buf).map(|n| {
+                buf.truncate(n);
+                buf
+            });
+            let end = matches!(&r, Ok(v) if v.is_empty()) || r.is_err();
+            if tx.send(r).is_err() || end {
+                return;
+            }
+        });
+        let mut buf = vec![0u8; CHUNK];
+        let result = loop {
+            let n = match read_full(&mut fa, &mut buf) {
+                Ok(n) => n,
+                Err(e) => break Err(e),
+            };
+            let other = match rx.recv() {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => break Err(e),
+                Err(_) => break Ok(false),
+            };
+            if other[..] != buf[..n] {
+                break Ok(false);
+            }
+            if n == 0 {
+                break Ok(true);
+            }
+            if !on_bytes(n as u64) {
+                break Ok(false);
+            }
+        };
+        stop.store(true, Ordering::Relaxed);
+        // Unblock the reader if it's waiting to send.
+        while rx.try_recv().is_ok() {}
+        drop(rx);
+        result
+    })
 }
 
 fn read_full(f: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {
@@ -132,8 +169,10 @@ pub struct Outcome {
     pub skipped: usize,
     /// Skipped because the same file was already there.
     pub identical: usize,
-    /// Old files that Replace sent to the trash (where they are now).
-    pub replaced: Vec<PathBuf>,
+    /// Move: originals of those identical files, removed (the move was as good as done).
+    pub originals_removed: usize,
+    /// Old files that Replace sent to the trash: (where it was, where it is in the trash now).
+    pub replaced: Vec<(PathBuf, PathBuf)>,
     /// Top-level items that arrived under a new name in the destination: (where it came from, where it is now).
     /// Not folders merged into ones that were already there (those can't be taken back out cleanly).
     pub arrived: Vec<(PathBuf, PathBuf)>,
@@ -146,10 +185,11 @@ impl Outcome {
         if self.skipped > 0 {
             parts.push(format!("{} skipped", self.skipped));
         }
+        let gone = if self.originals_removed > 0 { ", originals removed" } else { "" };
         match self.identical {
             0 => {}
-            1 => parts.push("1 was already there (identical)".to_owned()),
-            n => parts.push(format!("{n} were already there (identical)")),
+            1 => parts.push(format!("1 was already there (identical{gone})")),
+            n => parts.push(format!("{n} were already there (identical{gone})")),
         }
         if !self.replaced.is_empty() {
             parts.push(format!("{} replaced (old ones in the trash)", self.replaced.len()));
@@ -253,14 +293,24 @@ fn same_volume(src: &Path, dest_dir: &Path) -> bool {
 impl Plan {
     /// Copy (or cross-drive move) of `src` to `dst`, walking folders.
     fn walk(&mut self, src: &Path, dst: &Path, moving: bool, p: &Progress) {
+        match fs::symlink_metadata(src) {
+            Ok(md) => self.walk_with(src, md, dst, None, moving, p),
+            Err(e) => self.errors.push((src.to_path_buf(), e.to_string())),
+        }
+    }
+
+    /// `md` is `src`'s own metadata (from the folder listing: free on Windows). `dst_known`: None = look, Some(None)
+    /// = surely not there (its folder is being made by this job), Some(Some(md)) = there (from the folder listing).
+    /// Only folders that already exist get listed, once each, instead of one look per file: that's what kept
+    /// "Looking at the files…" slow on big folders.
+    fn walk_with(&mut self, src: &Path, md: fs::Metadata, dst: &Path, dst_known: Option<Option<fs::Metadata>>, moving: bool, p: &Progress) {
         if p.cancelled() {
             return;
         }
-        let md = match fs::symlink_metadata(src) {
-            Ok(m) => m,
-            Err(e) => return self.errors.push((src.to_path_buf(), e.to_string())),
+        let dst_md = match dst_known {
+            Some(known) => known,
+            None => fs::symlink_metadata(dst).ok(),
         };
-        let dst_md = fs::symlink_metadata(dst).ok();
         let ft = md.file_type();
         let is_dir = ft.is_dir() && !ft.is_symlink();
         let idx = self.steps.len();
@@ -284,6 +334,11 @@ impl Plan {
             self.bytes += md.len();
             self.files += 1;
         }
+        // What's been found so far shows while looking ("Looking at the files… 12 345 files, 80 GiB").
+        if self.steps.len() % 64 == 0 {
+            p.items_total.store(self.files, Ordering::Relaxed);
+            p.total.store(self.bytes, Ordering::Relaxed);
+        }
         self.reserved.insert(dst.to_path_buf());
         // Folder into folder = merge (no question); anything else that's already there is a conflict.
         let merging = is_dir && dst_md.as_ref().is_some_and(|m| m.is_dir());
@@ -292,20 +347,35 @@ impl Plan {
                 self.conflicts.push((idx, Conflict::new(src, dst, &md, dm)));
             }
         }
-        if is_dir {
-            if moving {
-                self.src_dirs.push(src.to_path_buf());
-            }
-            match fs::read_dir(src) {
-                Ok(rd) => {
-                    let mut kids: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
-                    kids.sort();
-                    for name in kids {
-                        self.walk(&src.join(&name), &dst.join(&name), moving, p);
+        if !is_dir {
+            return;
+        }
+        if moving {
+            self.src_dirs.push(src.to_path_buf());
+        }
+        // What's in the destination folder: nothing if this job makes it, one listing if it's already there.
+        let there: Option<std::collections::HashMap<std::ffi::OsString, fs::Metadata>> = if merging {
+            Some(fs::read_dir(dst).map(|rd| rd.flatten().filter_map(|e| Some((e.file_name(), e.metadata().ok()?))).collect()).unwrap_or_default())
+        } else {
+            None
+        };
+        match fs::read_dir(src) {
+            Ok(rd) => {
+                let mut kids: Vec<(std::ffi::OsString, Option<fs::Metadata>)> = rd.flatten().map(|e| (e.file_name(), e.metadata().ok())).collect();
+                kids.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, kmd) in kids {
+                    let (from, to) = (src.join(&name), dst.join(&name));
+                    let known = match &there {
+                        Some(map) => Some(map.get(&name).cloned()),
+                        None => Some(None),
+                    };
+                    match kmd {
+                        Some(kmd) => self.walk_with(&from, kmd, &to, known, moving, p),
+                        None => self.walk(&from, &to, moving, p),
                     }
                 }
-                Err(e) => self.errors.push((src.to_path_buf(), e.to_string())),
             }
+            Err(e) => self.errors.push((src.to_path_buf(), e.to_string())),
         }
     }
 
@@ -449,10 +519,36 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
         p.set_phase(phase::DONE);
         return out;
     }
+    let mut identical_srcs: Vec<PathBuf> = Vec::new();
     if !plan.conflicts.is_empty() {
-        // Identical files are skipped without asking; only real differences are put to you.
-        let auto: Vec<bool> = plan.conflicts.iter().map(|(_, c)| !p.cancelled() && c.identical()).collect();
+        // Identical files are skipped without asking; only real differences are put to you. Candidates (same size
+        // and time) are compared byte for byte first, with their own progress ("Checking files that are there…").
+        let maybe: Vec<bool> = plan.conflicts.iter().map(|(_, c)| c.maybe_identical()).collect();
+        let check_bytes: u64 = plan.conflicts.iter().zip(&maybe).filter(|(_, m)| **m).map(|((_, c), _)| c.src_size).sum();
+        if check_bytes > 0 {
+            p.set_phase(phase::COMPARING);
+            p.done.store(0, Ordering::Relaxed);
+            p.total.store(check_bytes, Ordering::Relaxed);
+        }
+        let auto: Vec<bool> = plan
+            .conflicts
+            .iter()
+            .zip(&maybe)
+            .map(|((_, c), m)| *m && !p.cancelled() && same_bytes(&c.src, &c.dst, &mut |n| {
+                p.add_done(n);
+                !p.cancelled()
+            })
+            .unwrap_or(false))
+            .collect();
+        p.done.store(0, Ordering::Relaxed);
+        if p.cancelled() {
+            out.cancelled = true;
+            p.set_phase(phase::DONE);
+            return out;
+        }
         out.identical = auto.iter().filter(|a| **a).count();
+        // Moving onto an identical file: the move is as good as done, so the original goes (bytes compared above).
+        identical_srcs = plan.conflicts.iter().zip(&auto).filter(|(_, a)| **a).map(|((_, c), _)| c.src.clone()).collect();
         let ask: Vec<Conflict> = plan.conflicts.iter().zip(&auto).filter(|(_, a)| !**a).map(|((_, c), _)| c.clone()).collect();
         let answers = if ask.is_empty() {
             Some(Vec::new())
@@ -517,6 +613,12 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
         i += 1;
     }
     if moving && !p.cancelled() {
+        for src in &identical_srcs {
+            match remove_file_forced(src) {
+                Ok(()) => out.originals_removed += 1,
+                Err(e) => ctx.fail(src, &e),
+            }
+        }
         // Source folders that are empty now (everything inside moved): gone. Ones still holding something stay.
         for d in &plan.src_dirs {
             let _ = fs::remove_dir(d);
@@ -603,7 +705,7 @@ struct Ctx<'a> {
     p: &'a Progress,
     moving: bool,
     errors: &'a Mutex<Vec<(PathBuf, String)>>,
-    replaced: &'a Mutex<Vec<PathBuf>>,
+    replaced: &'a Mutex<Vec<(PathBuf, PathBuf)>>,
     /// (planned name, the free name it got instead)
     moved_aside: &'a Mutex<Vec<(PathBuf, PathBuf)>>,
     replace_to_trash: bool,
@@ -642,8 +744,8 @@ impl Ctx<'_> {
         }
         match crate::trash::move_to_trash(&[dst.to_path_buf()]) {
             Ok(v) => {
-                if let Ok(mut r) = self.replaced.lock() {
-                    r.extend(v);
+                if let (Ok(mut r), Some(stored)) = (self.replaced.lock(), v.into_iter().next()) {
+                    r.push((dst.to_path_buf(), stored));
                 }
                 Ok(())
             }
@@ -1135,6 +1237,47 @@ mod tests {
         assert_eq!((out.identical, out.skipped), (1, 0));
         assert_eq!(fs::read(root.join("dst/src/diff.txt")).unwrap(), b"new");
         assert!(!root.join("dst/src/diff (2).txt").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn moving_onto_an_identical_file_removes_the_original_and_replace_remembers_where_the_old_one_went() {
+        let root = temp("moveident");
+        fs::create_dir_all(root.join("a/f")).unwrap();
+        fs::create_dir_all(root.join("b/f")).unwrap();
+        fs::write(root.join("a/f/same.bin"), vec![7u8; (9 << 20) + 3]).unwrap();
+        fs::copy(root.join("a/f/same.bin"), root.join("b/f/same.bin")).unwrap();
+        let t = fs::metadata(root.join("a/f/same.bin")).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(root.join("b/f/same.bin")).unwrap().set_times(fs::FileTimes::new().set_modified(t)).unwrap();
+        // Same size and time but different bytes: still asked about.
+        fs::write(root.join("a/f/differs.txt"), b"aaaa").unwrap();
+        fs::write(root.join("b/f/differs.txt"), b"bbbb").unwrap();
+        let t2 = fs::metadata(root.join("a/f/differs.txt")).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(root.join("b/f/differs.txt")).unwrap().set_times(fs::FileTimes::new().set_modified(t2)).unwrap();
+        let out = run(&req(OpKind::Move, vec![root.join("a/f")], &root.join("b")), &Progress::default(), Options { replace_to_trash: false }, &mut |c: &[Conflict]| {
+            assert_eq!(c.len(), 1);
+            Some(vec![Resolution::Skip])
+        });
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert_eq!((out.identical, out.originals_removed, out.skipped), (1, 1, 1));
+        assert!(!root.join("a/f/same.bin").exists());
+        assert!(root.join("a/f/differs.txt").exists(), "skipped stays");
+        assert!(out.note().unwrap().contains("originals removed"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn comparing_stops_at_the_first_difference() {
+        let root = temp("compare");
+        fs::write(root.join("x"), vec![1u8; 10 << 20]).unwrap();
+        let mut y = vec![1u8; 10 << 20];
+        y[(10 << 20) - 1] = 2;
+        fs::write(root.join("y"), &y).unwrap();
+        assert!(!same_bytes(&root.join("x"), &root.join("y"), &mut |_| true).unwrap());
+        assert!(same_bytes(&root.join("x"), &root.join("x"), &mut |_| true).unwrap());
+        fs::write(root.join("empty1"), b"").unwrap();
+        fs::write(root.join("empty2"), b"").unwrap();
+        assert!(same_bytes(&root.join("empty1"), &root.join("empty2"), &mut |_| true).unwrap());
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -441,6 +441,7 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.add_enabled_ui(s.copy_engine, |ui| {
                 ui.checkbox(&mut s.jobs_auto_show, "Automatically show the jobs window when names already exist");
                 ui.checkbox(&mut s.replace_to_trash, "Replace sends the old file to Yile's trash (otherwise it's deleted)");
+                ui.checkbox(&mut s.jobs_always_show, "Always show the jobs button (otherwise only while something runs, or just ran)");
             });
             ui.add_space(8.0);
             ui.heading("About");
