@@ -4,11 +4,14 @@
 //! [`SHOW_AFTER`] (one timestamp check per frame), so quick copies never flash it. Each Yile window is its own process:
 //! a window only knows the jobs it started.
 
-use crate::progress::{phase, Progress};
+use crate::{
+    files::engine::{Conflict, Resolution},
+    progress::{phase, Progress},
+};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::PathBuf,
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::Ordering, Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -34,8 +37,64 @@ pub struct JobEnd {
     pub errors: Vec<(PathBuf, String)>,
 }
 
+/// Conflicts waiting for an answer: the worker puts them here and waits; the jobs window answers them one by one.
+#[derive(Default)]
+pub struct Ask {
+    pub inner: Mutex<AskInner>,
+}
+
+#[derive(Default)]
+pub struct AskInner {
+    pub conflicts: Vec<Conflict>,
+    pub answers: Vec<Option<Resolution>>,
+    /// The one being shown.
+    pub current: usize,
+    /// "Do the same for the rest".
+    pub same_for_rest: bool,
+    /// All answered.
+    pub done: bool,
+}
+
+impl AskInner {
+    /// Answers the current conflict (and, with "the same for the rest", all after it).
+    pub fn answer(&mut self, r: Resolution) {
+        let n = self.conflicts.len();
+        let upto = if self.same_for_rest { n } else { (self.current + 1).min(n) };
+        for a in self.answers.iter_mut().take(upto).skip(self.current) {
+            *a = Some(r);
+        }
+        self.current = upto;
+        self.done = self.current >= n;
+    }
+}
+
+impl Ask {
+    /// Worker side: shows `list` and waits for every answer. None if the job was cancelled meanwhile.
+    pub fn ask(&self, list: &[Conflict], p: &Progress, wake: &dyn Fn()) -> Option<Vec<Resolution>> {
+        {
+            let mut g = self.inner.lock().unwrap();
+            *g = AskInner { conflicts: list.to_vec(), answers: vec![None; list.len()], ..Default::default() };
+        }
+        wake();
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            if p.cancelled() {
+                return None;
+            }
+            let mut g = self.inner.lock().unwrap();
+            if g.done {
+                let answers = g.answers.iter().map(|a| a.unwrap_or(Resolution::KeepBoth)).collect();
+                *g = AskInner::default();
+                return Some(answers);
+            }
+        }
+    }
+}
+
 pub struct Job {
     pub id: u64,
+    /// Conflicts to answer (copy engine).
+    pub ask: Arc<Ask>,
     pub kind: JobKind,
     pub progress: Arc<Progress>,
     /// "3 items" or the one item's name.
@@ -138,16 +197,18 @@ pub struct Jobs {
     last_end: Option<Instant>,
     /// A failed job that hasn't been looked at keeps the button around.
     unseen_failure: bool,
+    /// Jobs whose conflicts already opened the window by themselves (once is enough).
+    popped: HashSet<u64>,
 }
 
 impl Jobs {
-    pub fn add(&mut self, kind: JobKind, progress: Arc<Progress>, sources: &[PathBuf], dest: Option<PathBuf>) -> u64 {
+    pub fn add(&mut self, kind: JobKind, progress: Arc<Progress>, ask: Arc<Ask>, sources: &[PathBuf], dest: Option<PathBuf>) -> u64 {
         self.next_id += 1;
         let what = match sources {
             [one] => one.file_name().map(|n| format!("\"{}\"", n.to_string_lossy())).unwrap_or_else(|| "1 item".into()),
             many => format!("{} items", many.len()),
         };
-        self.list.push(Job { id: self.next_id, kind, progress, what, dest, started: Instant::now(), ended: None, end: None, samples: VecDeque::new() });
+        self.list.push(Job { id: self.next_id, ask, kind, progress, what, dest, started: Instant::now(), ended: None, end: None, samples: VecDeque::new() });
         self.next_id
     }
 
@@ -246,9 +307,18 @@ impl Jobs {
     }
 
     /// A conflict is waiting and the window isn't open yet.
-    #[allow(dead_code)] // "Automatically show for conflicts" (0.8.2)
+    #[cfg(test)]
     pub fn wants_attention(&self) -> bool {
         self.list.iter().any(Job::waiting_for_you)
+    }
+
+    /// "Automatically show for conflicts": true once for each job that starts waiting for you.
+    pub fn take_new_attention(&mut self) -> bool {
+        let mut new = false;
+        for j in self.list.iter().filter(|j| j.waiting_for_you()) {
+            new |= self.popped.insert(j.id);
+        }
+        new
     }
 }
 
@@ -269,7 +339,7 @@ mod tests {
     #[test]
     fn quick_jobs_never_show_the_button() {
         let mut jobs = Jobs::default();
-        let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), &[PathBuf::from("/a/x.txt")], Some("/b".into()));
+        let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), Arc::default(), &[PathBuf::from("/a/x.txt")], Some("/b".into()));
         assert_eq!(jobs.tick(), ButtonState::Hidden);
         assert!(!jobs.finish(id, JobEnd { text: "Copied".into(), cancelled: false, errors: vec![] }));
         assert_eq!(jobs.tick(), ButtonState::Hidden);
@@ -282,7 +352,7 @@ mod tests {
         let p = Arc::new(Progress::default());
         p.total.store(100, Ordering::Relaxed);
         p.done.store(25, Ordering::Relaxed);
-        let id = jobs.add(JobKind::Move, p, &[PathBuf::from("a"), PathBuf::from("b")], None);
+        let id = jobs.add(JobKind::Move, p, Arc::default(), &[PathBuf::from("a"), PathBuf::from("b")], None);
         jobs.list[0].started -= SHOW_AFTER;
         assert_eq!(jobs.tick(), ButtonState::Running(0.25));
         assert!(jobs.finish(id, JobEnd { text: "Moved".into(), cancelled: false, errors: vec![] }));
@@ -296,7 +366,7 @@ mod tests {
     #[test]
     fn a_failed_quick_job_stays_until_looked_at_and_conflicts_pulse_at_once() {
         let mut jobs = Jobs::default();
-        let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), &[PathBuf::from("a")], None);
+        let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), Arc::default(), &[PathBuf::from("a")], None);
         jobs.finish(id, JobEnd { text: "x".into(), cancelled: false, errors: vec![("a".into(), "denied".into())] });
         assert_eq!(jobs.tick(), ButtonState::Idle { failed: true });
         jobs.toggle();
@@ -304,17 +374,44 @@ mod tests {
         assert_eq!(jobs.tick(), ButtonState::Hidden);
         let p = Arc::new(Progress::default());
         p.set_phase(phase::CONFLICTS);
-        jobs.add(JobKind::Copy, p, &[PathBuf::from("a")], None);
+        jobs.add(JobKind::Copy, p, Arc::default(), &[PathBuf::from("a")], None);
         assert_eq!(jobs.tick(), ButtonState::Attention);
         assert!(jobs.wants_attention());
+        assert!(jobs.take_new_attention());
+        assert!(!jobs.take_new_attention());
+    }
+
+    #[test]
+    fn answers_one_by_one_or_the_same_for_the_rest() {
+        let c = |n: &str| Conflict { src: n.into(), dst: n.into(), src_dir: false, dst_dir: false, src_size: 0, dst_size: 0, src_time: None, dst_time: None };
+        let mut a = AskInner { conflicts: vec![c("a"), c("b"), c("c")], answers: vec![None; 3], ..Default::default() };
+        a.answer(Resolution::Skip);
+        assert_eq!((a.current, a.done), (1, false));
+        a.same_for_rest = true;
+        a.answer(Resolution::Replace);
+        assert!(a.done);
+        assert_eq!(a.answers, [Some(Resolution::Skip), Some(Resolution::Replace), Some(Resolution::Replace)]);
+        // The worker side returns them in order.
+        let ask = Arc::new(Ask::default());
+        let p = Arc::new(Progress::default());
+        let (ask2, p2) = (ask.clone(), p.clone());
+        let t = std::thread::spawn(move || ask2.ask(&[c("x"), c("y")], &p2, &|| {}));
+        std::thread::sleep(Duration::from_millis(150));
+        {
+            let mut g = ask.inner.lock().unwrap();
+            assert_eq!(g.conflicts.len(), 2);
+            g.answer(Resolution::KeepBoth);
+            g.answer(Resolution::Skip);
+        }
+        assert_eq!(t.join().unwrap(), Some(vec![Resolution::KeepBoth, Resolution::Skip]));
     }
 
     #[test]
     fn keeps_the_last_five_finished() {
         let mut jobs = Jobs::default();
-        let running = jobs.add(JobKind::Copy, Arc::new(Progress::default()), &[], None);
+        let running = jobs.add(JobKind::Copy, Arc::new(Progress::default()), Arc::default(), &[], None);
         for _ in 0..8 {
-            let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), &[], None);
+            let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), Arc::default(), &[], None);
             jobs.finish(id, JobEnd { text: String::new(), cancelled: false, errors: vec![] });
         }
         assert_eq!(jobs.list.len(), 6);

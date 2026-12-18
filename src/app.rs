@@ -420,13 +420,15 @@ impl YileApp {
         } else {
             None
         };
+        let ask: Arc<crate::jobs::Ask> = Arc::default();
         let job = match (&progress, engine) {
             (Some(p), true) => {
                 let kind = if req.kind == OpKind::Move { crate::jobs::JobKind::Move } else { crate::jobs::JobKind::Copy };
-                Some(self.jobs.add(kind, p.clone(), &req.sources, req.dest.clone()))
+                Some(self.jobs.add(kind, p.clone(), ask.clone(), &req.sources, req.dest.clone()))
             }
             _ => None,
         };
+        let opts = crate::files::engine::Options { replace_to_trash: self.settings.replace_to_trash };
         let (tx, wake, hwnd) = (self.op_tx.clone(), self.wake.clone(), self.hwnd);
         let _ = std::thread::Builder::new().name("yile-op".into()).spawn(move || {
             // Thumbnails let go of what this moves, copies or deletes first (and keep away from what arrives), so
@@ -435,20 +437,26 @@ impl YileApp {
             if let Some(d) = &req.dest {
                 hands.extend(req.sources.iter().filter_map(|s| s.file_name()).map(|n| d.join(n)));
             }
-            let _hands_off = crate::thumbs::let_go(hands);
+            let hands_off = std::cell::RefCell::new(Some(crate::thumbs::let_go(hands.clone())));
             let names = |d: &std::path::Path| -> HashSet<std::ffi::OsString> { std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default() };
             let mut cancelled = false;
             let mut moved = None;
             let mut errors = Vec::new();
+            let mut note = None;
             let (error, created) = if req.kind.is_yile_trash_op() {
                 match crate::files::ops::run_trash_op(&req, progress.as_deref()) {
                     Ok(v) => (None, v),
                     Err(e) => (Some(e), Vec::new()),
                 }
             } else if let (true, Some(p)) = (engine, progress.as_deref()) {
-                // Until conflicts get their own place in the jobs window, names that exist are kept side by side
-                // ("name (2)"): nothing is overwritten or skipped without asking.
-                let out = crate::files::engine::run(&req, p, &mut |c| Some(vec![crate::files::engine::Resolution::KeepBoth; c.len()]));
+                // Names that already exist are asked about in the jobs window (the worker waits for the answers).
+                let out = crate::files::engine::run(&req, p, opts, &mut |c| {
+                    // While you decide, the window shows thumbnails of both files: thumbnails may touch them now.
+                    hands_off.borrow_mut().take();
+                    let answers = ask.ask(c, p, &*wake);
+                    *hands_off.borrow_mut() = Some(crate::thumbs::let_go(hands.clone()));
+                    answers
+                });
                 cancelled = out.cancelled;
                 let created: Vec<PathBuf> = out.arrived.iter().map(|(_, to)| to.clone()).collect();
                 if req.kind == OpKind::Move {
@@ -461,6 +469,7 @@ impl YileApp {
                     moved = Some(out.arrived.clone());
                 }
                 let text = out.error_text(req.kind);
+                note = out.note();
                 errors = out.errors;
                 (text, created)
             } else {
@@ -498,7 +507,7 @@ impl YileApp {
             for dir in &touched {
                 crate::loose::recheck(dir);
             }
-            let _ = tx.send(OpResult { request: req, error, created, cancelled, moved, job, errors });
+            let _ = tx.send(OpResult { request: req, error, created, cancelled, moved, job, errors, note });
             wake();
         });
     }
@@ -607,6 +616,10 @@ impl YileApp {
                 } else {
                     r.error.clone().unwrap_or_else(|| format!("{verb} {n} item(s)"))
                 };
+                let text = match &r.note {
+                    Some(note) if !r.cancelled => format!("{text}  ·  {note}"),
+                    _ => text,
+                };
                 shown_in_jobs = self.jobs.finish(id, crate::jobs::JobEnd { text, cancelled: r.cancelled, errors: r.errors.clone() });
             }
             if r.cancelled {
@@ -636,6 +649,10 @@ impl YileApp {
                         OpKind::Merge => "Folders merged".to_owned(),
                     };
                     if !shown_in_jobs {
+                        let msg = match &r.note {
+                            Some(note) => format!("{msg}  ·  {note}"),
+                            None => msg,
+                        };
                         self.toast(msg, false);
                     }
                 }
@@ -643,6 +660,10 @@ impl YileApp {
             for p in self.ws.tab_mut().panes.iter_mut() {
                 p.mark_changed(now);
             }
+        }
+        // "Automatically show for conflicts": a job that waits for you opens the window (once per job).
+        if self.jobs.take_new_attention() && self.settings.jobs_auto_show && !self.jobs.open {
+            self.jobs.toggle();
         }
         while let Ok((d, t)) = self.drives_rx.try_recv() {
             self.drives = d;
@@ -2685,6 +2706,16 @@ impl eframe::App for YileApp {
             self.sidebar.save();
         }
         crate::config::write_json("folder_views.json", &self.view_mem);
+        // Copies still running when the window closes: cancelled, so the file being copied doesn't stay behind as a
+        // .ycopy-part (finished files stay). Waits a moment for them to clean up.
+        let running: Vec<Arc<Progress>> = self.jobs.list.iter().filter(|j| j.running()).map(|j| j.progress.clone()).collect();
+        for p in &running {
+            p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && running.iter().any(|p| p.phase() != crate::progress::phase::DONE) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

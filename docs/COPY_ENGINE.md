@@ -40,6 +40,10 @@ Status: **0.8.0 done** (engine core: `src/files/engine.rs`; conflicts are kept s
 per-drive queue `engine::DriveTurn` (taken *before* planning, so a queued job sees what the one before it left).
 A name that turns up after planning (another program / Yile window) is kept beside it ("name (2)"), never overwritten.
 `YILE_SLOW_COPY=<ms per chunk>` slows copies in debug builds, for looking at the window.
+**0.8.2 done**: conflicts in the jobs window (`jobs::Ask`: the worker waits, the window answers one at a time with
+"do the same for the other N"), both files side by side (thumbnail, size, date, "newer"), identical files (same size,
+time within 2 s, same bytes) skipped without asking, Replace → Yile's trash (setting), "Automatically show the jobs
+window when names already exist" (on, once per job). Closing Yile cancels running copies so no part file stays.
 Planned before that (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 

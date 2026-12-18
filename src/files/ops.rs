@@ -68,6 +68,8 @@ pub struct OpResult {
     /// Copy engine: the job in the jobs window, and every item that failed (with why).
     pub job: Option<u64>,
     pub errors: Vec<(PathBuf, String)>,
+    /// Copy engine: what else to say ("2 skipped, 1 was already there").
+    pub note: Option<String>,
 }
 
 fn is_inside(dir: &Path, folder: &Path) -> bool {

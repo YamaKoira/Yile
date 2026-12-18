@@ -2,6 +2,7 @@
 
 use crate::{
     cmd::Cmd,
+    files::engine::Resolution,
     jobs::{format_secs, ButtonState, Job, Jobs},
     progress::phase,
     ui::{glyphs::Glyph, theme, util::format_size, widgets::icon_button_id},
@@ -89,7 +90,7 @@ fn arc(p: &egui::Painter, c: egui::Pos2, r: f32, a0: f32, a1: f32, stroke: Strok
 }
 
 /// The jobs window under the button: running jobs, then the last few finished ones.
-pub fn window(ctx: &egui::Context, jobs: &mut Jobs, cmds: &mut Vec<Cmd>) {
+pub fn window(ctx: &egui::Context, jobs: &mut Jobs, mut thumbs: Option<&mut crate::thumbs::Thumbs>, cmds: &mut Vec<Cmd>) {
     if !jobs.open {
         return;
     }
@@ -115,7 +116,7 @@ pub fn window(ctx: &egui::Context, jobs: &mut Jobs, cmds: &mut Vec<Cmd>) {
                 // Newest first.
                 for (i, job) in jobs.list.iter().rev().enumerate() {
                     ui.push_id(job.id, |ui| {
-                        if let Some(id) = job_row(ui, job, cmds) {
+                        if let Some(id) = job_row(ui, job, &mut thumbs, cmds) {
                             remove = Some(id);
                         }
                     });
@@ -151,7 +152,7 @@ pub fn window(ctx: &egui::Context, jobs: &mut Jobs, cmds: &mut Vec<Cmd>) {
 }
 
 /// One job. Returns its id when its ✕ (remove from the list) was clicked.
-fn job_row(ui: &mut Ui, job: &Job, cmds: &mut Vec<Cmd>) -> Option<u64> {
+fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumbs>, cmds: &mut Vec<Cmd>) -> Option<u64> {
     let p = &job.progress;
     let mut removed = None;
     ui.horizontal(|ui| {
@@ -190,7 +191,10 @@ fn job_row(ui: &mut Ui, job: &Job, cmds: &mut Vec<Cmd>) -> Option<u64> {
         let (line, bar) = match p.phase() {
             phase::PLANNING => ("Looking at the files…".to_owned(), None),
             phase::QUEUED => ("Waiting for another copy to the same drive to finish".to_owned(), None),
-            phase::CONFLICTS => ("Waiting for you: some names already exist".to_owned(), None),
+            phase::CONFLICTS => {
+                let n = job.ask.inner.lock().map(|g| g.conflicts.len()).unwrap_or(0);
+                (if n == 1 { "Waiting for you: 1 name already exists".to_owned() } else { format!("Waiting for you: {n} names already exist") }, None)
+            }
             _ if p.cancelled() => ("Cancelling…".to_owned(), Some(f)),
             _ => {
                 let items = format!("{} of {} files", p.items_done.load(Ordering::Relaxed), p.items_total.load(Ordering::Relaxed));
@@ -220,6 +224,9 @@ fn job_row(ui: &mut Ui, job: &Job, cmds: &mut Vec<Cmd>) -> Option<u64> {
         }
         let col = if p.phase() == phase::CONFLICTS { attention_color() } else { ui.visuals().weak_text_color() };
         ui.label(RichText::new(line).small().color(col));
+        if p.phase() == phase::CONFLICTS {
+            conflict_card(ui, job, thumbs);
+        }
         let current = p.current.lock().map(|c| c.clone()).unwrap_or_default();
         if !current.is_empty() && p.phase() == phase::RUNNING {
             ui.add(egui::Label::new(RichText::new(current).small().weak()).truncate());
@@ -234,8 +241,10 @@ fn job_row(ui: &mut Ui, job: &Job, cmds: &mut Vec<Cmd>) -> Option<u64> {
         };
         let took = job.ended.map(|e| e.duration_since(job.started).as_secs_f64()).unwrap_or(0.0);
         let mut line = end.text.clone();
-        if end.errors.is_empty() && !end.cancelled && took >= 1.0 {
-            line = format!("Done in {}", format_secs(took));
+        if end.errors.is_empty() && !end.cancelled {
+            // "Copied 3 item(s)  ·  1 skipped" -> "Done in 12 s  ·  1 skipped" (the title already says what).
+            let rest = line.split_once("  ·  ").map(|(_, r)| format!("  ·  {r}")).unwrap_or_default();
+            line = if took >= 1.0 { format!("Done in {}{rest}", format_secs(took)) } else { format!("Done{rest}") };
         }
         ui.label(RichText::new(line).small().color(col));
         if !end.errors.is_empty() {
@@ -251,4 +260,97 @@ fn job_row(ui: &mut Ui, job: &Job, cmds: &mut Vec<Cmd>) -> Option<u64> {
         }
     }
     removed
+}
+
+/// The conflict being decided: both files side by side, then Keep both / Replace / Skip.
+fn conflict_card(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumbs>) {
+    let Ok(mut g) = job.ask.inner.lock() else { return };
+    if g.done || g.current >= g.conflicts.len() {
+        return;
+    }
+    let (i, n) = (g.current, g.conflicts.len());
+    let c = g.conflicts[i].clone();
+    let v = ui.visuals().clone();
+    Frame::group(ui.style()).fill(v.faint_bg_color).stroke(Stroke::new(1.0, attention_color().gamma_multiply(0.6))).inner_margin(8.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let name = c.dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(&name).strong()).truncate()).on_hover_text(c.dst.display().to_string());
+            if n > 1 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} of {n}", i + 1)).small().weak()));
+            }
+        });
+        let newer = match (c.src_time, c.dst_time) {
+            (Some(a), Some(b)) if a > b => Some(true),
+            (Some(a), Some(b)) if a < b => Some(false),
+            _ => None,
+        };
+        ui.columns(2, |cols| {
+            side(&mut cols[0], "Already there", &c.dst, c.dst_dir, c.dst_size, c.dst_time, newer == Some(false), thumbs);
+            side(&mut cols[1], "Incoming", &c.src, c.src_dir, c.src_size, c.src_time, newer == Some(true), thumbs);
+        });
+        ui.add_space(4.0);
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            if ui.button("Keep both").on_hover_text("The incoming one gets a free name: \"name (2)\"").clicked() {
+                pick = Some(Resolution::KeepBoth);
+            }
+            if ui.button("Replace").on_hover_text("The one already there goes to Yile's trash (Settings can make it delete instead)").clicked() {
+                pick = Some(Resolution::Replace);
+            }
+            if ui.button("Skip").on_hover_text("Leave the one already there; don't copy this one").clicked() {
+                pick = Some(Resolution::Skip);
+            }
+        });
+        if n - i > 1 {
+            let rest = n - i - 1;
+            let label = if rest == 1 { "Do the same for the other one".to_owned() } else { format!("Do the same for the other {rest}") };
+            ui.checkbox(&mut g.same_for_rest, label);
+        }
+        if let Some(r) = pick {
+            g.answer(r);
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn side(ui: &mut Ui, label: &str, path: &std::path::Path, is_dir: bool, size: u64, time: Option<std::time::SystemTime>, newer: bool, thumbs: &mut Option<&mut crate::thumbs::Thumbs>) {
+    ui.label(RichText::new(label).small().weak());
+    let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = if is_dir { String::new() } else { crate::model::entry::ext_of(&name) };
+    let entry = crate::model::entry::FileEntry {
+        id: name.clone(),
+        key: name.to_lowercase(),
+        name,
+        path: path.to_path_buf(),
+        is_dir,
+        is_link: false,
+        hidden: false,
+        size,
+        modified: time,
+        ext: ext.clone(),
+        origin: None,
+        folder: None,
+    };
+    let thumb = if is_dir { None } else { thumbs.as_deref_mut().and_then(|t| t.get(&entry)) };
+    match thumb {
+        Some((tex, sz, alpha)) => {
+            let scale = (rect.width() / sz.x).min(rect.height() / sz.y);
+            let r = Rect::from_center_size(rect.center(), sz * scale);
+            ui.painter().image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(alpha));
+        }
+        None => crate::ui::fileicon::paint(ui.painter(), rect.shrink(8.0), crate::ui::fileicon::kind_of(&ext, is_dir), &ext, false),
+    }
+    if is_dir {
+        ui.label(RichText::new("Folder").small());
+    } else {
+        ui.label(RichText::new(format_size(size)).small());
+    }
+    let t = crate::ui::util::format_time(time);
+    if newer {
+        ui.label(RichText::new(format!("{t}  (newer)")).small().color(theme::accent(ui.visuals().dark_mode)));
+    } else {
+        ui.label(RichText::new(t).small().weak());
+    }
 }

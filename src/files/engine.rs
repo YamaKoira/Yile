@@ -30,21 +30,93 @@ pub enum Resolution {
     /// Copy under a free name: "name (2).ext".
     KeepBoth,
     /// The existing one goes to Yile's trash, the incoming one takes its place.
-    #[allow(dead_code)] // asked in the jobs window (0.8.2)
     Replace,
     /// Leave the existing one alone and don't copy this one.
-    #[allow(dead_code)] // asked in the jobs window (0.8.2)
     Skip,
 }
 
-/// A name that already exists in the destination.
+/// A name that already exists in the destination (with what the jobs window shows side by side).
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // shown side by side in the jobs window (0.8.2)
 pub struct Conflict {
     pub src: PathBuf,
     pub dst: PathBuf,
     pub src_dir: bool,
     pub dst_dir: bool,
+    pub src_size: u64,
+    pub dst_size: u64,
+    pub src_time: Option<std::time::SystemTime>,
+    pub dst_time: Option<std::time::SystemTime>,
+}
+
+impl Conflict {
+    fn new(src: &Path, dst: &Path, s: &fs::Metadata, d: &fs::Metadata) -> Self {
+        let is_dir = |m: &fs::Metadata| m.is_dir() && !m.file_type().is_symlink();
+        Conflict {
+            src: src.to_path_buf(),
+            dst: dst.to_path_buf(),
+            src_dir: is_dir(s),
+            dst_dir: is_dir(d),
+            src_size: s.len(),
+            dst_size: d.len(),
+            src_time: s.modified().ok(),
+            dst_time: d.modified().ok(),
+        }
+    }
+
+    /// Two files with the same size, the same modified time (within FAT's 2 s) and the same bytes: copying this one
+    /// would change nothing, so it's skipped without asking.
+    fn identical(&self) -> bool {
+        if self.src_dir || self.dst_dir || self.src_size != self.dst_size {
+            return false;
+        }
+        let close = match (self.src_time, self.dst_time) {
+            (Some(a), Some(b)) => a.duration_since(b).or_else(|_| b.duration_since(a)).map(|d| d.as_secs() <= 2).unwrap_or(false),
+            _ => false,
+        };
+        close && same_bytes(&self.src, &self.dst).unwrap_or(false)
+    }
+}
+
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    let (mut fa, mut fb) = (fs::File::open(a)?, fs::File::open(b)?);
+    let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    loop {
+        let n = read_full(&mut fa, &mut ba)?;
+        let m = read_full(&mut fb, &mut bb)?;
+        if n != m || ba[..n] != bb[..m] {
+            return Ok(false);
+        }
+        if n == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn read_full(f: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {
+    use std::io::Read;
+    let mut got = 0;
+    while got < buf.len() {
+        match f.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(got)
+}
+
+/// Settings the engine follows.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Replace sends the old file to Yile's trash (otherwise it's deleted).
+    pub replace_to_trash: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { replace_to_trash: true }
+    }
 }
 
 /// Decides about conflicts: gets all of them at once, answers one `Resolution` each, or `None` to cancel the job.
@@ -56,7 +128,10 @@ pub struct Outcome {
     /// Items that couldn't be copied or moved, with the reason.
     pub errors: Vec<(PathBuf, String)>,
     pub cancelled: bool,
+    /// Skipped because you chose Skip.
     pub skipped: usize,
+    /// Skipped because the same file was already there.
+    pub identical: usize,
     /// Old files that Replace sent to the trash (where they are now).
     pub replaced: Vec<PathBuf>,
     /// Top-level items that arrived under a new name in the destination: (where it came from, where it is now).
@@ -65,6 +140,23 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// "2 skipped · 1 was already there" (None when there's nothing to add).
+    pub fn note(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.skipped > 0 {
+            parts.push(format!("{} skipped", self.skipped));
+        }
+        match self.identical {
+            0 => {}
+            1 => parts.push("1 was already there (identical)".to_owned()),
+            n => parts.push(format!("{n} were already there (identical)")),
+        }
+        if !self.replaced.is_empty() {
+            parts.push(format!("{} replaced (old ones in the trash)", self.replaced.len()));
+        }
+        (!parts.is_empty()).then(|| parts.join("  ·  "))
+    }
+
     /// One line for a toast, or None when everything went fine.
     pub fn error_text(&self, kind: OpKind) -> Option<String> {
         let (first_path, first_err) = self.errors.first()?;
@@ -197,7 +289,7 @@ impl Plan {
         let merging = is_dir && dst_md.as_ref().is_some_and(|m| m.is_dir());
         if let Some(dm) = &dst_md {
             if !merging {
-                self.conflicts.push((idx, Conflict { src: src.into(), dst: dst.into(), src_dir: is_dir, dst_dir: dm.is_dir() }));
+                self.conflicts.push((idx, Conflict::new(src, dst, &md, dm)));
             }
         }
         if is_dir {
@@ -238,7 +330,7 @@ impl Plan {
             }
             Ok(dm) => {
                 self.steps.push(Step::Rename { src: src.into(), dst: dst.into(), replace: false });
-                self.conflicts.push((idx, Conflict { src: src.into(), dst: dst.into(), src_dir: is_dir, dst_dir: dm.is_dir() }));
+                self.conflicts.push((idx, Conflict::new(src, dst, &md, &dm)));
             }
             Err(_) => self.steps.push(Step::Rename { src: src.into(), dst: dst.into(), replace: false }),
         }
@@ -334,7 +426,7 @@ fn plan(req: &OpRequest, p: &Progress) -> Plan {
 }
 
 /// Runs a Copy or Move with the engine. `resolve` is asked about names that already exist (all at once).
-pub fn run(req: &OpRequest, p: &Progress, resolve: &mut Resolver) -> Outcome {
+pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver) -> Outcome {
     // One job at a time per drive. The turn comes before the plan, so the plan sees what the job before this one
     // left there (otherwise its files would turn up as "already there" halfway through). Same-drive moves are only
     // renames: they write no data and don't wait.
@@ -354,15 +446,29 @@ pub fn run(req: &OpRequest, p: &Progress, resolve: &mut Resolver) -> Outcome {
     let mut out = Outcome { errors: std::mem::take(&mut plan.errors), ..Default::default() };
     if p.cancelled() {
         out.cancelled = true;
+        p.set_phase(phase::DONE);
         return out;
     }
     if !plan.conflicts.is_empty() {
-        p.set_phase(phase::CONFLICTS);
-        let list: Vec<Conflict> = plan.conflicts.iter().map(|(_, c)| c.clone()).collect();
-        match resolve(&list) {
-            Some(d) if d.len() == list.len() => out.skipped = plan.apply(&d),
+        // Identical files are skipped without asking; only real differences are put to you.
+        let auto: Vec<bool> = plan.conflicts.iter().map(|(_, c)| !p.cancelled() && c.identical()).collect();
+        out.identical = auto.iter().filter(|a| **a).count();
+        let ask: Vec<Conflict> = plan.conflicts.iter().zip(&auto).filter(|(_, a)| !**a).map(|((_, c), _)| c.clone()).collect();
+        let answers = if ask.is_empty() {
+            Some(Vec::new())
+        } else {
+            p.set_phase(phase::CONFLICTS);
+            resolve(&ask)
+        };
+        match answers {
+            Some(d) if d.len() == ask.len() && !p.cancelled() => {
+                let mut d = d.into_iter();
+                let all: Vec<Resolution> = auto.iter().map(|a| if *a { Resolution::Skip } else { d.next().unwrap_or(Resolution::KeepBoth) }).collect();
+                out.skipped = plan.apply(&all).saturating_sub(out.identical);
+            }
             _ => {
                 out.cancelled = true;
+                p.set_phase(phase::DONE);
                 return out;
             }
         }
@@ -375,7 +481,7 @@ pub fn run(req: &OpRequest, p: &Progress, resolve: &mut Resolver) -> Outcome {
     let errors = Mutex::new(std::mem::take(&mut out.errors));
     let replaced = Mutex::new(Vec::new());
     let moved_aside = Mutex::new(Vec::new());
-    let ctx = Ctx { p, moving, errors: &errors, replaced: &replaced, moved_aside: &moved_aside };
+    let ctx = Ctx { p, moving, errors: &errors, replaced: &replaced, moved_aside: &moved_aside, replace_to_trash: opts.replace_to_trash };
     let steps = &plan.steps;
     // Folders that were there before (merges), so they aren't reported as new arrivals.
     let existed_before: HashSet<PathBuf> = steps.iter().filter(|s| matches!(s, Step::Dir { .. }) && req.sources.iter().any(|r| r == s.src())).map(|s| s.dst().to_path_buf()).filter(|d| d.is_dir()).collect();
@@ -500,6 +606,7 @@ struct Ctx<'a> {
     replaced: &'a Mutex<Vec<PathBuf>>,
     /// (planned name, the free name it got instead)
     moved_aside: &'a Mutex<Vec<(PathBuf, PathBuf)>>,
+    replace_to_trash: bool,
 }
 
 fn cancelled_err() -> io::Error {
@@ -524,10 +631,14 @@ impl Ctx<'_> {
         }
     }
 
-    /// Replace: the old item goes to Yile's trash first, so a wrong Replace can be undone from there.
+    /// Replace: the old item goes to Yile's trash first, so a wrong Replace can be undone from there (or, with that
+    /// turned off in Settings, is deleted).
     fn clear_for_replace(&self, dst: &Path) -> io::Result<()> {
         if !exists(dst) {
             return Ok(());
+        }
+        if !self.replace_to_trash {
+            return super::ops::remove_any(dst);
         }
         match crate::trash::move_to_trash(&[dst.to_path_buf()]) {
             Ok(v) => {
@@ -810,7 +921,7 @@ mod tests {
         fs::write(root.join("src/a/b/two.bin"), vec![2u8; 5 << 20]).unwrap();
         fs::create_dir_all(root.join("dst")).unwrap();
         let p = Progress::new("Copying");
-        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &p, &mut never);
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &p, Options::default(), &mut never);
         assert!(out.errors.is_empty() && !out.cancelled, "{out:?}");
         assert_eq!(fs::read(root.join("dst/src/a/b/two.bin")).unwrap().len(), 5 << 20);
         assert_eq!(fs::read(root.join("dst/src/one.txt")).unwrap(), vec![1u8; 3000]);
@@ -843,7 +954,7 @@ mod tests {
         let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         fs::File::options().write(true).open(root.join("f")).unwrap().set_times(fs::FileTimes::new().set_modified(old)).unwrap();
         fs::create_dir(root.join("d")).unwrap();
-        run(&req(OpKind::Copy, vec![root.join("f")], &root.join("d")), &Progress::default(), &mut never);
+        run(&req(OpKind::Copy, vec![root.join("f")], &root.join("d")), &Progress::default(), Options::default(), &mut never);
         assert_eq!(fs::metadata(root.join("d/f")).unwrap().modified().unwrap(), old);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -852,10 +963,10 @@ mod tests {
     fn same_folder_copy_gets_a_free_name_and_move_there_does_nothing() {
         let root = temp("inplace");
         fs::write(root.join("a.txt"), b"1").unwrap();
-        let out = run(&req(OpKind::Copy, vec![root.join("a.txt")], &root), &Progress::default(), &mut never);
+        let out = run(&req(OpKind::Copy, vec![root.join("a.txt")], &root), &Progress::default(), Options::default(), &mut never);
         assert!(out.errors.is_empty());
         assert_eq!(fs::read(root.join("a (2).txt")).unwrap(), b"1");
-        run(&req(OpKind::Move, vec![root.join("a.txt")], &root), &Progress::default(), &mut never);
+        run(&req(OpKind::Move, vec![root.join("a.txt")], &root), &Progress::default(), Options::default(), &mut never);
         assert!(root.join("a.txt").exists());
         fs::remove_dir_all(&root).unwrap();
     }
@@ -868,7 +979,7 @@ mod tests {
         fs::write(root.join("src/f/y.txt"), b"y").unwrap();
         fs::create_dir_all(root.join("dst/f/sub")).unwrap();
         fs::write(root.join("dst/f/sub/z.txt"), b"z").unwrap();
-        let out = run(&req(OpKind::Move, vec![root.join("src/f")], &root.join("dst")), &Progress::default(), &mut never);
+        let out = run(&req(OpKind::Move, vec![root.join("src/f")], &root.join("dst")), &Progress::default(), Options::default(), &mut never);
         assert!(out.errors.is_empty(), "{out:?}");
         assert!(!root.join("src/f").exists());
         for f in ["dst/f/sub/x.txt", "dst/f/sub/z.txt", "dst/f/y.txt"] {
@@ -890,7 +1001,7 @@ mod tests {
         fs::write(root.join("dst/src/dir/inner.txt"), b"old inner").unwrap();
         let mut asked = Vec::new();
         let p = Progress::default();
-        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &p, &mut |c: &[Conflict]| {
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &p, Options::default(), &mut |c: &[Conflict]| {
             asked = c.iter().map(|c| c.dst.file_name().unwrap().to_string_lossy().into_owned()).collect();
             Some(c.iter().map(|c| if c.dst.ends_with("skip.txt") { Resolution::Skip } else { Resolution::KeepBoth }).collect())
         });
@@ -914,7 +1025,7 @@ mod tests {
         fs::write(root.join("src/thing/a.txt"), b"a").unwrap();
         fs::create_dir_all(root.join("dst")).unwrap();
         fs::write(root.join("dst/thing"), b"a file in the way").unwrap();
-        let out = run(&req(OpKind::Copy, vec![root.join("src/thing")], &root.join("dst")), &Progress::default(), &mut |c: &[Conflict]| {
+        let out = run(&req(OpKind::Copy, vec![root.join("src/thing")], &root.join("dst")), &Progress::default(), Options::default(), &mut |c: &[Conflict]| {
             assert!(c[0].src_dir && !c[0].dst_dir);
             Some(vec![Resolution::KeepBoth])
         });
@@ -931,7 +1042,7 @@ mod tests {
         fs::create_dir_all(root.join("dst")).unwrap();
         fs::write(root.join("x/same.txt"), b"x").unwrap();
         fs::write(root.join("y/same.txt"), b"y").unwrap();
-        let out = run(&req(OpKind::Copy, vec![root.join("x/same.txt"), root.join("y/same.txt")], &root.join("dst")), &Progress::default(), &mut never);
+        let out = run(&req(OpKind::Copy, vec![root.join("x/same.txt"), root.join("y/same.txt")], &root.join("dst")), &Progress::default(), Options::default(), &mut never);
         assert!(out.errors.is_empty());
         assert_eq!(fs::read(root.join("dst/same.txt")).unwrap(), b"x");
         assert_eq!(fs::read(root.join("dst/same (2).txt")).unwrap(), b"y");
@@ -945,11 +1056,11 @@ mod tests {
         fs::create_dir(root.join("d")).unwrap();
         let p = Progress::default();
         p.cancel.store(true, Ordering::Relaxed);
-        let out = run(&req(OpKind::Copy, vec![root.join("big")], &root.join("d")), &p, &mut never);
+        let out = run(&req(OpKind::Copy, vec![root.join("big")], &root.join("d")), &p, Options::default(), &mut never);
         assert!(out.cancelled);
         assert_eq!(fs::read_dir(root.join("d")).unwrap().count(), 0);
         fs::write(root.join("d/big"), b"old").unwrap();
-        let out = run(&req(OpKind::Copy, vec![root.join("big")], &root.join("d")), &Progress::default(), &mut |_: &[Conflict]| None);
+        let out = run(&req(OpKind::Copy, vec![root.join("big")], &root.join("d")), &Progress::default(), Options::default(), &mut |_: &[Conflict]| None);
         assert!(out.cancelled);
         assert_eq!(fs::read(root.join("d/big")).unwrap(), b"old");
         assert_eq!(fs::read_dir(root.join("d")).unwrap().count(), 1);
@@ -961,7 +1072,7 @@ mod tests {
         let root = temp("itself");
         fs::create_dir_all(root.join("a/b")).unwrap();
         fs::write(root.join("c.txt"), b"c").unwrap();
-        let out = run(&req(OpKind::Copy, vec![root.join("a"), root.join("c.txt")], &root.join("a/b")), &Progress::default(), &mut never);
+        let out = run(&req(OpKind::Copy, vec![root.join("a"), root.join("c.txt")], &root.join("a/b")), &Progress::default(), Options::default(), &mut never);
         assert_eq!(out.errors.len(), 1);
         assert!(root.join("a/b/c.txt").exists());
         assert!(out.error_text(OpKind::Copy).unwrap().contains("into itself"));
@@ -973,7 +1084,7 @@ mod tests {
         let root = temp("errors");
         fs::create_dir_all(root.join("d")).unwrap();
         fs::write(root.join("ok.txt"), b"ok").unwrap();
-        let out = run(&req(OpKind::Copy, vec![root.join("missing.txt"), root.join("ok.txt")], &root.join("d")), &Progress::default(), &mut never);
+        let out = run(&req(OpKind::Copy, vec![root.join("missing.txt"), root.join("ok.txt")], &root.join("d")), &Progress::default(), Options::default(), &mut never);
         assert_eq!(out.errors.len(), 1);
         assert!(root.join("d/ok.txt").exists());
         fs::remove_dir_all(&root).unwrap();
@@ -992,7 +1103,7 @@ mod tests {
         let replaced = Mutex::new(Vec::new());
         let p = Progress::default();
         let aside = Mutex::new(Vec::new());
-        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, moved_aside: &aside };
+        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, moved_aside: &aside, replace_to_trash: true };
         let dir = plan.steps.remove(0);
         ctx.step(&dir).unwrap();
         run_parallel(&plan.steps, &ctx);
@@ -1000,6 +1111,30 @@ mod tests {
         for i in 0..50 {
             assert_eq!(fs::read_to_string(root.join(format!("d/src/f{i}.txt"))).unwrap(), format!("{i}"));
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn identical_files_are_skipped_without_asking_and_replace_trashes_the_old_one() {
+        let root = temp("identical");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("dst/src")).unwrap();
+        fs::write(root.join("src/same.txt"), b"same").unwrap();
+        fs::write(root.join("src/diff.txt"), b"new").unwrap();
+        fs::copy(root.join("src/same.txt"), root.join("dst/src/same.txt")).unwrap();
+        let t = fs::metadata(root.join("src/same.txt")).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(root.join("dst/src/same.txt")).unwrap().set_times(fs::FileTimes::new().set_modified(t)).unwrap();
+        fs::write(root.join("dst/src/diff.txt"), b"old").unwrap();
+        let p = Progress::default();
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &p, Options { replace_to_trash: false }, &mut |c: &[Conflict]| {
+            assert_eq!(c.len(), 1);
+            assert!(c[0].dst.ends_with("diff.txt") && c[0].src_size == 3);
+            Some(vec![Resolution::Replace])
+        });
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert_eq!((out.identical, out.skipped), (1, 0));
+        assert_eq!(fs::read(root.join("dst/src/diff.txt")).unwrap(), b"new");
+        assert!(!root.join("dst/src/diff (2).txt").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1012,7 +1147,7 @@ mod tests {
         let replaced = Mutex::new(Vec::new());
         let p = Progress::default();
         let aside = Mutex::new(Vec::new());
-        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, moved_aside: &aside };
+        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, moved_aside: &aside, replace_to_trash: true };
         // Planned when d/f.txt didn't exist; then something else put one there.
         fs::write(root.join("d/f.txt"), b"theirs").unwrap();
         ctx.step(&Step::File { src: root.join("f.txt"), dst: root.join("d/f.txt"), size: 3, replace: false }).unwrap();
@@ -1050,7 +1185,7 @@ mod tests {
         fs::create_dir_all(root.join("src")).unwrap();
         std::os::unix::fs::symlink("nowhere", root.join("src/l")).unwrap();
         fs::create_dir(root.join("d")).unwrap();
-        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("d")), &Progress::default(), &mut never);
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("d")), &Progress::default(), Options::default(), &mut never);
         assert!(out.errors.is_empty(), "{out:?}");
         assert_eq!(fs::read_link(root.join("d/src/l")).unwrap(), PathBuf::from("nowhere"));
         fs::remove_dir_all(&root).unwrap();
@@ -1066,7 +1201,7 @@ mod tests {
         let replaced = Mutex::new(Vec::new());
         let p = Progress::default();
         let aside = Mutex::new(Vec::new());
-        let ctx = Ctx { p: &p, moving: true, errors: &errors, replaced: &replaced, moved_aside: &aside };
+        let ctx = Ctx { p: &p, moving: true, errors: &errors, replaced: &replaced, moved_aside: &aside, replace_to_trash: true };
         ctx.rename_fallback(&root.join("src"), &root.join("d/src")).unwrap();
         assert!(!root.join("src").exists());
         assert_eq!(fs::read(root.join("d/src/in/f")).unwrap(), b"f");

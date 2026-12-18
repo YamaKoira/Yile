@@ -184,6 +184,6 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
     });
 
     dialogs::crumb_menu(ctx, &mut app.crumb_menu, cmds);
-    jobs_view::window(ctx, &mut app.jobs, cmds);
+    jobs_view::window(ctx, &mut app.jobs, if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, cmds);
     dialogs::toasts(ctx, &mut app.toasts);
 }

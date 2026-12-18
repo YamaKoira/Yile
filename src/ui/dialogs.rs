@@ -438,6 +438,10 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 .weak()
                 .small(),
             );
+            ui.add_enabled_ui(s.copy_engine, |ui| {
+                ui.checkbox(&mut s.jobs_auto_show, "Automatically show the jobs window when names already exist");
+                ui.checkbox(&mut s.replace_to_trash, "Replace sends the old file to Yile's trash (otherwise it's deleted)");
+            });
             ui.add_space(8.0);
             ui.heading("About");
             ui.label(format!("Yile {}", env!("CARGO_PKG_VERSION")));

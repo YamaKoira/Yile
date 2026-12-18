@@ -162,6 +162,10 @@ pub struct Settings {
     pub default_view: ViewSettings,
     /// Experimental: copy and move with Yile's own engine instead of Windows' (jobs button, conflicts in Yile).
     pub copy_engine: bool,
+    /// Copy engine: a job that finds names already there opens the jobs window by itself.
+    pub jobs_auto_show: bool,
+    /// Copy engine: Replace sends the old file to Yile's trash (off: it's deleted).
+    pub replace_to_trash: bool,
 }
 
 impl Default for Settings {
@@ -205,6 +209,8 @@ impl Default for Settings {
             new_file_template: String::new(),
             default_view: ViewSettings::default(),
             copy_engine: false,
+            jobs_auto_show: true,
+            replace_to_trash: true,
         }
     }
 }
