@@ -9,13 +9,16 @@
 //!   drive and network folders use `%LOCALAPPDATA%\Yama\Yile\data\icons` with full paths instead. Yile keeps the
 //!   index up to date when it renames or moves folders itself; "Clean up" in Settings drops folders that are gone.
 //!
+//! A folder can also have a name colour (one of [`COLORS`]), kept the same two ways: `folder-color` (the preset's
+//! key as text) in its own `.ycore`, or `color` in its drive index entry.
+//!
 //! If a folder has both, its own wins. Pictures are stored as PNG copies at most 256 px (an .ico's largest size, a
 //! GIF's first frame). Nothing is written for Explorer (no desktop.ini).
 //!
 //! Looking up and decoding happen on one background thread, like the loose-files check, so the UI never waits on the
 //! disk; it shows the built-in icon until the answer is in.
 
-use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2};
+use eframe::egui::{Color32, ColorImage, Context, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -31,6 +34,24 @@ pub const ICON_PX: u32 = 256;
 const OWN_NORMAL: &str = "folder-icon.png";
 const OWN_LOOSE: &str = "folder-icon-loose.png";
 const INDEX: &str = "index.json";
+const OWN_COLOR: &str = "folder-color";
+
+/// Folder name colours: (key as stored, name in menus, colour). All light enough to read on the dark background.
+pub const COLORS: &[(&str, &str, [u8; 3])] = &[
+    ("red", "Red", [248, 113, 113]),
+    ("orange", "Orange", [251, 146, 60]),
+    ("yellow", "Yellow", [250, 204, 21]),
+    ("green", "Green", [74, 222, 128]),
+    ("teal", "Teal", [45, 212, 191]),
+    ("blue", "Blue", [96, 165, 250]),
+    ("purple", "Purple", [192, 132, 252]),
+    ("pink", "Pink", [244, 114, 182]),
+];
+
+/// The colour of a stored key (unknown keys: none).
+pub fn color_of(key: &str) -> Option<Color32> {
+    COLORS.iter().find(|(k, _, _)| *k == key).map(|(_, _, [r, g, b])| Color32::from_rgb(*r, *g, *b))
+}
 /// How long a sidebar folder's answer is trusted before it is looked up again.
 const RECHECK: Duration = Duration::from_secs(30);
 
@@ -166,6 +187,9 @@ struct IndexEntry {
     normal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     loose: Option<String>,
+    /// Name colour (a [`COLORS`] key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -324,8 +348,14 @@ fn set_drive_entry(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), S
     let (store, key, stored) = store_for(dir);
     let _g = INDEX_LOCK.lock().unwrap();
     let mut index = read_index(&store);
+    // The entry's name colour stays whatever happens to its pictures.
+    let color = index.folders.get(&key).and_then(|e| e.color.clone());
     if want.iter().all(Option::is_none) {
-        if index.folders.remove(&key).is_some() {
+        let changed = match color {
+            Some(_) => index.folders.get_mut(&key).map(|e| (e.normal.take(), e.loose.take())).is_some_and(|(n, l)| n.is_some() || l.is_some()),
+            None => index.folders.remove(&key).is_some(),
+        };
+        if changed {
             write_index(&store, &index)?;
         }
         return Ok(());
@@ -343,7 +373,75 @@ fn set_drive_entry(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), S
         }
     }
     let [normal, loose] = names;
-    index.folders.insert(key, IndexEntry { path: stored, normal, loose });
+    index.folders.insert(key, IndexEntry { path: stored, normal, loose, color });
+    write_index(&store, &index)
+}
+
+// ---- name colours ---------------------------------------------------------------------------------------------
+
+fn own_color(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(own_dir(dir).join(OWN_COLOR)).ok()?;
+    let key = text.trim();
+    color_of(key).map(|_| key.to_owned())
+}
+
+/// Gives `dir` this name colour (None: back to plain), kept in `storage`; a colour kept the other way is removed.
+pub fn set_color(dir: &Path, color: Option<&str>, storage: Storage) -> Result<(), String> {
+    let (own, index) = match storage {
+        Storage::Folder => (color, None),
+        Storage::Drive => (None, color),
+    };
+    write_own_color(dir, own)?;
+    set_index_color(dir, index)?;
+    forget(dir);
+    Ok(())
+}
+
+fn write_own_color(dir: &Path, color: Option<&str>) -> Result<(), String> {
+    let own = own_dir(dir);
+    let file = own.join(OWN_COLOR);
+    match color {
+        Some(key) => {
+            if !own.exists() {
+                std::fs::create_dir_all(&own).map_err(|e| format!("Couldn't create {}: {e}", own.display()))?;
+                crate::platform::hide_path(&own);
+            }
+            std::fs::write(&file, key).map_err(|e| format!("Couldn't save {}: {e}", file.display()))?;
+        }
+        None => {
+            if file.exists() {
+                std::fs::remove_file(&file).map_err(|e| format!("Couldn't remove {}: {e}", file.display()))?;
+            }
+            if own.is_dir() && std::fs::read_dir(&own).map(|mut r| r.next().is_none()).unwrap_or(false) {
+                let _ = std::fs::remove_dir(&own);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn set_index_color(dir: &Path, color: Option<&str>) -> Result<(), String> {
+    let (store, key, stored) = store_for(dir);
+    let _g = INDEX_LOCK.lock().unwrap();
+    let mut index = read_index(&store);
+    match color {
+        Some(c) => {
+            let entry = index.folders.entry(key).or_insert_with(|| IndexEntry { path: stored, ..Default::default() });
+            if entry.color.as_deref() == Some(c) {
+                return Ok(());
+            }
+            entry.color = Some(c.to_owned());
+        }
+        None => {
+            let Some(entry) = index.folders.get_mut(&key) else { return Ok(()) };
+            if entry.color.take().is_none() {
+                return Ok(());
+            }
+            if entry.normal.is_none() && entry.loose.is_none() {
+                index.folders.remove(&key);
+            }
+        }
+    }
     write_index(&store, &index)
 }
 
@@ -442,6 +540,7 @@ fn stamp_of(p: &Path) -> Option<(u64, u64)> {
 #[derive(Clone)]
 struct Found {
     icons: [Option<IconRef>; 2],
+    color: Option<Color32>,
     /// The folder's modified time when it was looked up.
     mtime: Option<SystemTime>,
     checked: Instant,
@@ -505,20 +604,18 @@ fn state() -> &'static State {
                     }
                 };
                 let mtime = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
-                let files = own_files(&dir).or_else(|| {
-                    let (store, key, _) = store_for(&dir);
-                    let index_time = std::fs::metadata(store.join(INDEX)).and_then(|m| m.modified()).ok();
-                    index_time?;
-                    let cached = indexes.get(&store).filter(|(t, _)| *t == index_time).is_some();
-                    if !cached {
-                        indexes.insert(store.clone(), (index_time, read_index(&store)));
-                    }
-                    drive_files(&indexes[&store].1, &store, &key)
-                });
+                let (store, key, _) = store_for(&dir);
+                let index_time = std::fs::metadata(store.join(INDEX)).and_then(|m| m.modified()).ok();
+                if index_time.is_some() && indexes.get(&store).filter(|(t, _)| *t == index_time).is_none() {
+                    indexes.insert(store.clone(), (index_time, read_index(&store)));
+                }
+                let index = index_time.and(indexes.get(&store)).map(|(_, i)| i);
+                let files = own_files(&dir).or_else(|| drive_files(index?, &store, &key));
+                let color = own_color(&dir).or_else(|| index?.folders.get(&key)?.color.clone()).and_then(|k| color_of(&k));
                 let icons = refs_of(files.unwrap_or([None, None]));
                 want_decoded(&icons);
                 let s = state();
-                s.known.lock().unwrap().insert(dir.clone(), Found { icons, mtime, checked: Instant::now() });
+                s.known.lock().unwrap().insert(dir.clone(), Found { icons, color, mtime, checked: Instant::now() });
                 s.pending.lock().unwrap().remove(&dir);
                 if let Some(wake) = s.wake.lock().unwrap().as_ref() {
                     wake();
@@ -652,6 +749,46 @@ pub fn look_periodic(dir: &Path, loose: bool) -> Option<Look> {
     }
 }
 
+/// A folder's name colour, for the file list (looked up again when its modified time changes).
+pub fn color(dir: &Path, mtime: Option<SystemTime>) -> Option<Color32> {
+    if crate::platform::is_network_path(dir) {
+        return None;
+    }
+    let found = state().known.lock().unwrap().get(dir).map(|f| (f.color, f.mtime));
+    match found {
+        Some((c, known)) => {
+            if mtime.is_some() && known != mtime {
+                ask(dir);
+            }
+            c
+        }
+        None => {
+            ask(dir);
+            None
+        }
+    }
+}
+
+/// A folder's name colour, for the sidebar and the path bar (looked up again every half a minute).
+pub fn color_periodic(dir: &Path) -> Option<Color32> {
+    if crate::platform::is_network_path(dir) {
+        return None;
+    }
+    let found = state().known.lock().unwrap().get(dir).map(|f| (f.color, f.checked));
+    match found {
+        Some((c, checked)) => {
+            if checked.elapsed() > RECHECK {
+                ask(dir);
+            }
+            c
+        }
+        None => {
+            ask(dir);
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -738,6 +875,29 @@ mod tests {
         assert_eq!(resolve(&[own.clone(), None], &defaults), [own, None]);
         set_defaults(&Change::Clear, &Change::Clear).unwrap();
         assert_eq!(default_files(), [None, None]);
+    }
+
+    #[test]
+    fn colors_both_ways_and_icons_leave_them_alone() {
+        let b = base("color");
+        let dir = b.join("C");
+        std::fs::create_dir_all(&dir).unwrap();
+        set_color(&dir, Some("red"), Storage::Folder).unwrap();
+        assert_eq!(own_color(&dir).as_deref(), Some("red"));
+        // To the drive index: the folder's own file (and its empty .ycore) goes.
+        set_color(&dir, Some("blue"), Storage::Drive).unwrap();
+        assert!(!dir.join(crate::ycore::NAME).exists());
+        let (store, key, _) = store_for(&dir);
+        assert_eq!(read_index(&store).folders[&key].color.as_deref(), Some("blue"));
+        // Setting and clearing icons keeps the colour.
+        let px = Arc::new(png([0, 0, 255, 255], 4, 4));
+        apply(&dir, &Change::Set(px), &Change::Clear, Storage::Drive).unwrap();
+        apply(&dir, &Change::Clear, &Change::Clear, Storage::Drive).unwrap();
+        assert_eq!(read_index(&store).folders[&key].color.as_deref(), Some("blue"));
+        set_color(&dir, None, Storage::Drive).unwrap();
+        assert!(!read_index(&store).folders.contains_key(&key));
+        assert!(color_of("nope").is_none());
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     #[test]

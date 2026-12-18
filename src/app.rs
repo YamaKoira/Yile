@@ -1553,6 +1553,19 @@ impl YileApp {
                 self.sidebar_changed = true;
             }
             Cmd::SideNewGroup => self.prompt = Some(Prompt { title: "New sidebar group".into(), text: String::new(), kind: PromptKind::NewGroup, fresh: true }),
+            Cmd::SideColor(si, ii, color) => {
+                if let Some(sec) = self.sidebar.sections.get_mut(si) {
+                    match ii {
+                        None => sec.color = color,
+                        Some(ii) => {
+                            if let Some(item) = sec.items.get_mut(ii) {
+                                item.color = color;
+                            }
+                        }
+                    }
+                    self.sidebar_changed = true;
+                }
+            }
             Cmd::SideRenameSection(si) => {
                 if let Some(sec) = self.sidebar.sections.get(si) {
                     self.prompt = Some(Prompt { title: "Rename group".into(), text: sec.title.clone(), kind: PromptKind::RenameSection(si), fresh: true });
@@ -1701,6 +1714,14 @@ impl YileApp {
                 if !dirs.is_empty() {
                     self.folder_icon = Some(crate::ui::foldericon_dlg::FolderIconDlg::new(dirs, self.settings.folder_icon_storage));
                 }
+            }
+            Cmd::FolderColor(dirs, color) => {
+                let storage = self.settings.folder_icon_storage;
+                let failed: Vec<String> = dirs.iter().filter_map(|d| crate::foldericons::set_color(d, color.as_deref(), storage).err()).collect();
+                if let Some(e) = failed.first() {
+                    self.toast(e.clone(), true);
+                }
+                ctx.request_repaint();
             }
             Cmd::OpenLinkLocation(link) => match platform::shortcut_target(&link) {
                 Some(target) if target.exists() => self.exec(ctx, Cmd::OpenLocation(target)),

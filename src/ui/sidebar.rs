@@ -133,7 +133,10 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
             }
             let chev = if sec.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
             glyphs::paint(ui.painter(), Rect::from_center_size(pos2(hr.left() + 18.0, hr.center().y), vec2(14.0, 14.0)), chev, dim);
-            ui.painter().text(pos2(hr.left() + 30.0, hr.center().y), Align2::LEFT_CENTER, sec.title.to_uppercase(), FontId::proportional(11.5), dim);
+            ui.painter().text(pos2(hr.left() + 30.0, hr.center().y), Align2::LEFT_CENTER, sec.title.to_uppercase(), FontId::proportional(11.5), {
+                // A coloured group title stays as subdued as the others, just tinted.
+                sec.color.as_deref().and_then(crate::foldericons::color_of).map_or(dim, |c| c.gamma_multiply(0.62))
+            });
             let normal = sec.kind == SectionKind::Normal;
             if normal && file_drop(ui, hr, env.drag, DropTarget::Section(si)) {
                 ui.painter().rect_stroke(hr.shrink2(vec2(6.0, 2.0)), 6.0, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
@@ -161,6 +164,11 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         env.cmds.push(Cmd::SideRenameSection(si));
                         ui.close();
                     }
+                }
+                if let Some(picked) = crate::ui::menus::color_menu(ui, "Group color") {
+                    env.cmds.push(Cmd::SideColor(si, None, picked));
+                }
+                if normal {
                     if ui.button("New sub-group…").clicked() {
                         env.cmds.push(Cmd::SideNewSubGroup(si, sec.items.len(), 0));
                         ui.close();
@@ -281,7 +289,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         if item.group {
                             let chev = if item.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
                             glyphs::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0 + off, r.center().y), vec2(14.0, 14.0)), chev, dim);
-                            util::text_elided(ui.painter(), pos2(r.left() + 30.0 + off, r.center().y), r.width() - 42.0 - off, &item.name, FontId::proportional(14.0), v.strong_text_color());
+                            util::text_elided(ui.painter(), pos2(r.left() + 30.0 + off, r.center().y), r.width() - 42.0 - off, &item.name, FontId::proportional(14.0), item.color.as_deref().and_then(crate::foldericons::color_of).unwrap_or(v.strong_text_color()));
                         } else {
                             if item.home {
                                 glyphs::paint(ui.painter(), Rect::from_center_size(c, vec2(18.0, 18.0)), Glyph::Home, accent);
@@ -296,7 +304,10 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                     None => fileicon::paint_ex(ui.painter(), ir, fileicon::Kind::Folder, "", false, loose),
                                 }
                             }
-                            util::text_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off, &item.name, FontId::proportional(14.0), if is_folder && env.current == path { v.strong_text_color() } else { v.text_color() });
+                            util::text_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off, &item.name, FontId::proportional(14.0), {
+                                let plain = if is_folder && env.current == path { v.strong_text_color() } else { v.text_color() };
+                                if is_folder && !item.home { crate::foldericons::color_periodic(&path).unwrap_or(plain) } else { plain }
+                            });
                         }
                         if item.group {
                             if resp.clicked() {
@@ -326,6 +337,11 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 ui.close();
                             }
                             ui.separator();
+                            if item.group {
+                                if let Some(picked) = crate::ui::menus::color_menu(ui, "Sub-group color") {
+                                    env.cmds.push(Cmd::SideColor(si, Some(ii), picked));
+                                }
+                            }
                             if item.group && ui.button("New sub-group inside…").clicked() {
                                 env.cmds.push(Cmd::SideNewSubGroup(si, ii + env.cfg.block_len(si, ii), item.indent + 1));
                                 ui.close();

@@ -637,6 +637,9 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             }
             let dimmed = e.hidden || (!env.cut.is_empty() && env.cut.contains(&e.path));
             let base_text = if selected { visuals.strong_text_color() } else { visuals.text_color() };
+            // A folder's name colour (Folder color), everywhere its name shows.
+            let folder_color = (e.is_dir && !env.in_trash).then(|| crate::foldericons::color(&e.path, e.modified)).flatten();
+            let base_text = folder_color.unwrap_or(base_text);
             let text_color = if dimmed { base_text.gamma_multiply(0.55) } else { base_text };
             // Secondary text stays readable on the selection highlight.
             let sec_color = if selected { visuals.strong_text_color() } else { dim };
@@ -669,8 +672,16 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                     // Square corners like the picture under it: rounded ones let tiny slivers of the picture show at
                     // the bottom corners.
                     let strip = Rect::from_min_max(pos2(drawn.left(), drawn.bottom() - 19.0), drawn.right_bottom());
-                    ui.painter().rect_filled(strip, CornerRadius::ZERO, Color32::from_black_alpha(185));
-                    util::name_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), Color32::WHITE);
+                    // Its lower corners follow the thumbnail's rounding, or dark slivers would stick out past them.
+                    let corners = match thumb_size {
+                        Some(_) => {
+                            let r = thumb_radius(drawn).round() as u8;
+                            CornerRadius { nw: 0, ne: 0, sw: r, se: r }
+                        }
+                        None => CornerRadius::ZERO,
+                    };
+                    ui.painter().rect_filled(strip, corners, Color32::from_black_alpha(185));
+                    util::name_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), folder_color.unwrap_or(Color32::WHITE));
                 } else if renaming {
                     if let Some(r) = pane.rename.as_mut() {
                         if m.minimal {
@@ -1013,6 +1024,11 @@ pub fn drag_scroll(ui: &Ui, id: egui::Id, ext: Option<egui::Pos2>, dragging: boo
     ((new - offset).abs() > 0.01).then_some(new)
 }
 
+/// Corner rounding of a thumbnail: a few points at most, less on small ones.
+fn thumb_radius(img: Rect) -> f32 {
+    (img.width().min(img.height()) * 0.03).clamp(1.0, 4.0)
+}
+
 fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool, allow_thumb: bool) -> (Rect, Option<egui::Vec2>) {
     let thumb = if allow_thumb { env.thumbs.as_mut().and_then(|t| t.get(e)) } else { None };
     if let Some((tid, tsize, alpha)) = thumb {
@@ -1023,7 +1039,9 @@ fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, 
         }
         ui.painter().rect_filled(img.expand(1.0), 3.0, Color32::from_black_alpha((40.0 * alpha) as u8));
         let tint = if dimmed { Color32::from_white_alpha(120) } else { Color32::WHITE };
-        ui.painter().image(tid, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint.gamma_multiply(alpha));
+        // Barely rounded corners: just takes the hard edge off pictures and videos.
+        let shape = egui::epaint::RectShape::filled(img, thumb_radius(img), tint.gamma_multiply(alpha)).with_texture(tid, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+        ui.painter().add(shape);
         (img, Some(tsize))
     } else {
         let side = rect.width().min(rect.height());

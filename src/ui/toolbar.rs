@@ -471,7 +471,8 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], 
         if over {
             painter.rect_stroke(r, 4.0, Stroke::new(1.5, accent), eframe::egui::StrokeKind::Middle);
         }
-        let color = if i == n - 1 { v.strong_text_color() } else { v.text_color() };
+        let plain = if i == n - 1 { v.strong_text_color() } else { v.text_color() };
+        let color = crate::foldericons::color_periodic(&c.path).unwrap_or(plain);
         let mark = if mounted[i] { MARK } else { 0.0 };
         if mounted[i] {
             let g = Rect::from_center_size(pos2(r.left() + 6.0 + MARK / 2.0, r.center().y), vec2(14.0, 14.0));

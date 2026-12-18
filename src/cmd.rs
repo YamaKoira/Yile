@@ -89,6 +89,8 @@ pub enum Cmd {
     SideAddFolder(usize, PathBuf),
     SideNewGroup,
     SideRenameSection(usize),
+    /// Colour a sidebar group's title (item None) or a sub-group's (Some(index)); None colour = plain again.
+    SideColor(usize, Option<usize>, Option<String>),
     SideRenameItem(usize, usize),
     SideRemoveItem(usize, usize),
     SideRemoveSection(usize),
@@ -127,6 +129,8 @@ pub enum Cmd {
     OpenLinkLocation(PathBuf),
     /// Open the Folder icon window for these folders.
     FolderIcon(Vec<PathBuf>),
+    /// Give these folders a name colour (a foldericons::COLORS key), or none.
+    FolderColor(Vec<PathBuf>, Option<String>),
     OpenSettings,
     OpenTrash,
     TrashRestore,

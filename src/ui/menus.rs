@@ -39,6 +39,25 @@ fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
     }
 }
 
+/// A "<label> >" submenu of the name colours (each shown in its colour) and None. Some(pick) once one is clicked.
+pub fn color_menu(ui: &mut Ui, label: &str) -> Option<Option<String>> {
+    let mut picked = None;
+    crate::ui::widgets::menu_button(ui, label, |ui| {
+        for (key, name, [r, g, b]) in crate::foldericons::COLORS {
+            let text = egui::RichText::new(format!("●  {name}")).color(egui::Color32::from_rgb(*r, *g, *b));
+            if ui.button(text).clicked() {
+                picked = Some(Some((*key).to_owned()));
+                ui.close();
+            }
+        }
+        ui.separator();
+        if item(ui, "None", "") {
+            picked = Some(None);
+        }
+    });
+    picked
+}
+
 /// Set as wallpaper… > Set as wallpaper (every monitor) / On monitor… / Fit…
 pub fn wallpaper_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, picture: &std::path::Path) {
     crate::ui::widgets::menu_button(ui, "Set as wallpaper…", |ui| {
@@ -173,6 +192,11 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     }
     if m.all_dirs && item(ui, "Folder icon…", "") {
         cmds.push(Cmd::FolderIcon(m.targets.clone()));
+    }
+    if m.all_dirs && !m.in_trash {
+        if let Some(picked) = color_menu(ui, "Folder color") {
+            cmds.push(Cmd::FolderColor(m.targets.clone(), picked));
+        }
     }
     ui.separator();
     if item(ui, "Rename", "F2") {

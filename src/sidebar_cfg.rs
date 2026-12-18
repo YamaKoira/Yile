@@ -21,6 +21,9 @@ pub struct SideItem {
     pub indent: u8,
     /// The Trash entry: opens Yile's trash and accepts dropped files.
     pub trash: bool,
+    /// A sub-group's title colour (a foldericons::COLORS key).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -39,6 +42,9 @@ pub struct Section {
     pub kind: SectionKind,
     pub collapsed: bool,
     pub items: Vec<SideItem>,
+    /// The group title's colour (a foldericons::COLORS key), drawn darkened like the titles are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// The user-editable sidebar: named groups of folders, separators, and the drives group.
@@ -87,9 +93,9 @@ impl SidebarCfg {
         let bookmark_items = bookmarks.iter().map(|b| SideItem { name: b.name.clone(), path: b.path.to_string_lossy().into_owned(), ..Default::default() }).collect();
         Self {
             sections: vec![
-                Section { id: 1, title: "Places".into(), kind: SectionKind::Normal, collapsed: false, items: place_items },
-                Section { id: 2, title: "Bookmarks".into(), kind: SectionKind::Normal, collapsed: false, items: bookmark_items },
-                Section { id: 3, title: "Drives".into(), kind: SectionKind::Drives, collapsed: false, items: Vec::new() },
+                Section { id: 1, title: "Places".into(), kind: SectionKind::Normal, collapsed: false, items: place_items, color: None },
+                Section { id: 2, title: "Bookmarks".into(), kind: SectionKind::Normal, collapsed: false, items: bookmark_items, color: None },
+                Section { id: 3, title: "Drives".into(), kind: SectionKind::Drives, collapsed: false, items: Vec::new(), color: None },
             ],
             drive_order: Vec::new(),
             next_id: 4,
@@ -100,7 +106,7 @@ impl SidebarCfg {
     pub fn load(places: &[Place], bookmarks: &[Bookmark]) -> Self {
         let mut cfg: SidebarCfg = config::read_json("sidebar.json").filter(|c: &SidebarCfg| !c.sections.is_empty()).unwrap_or_else(|| Self::defaults(places, bookmarks));
         if !cfg.sections.iter().any(|s| s.kind == SectionKind::Drives) {
-            cfg.sections.push(Section { id: cfg.next_id.max(100), title: "Drives".into(), kind: SectionKind::Drives, collapsed: false, items: Vec::new() });
+            cfg.sections.push(Section { id: cfg.next_id.max(100), title: "Drives".into(), kind: SectionKind::Drives, collapsed: false, items: Vec::new(), color: None });
             cfg.next_id = cfg.next_id.max(100) + 1;
         }
         if !cfg.trash_added {
@@ -205,7 +211,7 @@ impl SidebarCfg {
         let id = self.next_id.max(10);
         self.next_id = id + 1;
         let at = self.sections.iter().position(|s| s.kind == SectionKind::Drives).unwrap_or(self.sections.len());
-        self.sections.insert(at, Section { id, title: title.to_owned(), kind: SectionKind::Normal, collapsed: false, items: Vec::new() });
+        self.sections.insert(at, Section { id, title: title.to_owned(), kind: SectionKind::Normal, collapsed: false, items: Vec::new(), color: None });
     }
 
     /// Moves an entry (with everything nested under it) so it lands at insertion index `to.1`, which is counted
