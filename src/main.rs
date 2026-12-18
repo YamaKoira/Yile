@@ -10,6 +10,7 @@ mod fontfix;
 mod foldericons;
 mod instance;
 mod jobs;
+mod jobs_bg;
 mod launch;
 mod loose;
 mod wallpaper;

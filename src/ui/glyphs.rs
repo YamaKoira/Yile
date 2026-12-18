@@ -28,6 +28,10 @@ pub enum Glyph {
     More,
     Pause,
     Play,
+    /// Folder outline: "Open folder".
+    Folder,
+    /// A brush sweeping: "Clear finished".
+    Brush,
 }
 
 pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
@@ -99,6 +103,17 @@ pub fn paint(p: &Painter, rect: Rect, g: Glyph, color: Color32) {
         Glyph::Plus => {
             line(vec![v(-0.3, 0.0), v(0.3, 0.0)]);
             line(vec![v(0.0, -0.3), v(0.0, 0.3)]);
+        }
+        Glyph::Folder => {
+            line(vec![v(-0.34, -0.22), v(-0.08, -0.22), v(0.0, -0.12), v(0.34, -0.12), v(0.34, 0.26), v(-0.34, 0.26), v(-0.34, -0.22)]);
+            line(vec![v(-0.34, -0.04), v(0.34, -0.04)]);
+        }
+        Glyph::Brush => {
+            // Handle going up to the right, bristles fanning out at the bottom left.
+            line(vec![v(0.32, -0.34), v(0.02, -0.02)]);
+            line(vec![v(0.08, -0.08), v(-0.06, -0.14), v(-0.2, 0.0), v(-0.14, 0.14), v(0.08, -0.08)]);
+            line(vec![v(-0.2, 0.0), v(-0.34, 0.3), v(-0.14, 0.14)]);
+            line(vec![v(-0.27, 0.07), v(-0.24, 0.26)]);
         }
         Glyph::Pause => {
             line(vec![v(-0.12, -0.24), v(-0.12, 0.24)]);

@@ -169,8 +169,10 @@ pub struct Outcome {
     pub skipped: usize,
     /// Skipped because the same file was already there.
     pub identical: usize,
-    /// Move: originals of those identical files, removed (the move was as good as done).
+    /// Move: originals of those identical files, sent to Yile's trash (the move was as good as done).
     pub originals_removed: usize,
+    /// Where those originals are in the trash now (Ctrl+Z puts them back).
+    pub trashed_originals: Vec<PathBuf>,
     /// Old files that Replace sent to the trash: (where it was, where it is in the trash now).
     pub replaced: Vec<(PathBuf, PathBuf)>,
     /// Top-level items that arrived under a new name in the destination: (where it came from, where it is now).
@@ -185,7 +187,7 @@ impl Outcome {
         if self.skipped > 0 {
             parts.push(format!("{} skipped", self.skipped));
         }
-        let gone = if self.originals_removed > 0 { ", originals removed" } else { "" };
+        let gone = if self.originals_removed > 0 { ", originals to the trash" } else { "" };
         match self.identical {
             0 => {}
             1 => parts.push(format!("1 was already there (identical{gone})")),
@@ -613,10 +615,14 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
         i += 1;
     }
     if moving && !p.cancelled() {
+        // Into Yile's trash rather than gone: Ctrl+Z brings them back.
         for src in &identical_srcs {
-            match remove_file_forced(src) {
-                Ok(()) => out.originals_removed += 1,
-                Err(e) => ctx.fail(src, &e),
+            match crate::trash::move_to_trash(std::slice::from_ref(src)) {
+                Ok(stored) => {
+                    out.originals_removed += 1;
+                    out.trashed_originals.extend(stored);
+                }
+                Err(e) => ctx.fail(src, &io::Error::other(format!("it's identical to the one there, but couldn't go to the trash ({e})"))),
             }
         }
         // Source folders that are empty now (everything inside moved): gone. Ones still holding something stay.
@@ -1261,8 +1267,10 @@ mod tests {
         assert!(out.errors.is_empty(), "{out:?}");
         assert_eq!((out.identical, out.originals_removed, out.skipped), (1, 1, 1));
         assert!(!root.join("a/f/same.bin").exists());
+        assert_eq!(out.trashed_originals.len(), 1);
+        assert!(out.trashed_originals[0].exists());
         assert!(root.join("a/f/differs.txt").exists(), "skipped stays");
-        assert!(out.note().unwrap().contains("originals removed"));
+        assert!(out.note().unwrap().contains("originals to the trash"));
         fs::remove_dir_all(&root).unwrap();
     }
 

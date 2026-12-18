@@ -24,7 +24,7 @@ const LINGER: Duration = Duration::from_secs(60);
 /// Finished jobs kept in the window (this session only).
 const KEEP_FINISHED: usize = 5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum JobKind {
     Copy,
     Move,
@@ -41,7 +41,7 @@ impl JobKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobEnd {
     pub text: String,
     pub cancelled: bool,
@@ -114,8 +114,19 @@ impl Ask {
     }
 }
 
+/// A job of another, windowless Yile ("Finish in background"), shown here.
+pub struct Remote {
+    pub pid: u32,
+    pub id: u64,
+    /// Paused as last reported (a difference means the button here was pressed).
+    last_paused: bool,
+    cancel_sent: bool,
+}
+
 pub struct Job {
     pub id: u64,
+    /// Not this window's: a job a closed Yile window finishes in the background.
+    pub remote: Option<Remote>,
     /// Conflicts to answer (copy engine).
     pub ask: Arc<Ask>,
     pub kind: JobKind,
@@ -149,7 +160,9 @@ impl Job {
     /// The title in three parts: before the name, the name (or "3 items"), after it. Only the name gets shortened
     /// when the window is too narrow.
     pub fn title_parts(&self) -> (String, String, String) {
-        let verb = match (self.kind, self.running()) {
+        // A cancelled one keeps its "-ing" title (the line under it says it was cancelled).
+        let going = self.running() || self.end.as_ref().is_some_and(|e| e.cancelled);
+        let verb = match (self.kind, going) {
             (JobKind::Copy, true) => "Copying",
             (JobKind::Copy, false) => "Copied",
             (JobKind::Move, true) => "Moving",
@@ -179,7 +192,7 @@ impl Job {
         let (t0, b0) = *self.samples.front()?;
         let (t1, b1) = *self.samples.back()?;
         let dt = t1.duration_since(t0).as_secs_f64();
-        (dt >= 0.75).then(|| b1.saturating_sub(b0) as f64 / dt)
+        (dt >= 0.75 && b1 > b0).then(|| (b1 - b0) as f64 / dt)
     }
 
     pub fn seconds_left(&self) -> Option<f64> {
@@ -257,7 +270,7 @@ impl Jobs {
             [one] => one.file_name().map(|n| format!("\"{}\"", n.to_string_lossy())).unwrap_or_else(|| "1 item".into()),
             many => format!("{} items", many.len()),
         };
-        self.list.push(Job { id: self.next_id, ask, kind, progress, what, dest, started: Instant::now(), ended: None, end: None, samples: VecDeque::new() });
+        self.list.push(Job { id: self.next_id, remote: None, ask, kind, progress, what, dest, started: Instant::now(), ended: None, end: None, samples: VecDeque::new() });
         self.next_id
     }
 
@@ -312,6 +325,85 @@ impl Jobs {
 
     pub fn any_running(&self) -> bool {
         self.list.iter().any(Job::running)
+    }
+
+    /// This window's own running jobs (not ones another Yile finishes in the background).
+    pub fn local_running(&self) -> impl Iterator<Item = &Job> {
+        self.list.iter().filter(|j| j.running() && j.remote.is_none())
+    }
+
+    /// Brings the jobs of windowless Yiles up to date (see jobs_bg): new ones are listed, progress is mirrored,
+    /// Pause / Cancel pressed here are sent there, and ones that ended get their result.
+    pub fn sync_remote(&mut self, seen: Vec<crate::jobs_bg::Seen>) {
+        for s in &seen {
+            let r = &s.report;
+            let known = self.list.iter().position(|j| j.remote.as_ref().is_some_and(|m| m.pid == s.pid && m.id == r.id));
+            let idx = match known {
+                Some(i) => i,
+                // Only ones still running get listed (one that ended before this window saw it isn't news here).
+                None if r.end.is_none() && !s.lost => {
+                    let progress = Arc::new(Progress::new(""));
+                    progress.paused.store(r.paused, Ordering::Relaxed);
+                    self.next_id += 1;
+                    self.list.push(Job {
+                        id: self.next_id,
+                        remote: Some(Remote { pid: s.pid, id: r.id, last_paused: r.paused, cancel_sent: false }),
+                        ask: Arc::default(),
+                        kind: r.kind,
+                        progress,
+                        what: r.what.clone(),
+                        dest: r.dest.clone(),
+                        started: Instant::now(),
+                        ended: None,
+                        end: None,
+                        samples: VecDeque::new(),
+                    });
+                    self.list.len() - 1
+                }
+                None => continue,
+            };
+            let job = &mut self.list[idx];
+            if !job.running() {
+                continue;
+            }
+            let p = job.progress.clone();
+            let remote = job.remote.as_mut().unwrap();
+            // Pressed here: tell the other Yile.
+            if p.cancelled() && !remote.cancel_sent {
+                crate::jobs_bg::send(remote.pid, "cancel", remote.id);
+                remote.cancel_sent = true;
+            }
+            let paused_here = p.paused.load(Ordering::Relaxed);
+            if paused_here != remote.last_paused {
+                crate::jobs_bg::send(remote.pid, if paused_here { "pause" } else { "resume" }, remote.id);
+                remote.last_paused = paused_here;
+            } else {
+                p.paused.store(r.paused, Ordering::Relaxed);
+                remote.last_paused = r.paused;
+            }
+            p.set_phase(r.phase);
+            p.done.store(r.done, Ordering::Relaxed);
+            p.total.store(r.total, Ordering::Relaxed);
+            p.items_done.store(r.items_done, Ordering::Relaxed);
+            p.items_total.store(r.items_total, Ordering::Relaxed);
+            p.set_current(&r.current);
+            let id = job.id;
+            if let Some(end) = &r.end {
+                self.finish(id, end.clone());
+            } else if s.lost {
+                self.finish(id, JobEnd { text: "The Yile that was finishing this stopped before it was done.".into(), cancelled: false, errors: vec![(PathBuf::new(), "stopped before it was done".into())] });
+            }
+        }
+        // Gone without a word (its file was removed while it ran).
+        let gone: Vec<u64> = self
+            .list
+            .iter()
+            .filter(|j| j.running() && j.remote.as_ref().is_some_and(|m| !seen.iter().any(|s| s.pid == m.pid && s.report.id == m.id)))
+            .map(|j| j.id)
+            .collect();
+        for id in gone {
+            self.finish(id, JobEnd { text: "The Yile that was finishing this stopped reporting.".into(), cancelled: false, errors: vec![] });
+        }
     }
 
     pub fn toggle(&mut self) {
@@ -505,6 +597,25 @@ mod tests {
         p.set_phase(phase::RUNNING);
         jobs.tick(false);
         assert!(jobs.open, "opened by hand: stays");
+    }
+
+    #[test]
+    fn background_jobs_of_other_yiles_are_mirrored_and_finished() {
+        use crate::jobs_bg::{Report, Seen};
+        let rep = |done: u64, end: Option<JobEnd>| Report { id: 7, kind: JobKind::Copy, what: "3 items".into(), dest: None, phase: phase::RUNNING, done, total: 100, items_done: 1, items_total: 3, paused: false, cancelled: false, current: "a".into(), end };
+        let mut jobs = Jobs::default();
+        jobs.sync_remote(vec![Seen { pid: 99, report: rep(10, None), lost: false }]);
+        assert_eq!(jobs.list.len(), 1);
+        assert!(jobs.list[0].remote.is_some() && jobs.list[0].running());
+        jobs.sync_remote(vec![Seen { pid: 99, report: rep(60, None), lost: false }]);
+        assert_eq!(jobs.list[0].progress.done.load(Ordering::Relaxed), 60);
+        assert_eq!(jobs.local_running().count(), 0);
+        let end = JobEnd { text: "Copied 3 item(s)".into(), cancelled: false, errors: vec![] };
+        jobs.sync_remote(vec![Seen { pid: 99, report: rep(100, Some(end.clone())), lost: false }]);
+        assert_eq!(jobs.list[0].end.as_ref(), Some(&end));
+        // A finished one never seen running isn't listed.
+        jobs.sync_remote(vec![Seen { pid: 5, report: rep(100, Some(end)), lost: false }]);
+        assert_eq!(jobs.list.len(), 1);
     }
 
     #[test]

@@ -55,7 +55,19 @@ looking, and compares candidate-identical files in their own phase (`phase::COMP
 Yile during jobs asks: Finish in background (window hides, process quits when done, `--tab` hand-offs open a new
 window meanwhile) / Cancel and quit / Don't quit; button slides in/out, window drops down, check mark draws itself;
 long names in the jobs window are cut by the end/middle setting and never run under the buttons; middle cut keeps
-the 5 characters before the extension everywhere. Next: real use, then out of Experimental, then Versions.
+the 5 characters before the extension everywhere.
+**0.8.5**: moving onto an identical file sends the original to Yile's trash (Ctrl+Z restores it: `Undo::Moved`'s third
+field); jobs finished in the background are shown in every other Yile window (`src/jobs_bg.rs`: the windowless Yile
+writes `<config>/jobs/<pid>.json`, others read it once a second, Pause/Cancel go back through `<pid>.cmd`); folder
+icon for Open folder, brush for Clear finished.
+
+## Later (when the list is empty)
+
+- **Same-disk copies between partitions** (Yama rarely uses partitions): detect two volumes on one physical disk
+  (Windows IOCTL_STORAGE_GET_DEVICE_NUMBER, Linux /sys/dev/block parent) and copy in big chunks (64–256 MiB read,
+  then write) so the head doesn't jump back and forth; needs its own copy path on Windows (attributes, times, ADS).
+
+Next: real use, then out of Experimental, then Versions.
 Planned before that (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 

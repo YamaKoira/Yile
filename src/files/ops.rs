@@ -72,6 +72,8 @@ pub struct OpResult {
     pub note: Option<String>,
     /// Copy engine: what Replace sent to Yile's trash, (where it was, where it is in the trash), for Ctrl+Z.
     pub replaced: Vec<(PathBuf, PathBuf)>,
+    /// Copy engine, move: originals of identical files, now in Yile's trash (Ctrl+Z puts them back).
+    pub trashed_originals: Vec<PathBuf>,
 }
 
 fn is_inside(dir: &Path, folder: &Path) -> bool {

@@ -47,8 +47,9 @@ enum Undo {
     Created(Vec<PathBuf>),
     /// What the copy made, and what Replace sent to Yile's trash on the way: (where it was, where it is in the trash).
     Copied(Vec<PathBuf>, Vec<(PathBuf, PathBuf)>),
-    /// (where it is now, where it came from), and what Replace sent to the trash.
-    Moved(Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, PathBuf)>),
+    /// (where it is now, where it came from), what Replace sent to the trash, and originals of identical files that
+    /// went to the trash (stored paths: they come back to where they were).
+    Moved(Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, PathBuf)>, Vec<PathBuf>),
     Trashed(Vec<PathBuf>),
     /// Stored paths inside Yile's trash.
     YileTrashed(Vec<PathBuf>),
@@ -206,6 +207,8 @@ pub struct YileApp {
     /// Operations to start when another one has finished: (that one's sources, what to start). Undo of a Replace:
     /// the old file comes back from the trash once the new one is out of its way.
     followups: Vec<(Vec<PathBuf>, OpRequest)>,
+    /// When the background jobs of other Yiles were last looked at.
+    bg_checked: Instant,
     /// Copies and moves by Yile's own engine (experimental): the jobs button and window.
     pub jobs: crate::jobs::Jobs,
     props: Option<PropsWin>,
@@ -358,6 +361,7 @@ impl YileApp {
             shreds: Vec::new(),
             jobs: crate::jobs::Jobs::default(),
             followups: Vec::new(),
+            bg_checked: Instant::now(),
             props: None,
             folder_icon: None,
             batch_rename: None,
@@ -478,6 +482,7 @@ impl YileApp {
             let mut errors = Vec::new();
             let mut note = None;
             let mut replaced = Vec::new();
+            let mut trashed_originals = Vec::new();
             let (error, created) = if req.kind.is_yile_trash_op() {
                 match crate::files::ops::run_trash_op(&req, progress.as_deref()) {
                     Ok(v) => (None, v),
@@ -506,6 +511,7 @@ impl YileApp {
                 let text = out.error_text(req.kind);
                 note = out.note();
                 replaced = out.replaced;
+                trashed_originals = out.trashed_originals;
                 errors = out.errors;
                 (text, created)
             } else {
@@ -547,7 +553,7 @@ impl YileApp {
             for dir in &touched {
                 crate::loose::recheck(dir);
             }
-            let _ = tx.send(OpResult { request: req, error, created, cancelled, moved, job, errors, note, replaced });
+            let _ = tx.send(OpResult { request: req, error, created, cancelled, moved, job, errors, note, replaced, trashed_originals });
             wake();
         });
     }
@@ -565,7 +571,7 @@ impl YileApp {
 
     /// "Still running, quit?" when the window is closed during file operations.
     fn quit_dialog(&mut self, ctx: &Context) {
-        let running: Vec<&crate::jobs::Job> = self.jobs.list.iter().filter(|j| j.running()).collect();
+        let running: Vec<&crate::jobs::Job> = self.jobs.local_running().collect();
         if running.is_empty() {
             // They finished while the question was up: just close.
             self.quit_ask = false;
@@ -621,16 +627,18 @@ impl YileApp {
         self.save_all();
         crate::jobs::set_background();
         crate::instance::go_background();
-        let running: Vec<Arc<Progress>> = self.jobs.list.iter().filter(|j| j.running()).map(|j| j.progress.clone()).collect();
+        // The jobs and their results go to the reporter: other Yile windows show them (jobs_bg).
+        let seeds: Vec<crate::jobs_bg::Seed> = self
+            .jobs
+            .local_running()
+            .map(|j| crate::jobs_bg::Seed { id: j.id, kind: j.kind, what: j.what.clone(), dest: j.dest.clone(), progress: j.progress.clone() })
+            .collect();
+        let (_, no_ops) = channel();
+        let ops = std::mem::replace(&mut self.op_rx, no_ops);
+        let (_, no_jobs) = channel();
+        let others = std::mem::replace(&mut self.job_rx, no_jobs);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        let _ = std::thread::Builder::new().name("yile-background".into()).spawn(move || {
-            while running.iter().any(|p| p.phase() != crate::progress::phase::DONE) {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            // A moment for the workers' last steps (folder marks, results).
-            std::thread::sleep(Duration::from_millis(500));
-            std::process::exit(0);
-        });
+        let _ = std::thread::Builder::new().name("yile-background".into()).spawn(move || crate::jobs_bg::run_background(seeds, ops, others));
     }
 
     fn snapshot(&self) -> Session {
@@ -728,7 +736,7 @@ impl YileApp {
                 self.ws.pane_mut().pending_select = r.request.dest.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
             }
             // The copy engine carries on past errors: what did arrive can still be undone.
-            let partly = r.moved.as_ref().is_some_and(|m| !m.is_empty()) || (r.request.kind == OpKind::Copy && !r.created.is_empty());
+            let partly = r.moved.as_ref().is_some_and(|m| !m.is_empty()) || !r.trashed_originals.is_empty() || (r.request.kind == OpKind::Copy && !r.created.is_empty());
             if (r.error.is_some() || r.cancelled) && partly {
                 self.record_undo(&r);
             }
@@ -736,27 +744,7 @@ impl YileApp {
             // (quick ones), and for errors.
             let mut shown_in_jobs = false;
             if let Some(id) = r.job {
-                let verb = match r.request.kind {
-                    OpKind::Move => "Moved",
-                    OpKind::Shred => "Shredded",
-                    _ => "Copied",
-                };
-                let n = r.request.sources.len();
-                let text = if r.cancelled {
-                    "Cancelled. What was already done stays.".to_owned()
-                } else {
-                    r.error.clone().unwrap_or_else(|| format!("{verb} {n} item(s)"))
-                };
-                let text = match &r.note {
-                    Some(note) if !r.cancelled => format!("{text}  ·  {note}"),
-                    _ => text,
-                };
-                // (Shredding reports one error text, not a list: it still counts as a problem.)
-                let errors = match (&r.error, r.errors.is_empty()) {
-                    (Some(e), true) if !r.cancelled => vec![(PathBuf::new(), e.clone())],
-                    _ => r.errors.clone(),
-                };
-                shown_in_jobs = self.jobs.finish(id, crate::jobs::JobEnd { text, cancelled: r.cancelled, errors });
+                shown_in_jobs = self.jobs.finish(id, crate::jobs_bg::end_of(&r));
             }
             if r.cancelled {
                 if !shown_in_jobs {
@@ -812,6 +800,11 @@ impl YileApp {
             for p in self.ws.tab_mut().panes.iter_mut() {
                 p.mark_changed(now);
             }
+        }
+        // Jobs that closed Yile windows finish in the background: listed here too (once a second, one small folder).
+        if self.settings.copy_engine && now.duration_since(self.bg_checked) >= Duration::from_secs(1) {
+            self.bg_checked = now;
+            self.jobs.sync_remote(crate::jobs_bg::read_others());
         }
         // "Automatically show for conflicts": a job that waits for you opens the window (once per job).
         if self.jobs.take_new_attention() && self.settings.jobs_auto_show {
@@ -2064,8 +2057,10 @@ impl YileApp {
             (OpKind::Copy, _) if !r.created.is_empty() => self.undo_push(&format!("Copy of {} item(s)", r.created.len()), Undo::Copied(r.created.clone(), r.replaced.clone())),
             (OpKind::Move, Some(_)) if r.moved.is_some() => {
                 let pairs: Vec<(PathBuf, PathBuf)> = r.moved.iter().flatten().map(|(from, to)| (to.clone(), from.clone())).filter(|(now, _)| now.exists()).collect();
-                if !pairs.is_empty() {
-                    self.undo_push(&format!("Move of {} item(s)", pairs.len()), Undo::Moved(pairs, r.replaced.clone()));
+                // Identical ones count too: their originals went to the trash, and Ctrl+Z is what brings them back.
+                let n = pairs.len() + r.trashed_originals.len();
+                if n > 0 {
+                    self.undo_push(&format!("Move of {n} item(s)"), Undo::Moved(pairs, r.replaced.clone(), r.trashed_originals.clone()));
                 }
             }
             (OpKind::Move, Some(d)) => {
@@ -2077,7 +2072,7 @@ impl YileApp {
                     .filter(|(now, _)| now.exists())
                     .collect();
                 if !pairs.is_empty() {
-                    self.undo_push(&format!("Move of {} item(s)", pairs.len()), Undo::Moved(pairs, Vec::new()));
+                    self.undo_push(&format!("Move of {} item(s)", pairs.len()), Undo::Moved(pairs, Vec::new(), Vec::new()));
                 }
             }
             (OpKind::YileTrash, _) if !r.created.is_empty() => self.undo_push(&format!("Trashing {} item(s)", r.created.len()), Undo::YileTrashed(r.created.clone())),
@@ -2169,7 +2164,15 @@ impl YileApp {
                     self.toast(format!("Undid: {label}"), false);
                 }
             }
-            Undo::Moved(pairs, restore) => {
+            Undo::Moved(pairs, restore, originals) => {
+                let originals: Vec<PathBuf> = originals.into_iter().filter(|p| p.exists()).collect();
+                let had_originals = !originals.is_empty();
+                if had_originals {
+                    self.spawn_op(op(OpKind::TrashRestore, originals, None));
+                    if pairs.is_empty() {
+                        self.toast(format!("Undid: {label}"), false);
+                    }
+                }
                 let mut by_dir: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
                 let forward: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(now, _)| now.exists()).map(|(now, orig)| (orig.clone(), now.clone())).collect();
                 if !forward.is_empty() {
@@ -2182,7 +2185,7 @@ impl YileApp {
                         }
                     }
                 }
-                if by_dir.is_empty() {
+                if by_dir.is_empty() && !had_originals {
                     self.toast("Nothing left to undo.", false);
                 }
                 for (dir, srcs) in by_dir {
@@ -2667,7 +2670,7 @@ impl eframe::App for YileApp {
         #[cfg(target_os = "linux")]
         platform::set_native_ppp(ctx.native_pixels_per_point().unwrap_or(1.0));
         // Closing while file operations run: ask first (finish in the background, cancel them, or stay).
-        if ctx.input(|i| i.viewport().close_requested()) && self.jobs.any_running() && !self.quit_ok {
+        if ctx.input(|i| i.viewport().close_requested()) && self.jobs.local_running().next().is_some() && !self.quit_ok {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.quit_ask = true;
         }
@@ -2902,7 +2905,7 @@ impl eframe::App for YileApp {
         self.save_all();
         // Copies still running when the window closes: cancelled, so the file being copied doesn't stay behind as a
         // .ycopy-part (finished files stay). Waits a moment for them to clean up.
-        let running: Vec<Arc<Progress>> = self.jobs.list.iter().filter(|j| j.running()).map(|j| j.progress.clone()).collect();
+        let running: Vec<Arc<Progress>> = self.jobs.local_running().map(|j| j.progress.clone()).collect();
         for p in &running {
             p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }

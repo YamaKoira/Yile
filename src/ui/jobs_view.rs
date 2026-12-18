@@ -187,8 +187,8 @@ pub fn window(ctx: &egui::Context, jobs: &mut Jobs, mut thumbs: Option<&mut crat
             });
             if jobs.list.iter().any(|j| !j.running()) {
                 ui.add_space(4.0);
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Clear finished").clicked() {
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button_id(ui, egui::Id::new("jobs_clear"), Glyph::Brush, "Clear finished", true, false).clicked() {
                         clear = true;
                     }
                 });
@@ -234,7 +234,7 @@ fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumb
                     removed = Some(job.id);
                 }
                 if let Some(d) = &job.dest {
-                    if ui.small_button("Open folder").clicked() {
+                    if icon_button_id(ui, egui::Id::new(("job_open", job.id)), Glyph::Folder, "Open folder", true, false).clicked() {
                         cmds.push(Cmd::Navigate(d.clone()));
                         cmds.push(Cmd::ToggleJobs);
                     }
@@ -248,6 +248,10 @@ fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumb
             resp.on_hover_text(format!("{verb}{name}{tail}\n{}", job.dest.as_deref().map(|d| d.display().to_string()).unwrap_or_default()));
         });
     });
+    if job.remote.is_some() {
+        let text = if job.running() { "From a closed Yile window, finishing in the background" } else { "From a closed Yile window" };
+        ui.label(RichText::new(text).small().weak());
+    }
     if job.running() {
         let (done, total) = (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
         let f = p.fraction();
