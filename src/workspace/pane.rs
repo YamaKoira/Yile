@@ -632,7 +632,14 @@ impl Pane {
                 } else if let Some(place) = place {
                     self.restore_scroll = Some(place.scroll);
                 }
-                if !self.pending_select_many.is_empty() {
+                // A rescan is already queued (something changed while this one ran): a listing made before the items
+                // waiting to be selected existed mustn't use the wish up. It waits for the next listing instead.
+                // (Making two new folders in a row hit this: the first one's refresh was still running when the second
+                // was made, so it showed up as "New folder" without the rename box.)
+                let later = self.refresh_again;
+                if later && self.pending_select_many.iter().any(|id| !self.listing.by_id.contains_key(id)) {
+                    // Left as is for the next listing.
+                } else if !self.pending_select_many.is_empty() {
                     let ids: HashSet<String> = std::mem::take(&mut self.pending_select_many).into_iter().filter(|id| self.listing.by_id.contains_key(id)).collect();
                     // The cursor (and the scroll) goes to the last of them as they're listed.
                     let last = self.listing.shown.iter().rev().map(|&i| &self.listing.raw[i].id).find(|id| ids.contains(*id)).cloned().or_else(|| ids.iter().next().cloned());
@@ -644,7 +651,9 @@ impl Pane {
                         self.refresh_selection_summary();
                     }
                 }
-                if let Some(id) = self.pending_select.take() {
+                if later && self.pending_select.as_ref().is_some_and(|id| self.listing.get(id).is_none()) {
+                    // Not listed yet: kept (with its rename wish) for the queued rescan.
+                } else if let Some(id) = self.pending_select.take() {
                     if let Some(name) = self.listing.get(&id).map(|e| e.name.clone()) {
                         self.selected.clear();
                         self.selected.insert(id.clone());
@@ -657,7 +666,9 @@ impl Pane {
                         self.refresh_selection_summary();
                     }
                 }
-                self.pending_rename = false;
+                if self.pending_select.is_none() {
+                    self.pending_rename = false;
+                }
                 if self.refresh_again {
                     self.refresh_again = false;
                     self.start_scan(sc, true);

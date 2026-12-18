@@ -617,7 +617,11 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             // Being renamed: only the edit box shows, no highlight or outline around it (they made a doubled frame).
             let renaming = pane.rename.as_ref().is_some_and(|r| r.id == *id);
             // Hover and selection fade in and out (briefly: clicks still feel immediate).
-            let hover_t = ui.ctx().animate_bool_with_time(base.with(("hover", id)), (hovered || drop_target) && !selected && !renaming, 0.10);
+            // While something is being dragged there's no fade: a drag over Windows' drag loop only redraws when the
+            // mouse moves, so the fading-out highlight of a folder just passed could stay half lit and several
+            // folders looked like the drop target. Exactly one lights up, the one it would land in.
+            let fade = if env.drag.is_some() { 0.0 } else { 0.10 };
+            let hover_t = ui.ctx().animate_bool_with_time(base.with(("hover", id)), (hovered || drop_target) && !selected && !renaming, fade);
             let select_t = ui.ctx().animate_bool_with_time(base.with(("select", id)), selected && !renaming, 0.08);
             if hover_t > 0.0 {
                 ui.painter().rect_filled(inner, rounding, theme::hover_fill(&visuals).gamma_multiply(hover_t));

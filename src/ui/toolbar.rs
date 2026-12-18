@@ -420,6 +420,18 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], 
         used += add;
         start -= 1;
     }
+    // Wheeling through folders on an entry: the bar doesn't re-fit itself while the pointer is still on it, or a
+    // shorter (or longer) name would slide the entries along and put a different one under the cursor. The first
+    // entry shown stays where it was, until the pointer leaves the bar.
+    let lock_id = egui::Id::new(("yile_crumb_lock", pane.id));
+    let on_bar = ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| rect.contains(p));
+    if on_bar {
+        if let Some(locked) = ui.data(|d| d.get_temp::<usize>(lock_id)) {
+            start = locked.min(list.len().saturating_sub(1));
+        }
+    } else {
+        ui.data_mut(|d| d.remove::<usize>(lock_id));
+    }
     let mut x = rect.left() + 8.0;
     let ptr = drag.as_ref().and_then(|d| d.ext_pos).or_else(|| ui.input(|i| i.pointer.latest_pos()));
     if start > 0 {
@@ -482,6 +494,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], 
         }
         if resp.hovered() {
             if let Some(next) = crumb_scroll(ui, &c.path, &pane.dir, drives) {
+                ui.data_mut(|d| d.insert_temp(lock_id, start));
                 cmds.push(Cmd::Navigate(next));
             }
         }
