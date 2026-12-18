@@ -1,5 +1,40 @@
 # Yile's own copy engine: plan
 
+> **Fresh chat starting here?** Read this whole file first, then `app.rs::spawn_op`, `progress.rs` and
+> `urldrop.rs`. Decisions from 2026-12-18 are in "Decided with Yama" right below; they win over anything
+> older further down.
+
+## Decided with Yama (2026-12-18, at Yile 0.7.77)
+
+- **Jobs button** goes in the toolbar **between the filter (magnifier / filter box) and the view-mode button**.
+  Reason: the filter box expands, so the button sits to its right and never moves. Hidden when idle; progress
+  ring while running; check mark briefly after.
+- **Jobs window** (Nautilus-style popover from that button) shows **running jobs plus the last 5 finished ones of
+  this session** (not persisted).
+- **Conflicts are handled inside the jobs window**, not a separate modal: the job pauses at "Waiting for you:
+  N conflicts", each conflict shows both files side by side (thumbnail, size, date) with Keep both / Replace /
+  Skip and "do the same for the rest". The button pulses in a different colour while a job waits.
+  **Setting "Automatically show for conflicts": on by default** (opens the window by itself).
+- **Only the Yile window that started a job shows it** (and pops open for its conflicts). Every Yile window is
+  its own process, so this falls out naturally. Known limit: the per-drive queue is per process, so two Yile
+  windows copying to the same HDD don't wait for each other (a later cross-process lock could fix that).
+- **Shred** becomes a job in the window (progress, cancel), replacing its current progress display.
+- **URL-drop downloads** (a link/media dropped from a browser: `urldrop::download` via curl.exe, today only
+  "Downloading…" / "Downloaded" toasts) become jobs in the window too. **Not** Reynard/Niffler downloads (maybe
+  some day).
+- **No flicker for quick jobs**: a job is registered at once, but the button only appears if the job is still
+  running after ~1.5 s (one timestamp check per frame; no size probing). Applies to every kind of job: a quick
+  copy, shred or small download never flashes the button. Download progress: total from Content-Length if curl
+  reports one, otherwise bytes-so-far without a percentage (polling the growing part file's size is the cheap way).
+
+### Release order (replaces "Order" below)
+
+1. 0.8.0 Engine core behind the Experimental toggle (plan phase, rename-moves, part-file copy, cancel, errors).
+2. 0.8.1 Jobs button + window, per-drive queue, pause, 1.5 s show delay, last 5 of the session.
+3. 0.8.2 Conflicts in the window + "Automatically show for conflicts" + Replace-to-trash.
+4. 0.8.3 Shred and URL-drop downloads as jobs.
+5. Out of Experimental after real use; then Versions.
+
 Status: planned (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 
