@@ -1,4 +1,5 @@
 pub mod batch;
+pub mod engine;
 pub mod naming;
 pub mod ops;
 pub mod scan;

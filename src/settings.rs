@@ -160,6 +160,8 @@ pub struct Settings {
     /// What Ctrl+N makes: the name of a template in the Templates folders, or blank for an empty "Text Document.txt".
     pub new_file_template: String,
     pub default_view: ViewSettings,
+    /// Experimental: copy and move with Yile's own engine instead of Windows' (jobs button, conflicts in Yile).
+    pub copy_engine: bool,
 }
 
 impl Default for Settings {
@@ -202,6 +204,7 @@ impl Default for Settings {
             text_in_editor: false,
             new_file_template: String::new(),
             default_view: ViewSettings::default(),
+            copy_engine: false,
         }
     }
 }

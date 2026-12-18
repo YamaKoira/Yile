@@ -195,6 +195,8 @@ pub struct YileApp {
     pub trash_dirs: Vec<PathBuf>,
     /// Running shreds, shown together as one indicator.
     pub shreds: Vec<Arc<Progress>>,
+    /// Copies and moves by Yile's own engine (experimental).
+    pub copies: Vec<Arc<Progress>>,
     props: Option<PropsWin>,
     folder_icon: Option<crate::ui::foldericon_dlg::FolderIconDlg>,
     batch_rename: Option<crate::ui::rename_dlg::BatchRename>,
@@ -335,6 +337,7 @@ impl YileApp {
             drives: Vec::new(),
             trash_dirs: Vec::new(),
             shreds: Vec::new(),
+            copies: Vec::new(),
             props: None,
             folder_icon: None,
             batch_rename: None,
@@ -406,9 +409,15 @@ impl YileApp {
 
     fn spawn_op(&mut self, req: OpRequest) {
         self.ops_running += 1;
+        // Experimental: Yile's own copy engine for copies and moves.
+        let engine = self.settings.copy_engine && matches!(req.kind, OpKind::Copy | OpKind::Move) && req.dest.is_some();
         let progress = if req.kind == OpKind::Shred {
             let p = Arc::new(Progress::new("Shredding"));
             self.shreds.push(p.clone());
+            Some(p)
+        } else if engine {
+            let p = Arc::new(Progress::new(if req.kind == OpKind::Move { "Moving" } else { "Copying" }));
+            self.copies.push(p.clone());
             Some(p)
         } else {
             None
@@ -423,11 +432,29 @@ impl YileApp {
             }
             let _hands_off = crate::thumbs::let_go(hands);
             let names = |d: &std::path::Path| -> HashSet<std::ffi::OsString> { std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default() };
+            let mut cancelled = false;
+            let mut moved = None;
             let (error, created) = if req.kind.is_yile_trash_op() {
                 match crate::files::ops::run_trash_op(&req, progress.as_deref()) {
                     Ok(v) => (None, v),
                     Err(e) => (Some(e), Vec::new()),
                 }
+            } else if let (true, Some(p)) = (engine, progress.as_deref()) {
+                // Until conflicts get their own place in the jobs window, names that exist are kept side by side
+                // ("name (2)"): nothing is overwritten or skipped without asking.
+                let out = crate::files::engine::run(&req, p, &mut |c| Some(vec![crate::files::engine::Resolution::KeepBoth; c.len()]));
+                cancelled = out.cancelled;
+                let created: Vec<PathBuf> = out.arrived.iter().map(|(_, to)| to.clone()).collect();
+                if req.kind == OpKind::Move {
+                    // Drive-managed folder icons follow (renames already did; cross-drive moves do it here).
+                    for (from, to) in &out.arrived {
+                        if to.is_dir() {
+                            crate::foldericons::follow_move(from, to);
+                        }
+                    }
+                    moved = Some(out.arrived.clone());
+                }
+                (out.error_text(req.kind), created)
             } else {
                 // What's new in the destination afterwards: for Ctrl+Z (copies) and for selecting what a paste brought.
                 let before = match (&req.dest, req.kind) {
@@ -463,7 +490,7 @@ impl YileApp {
             for dir in &touched {
                 crate::loose::recheck(dir);
             }
-            let _ = tx.send(OpResult { request: req, error, created });
+            let _ = tx.send(OpResult { request: req, error, created, cancelled, moved });
             wake();
         });
     }
@@ -541,6 +568,7 @@ impl YileApp {
             if r.request.kind == OpKind::Shred {
                 self.shreds.retain(|p| !p.finished.load(std::sync::atomic::Ordering::Relaxed));
             }
+            self.copies.retain(|p| !p.finished.load(std::sync::atomic::Ordering::Relaxed));
             // Files that were staged out of 7-Zip / a browser drop: the staging folder is empty once moved.
             if let Some(stage) = r.request.sources.first().and_then(|p| p.parent()).filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("yile-drop-"))) {
                 let _ = std::fs::remove_dir_all(stage);
@@ -555,6 +583,19 @@ impl YileApp {
             }
             if r.error.is_none() && r.request.kind == OpKind::Merge {
                 self.ws.pane_mut().pending_select = r.request.dest.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+            }
+            // The copy engine carries on past errors: what did arrive can still be undone.
+            let partly = r.moved.as_ref().is_some_and(|m| !m.is_empty()) || (r.request.kind == OpKind::Copy && !r.created.is_empty());
+            if (r.error.is_some() || r.cancelled) && partly {
+                self.record_undo(&r);
+            }
+            if r.cancelled {
+                let verb = if r.request.kind == OpKind::Move { "Move" } else { "Copy" };
+                self.toast(format!("{verb} cancelled. What was already done stays."), false);
+                for p in self.ws.tab_mut().panes.iter_mut() {
+                    p.mark_changed(now);
+                }
+                continue;
             }
             match r.error {
                 Some(e) => self.toast(e, true),
@@ -624,7 +665,7 @@ impl YileApp {
         self.sync_views();
         crate::workspace::pane::SEARCH_SUBFOLDERS_DEFAULT.store(self.settings.search_subfolders, std::sync::atomic::Ordering::Relaxed);
         let sc = self.scanner.clone();
-        let mut timer = !self.shreds.is_empty();
+        let mut timer = !self.shreds.is_empty() || !self.copies.is_empty();
         for p in self.ws.tab_mut().panes.iter_mut() {
             p.tick(&sc, now);
             timer |= p.needs_timer();
@@ -1804,6 +1845,12 @@ impl YileApp {
         let req = &r.request;
         match (req.kind, &req.dest) {
             (OpKind::Copy, _) if !r.created.is_empty() => self.undo_push(&format!("Copy of {} item(s)", r.created.len()), Undo::Copied(r.created.clone())),
+            (OpKind::Move, Some(_)) if r.moved.is_some() => {
+                let pairs: Vec<(PathBuf, PathBuf)> = r.moved.iter().flatten().map(|(from, to)| (to.clone(), from.clone())).filter(|(now, _)| now.exists()).collect();
+                if !pairs.is_empty() {
+                    self.undo_push(&format!("Move of {} item(s)", pairs.len()), Undo::Moved(pairs));
+                }
+            }
             (OpKind::Move, Some(d)) => {
                 let pairs: Vec<(PathBuf, PathBuf)> = req
                     .sources

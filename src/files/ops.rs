@@ -61,6 +61,10 @@ pub struct OpResult {
     pub error: Option<String>,
     /// New entries that appeared in the destination (copies), so undo knows exactly what to remove.
     pub created: Vec<PathBuf>,
+    /// Stopped with Cancel (what was already done stays).
+    pub cancelled: bool,
+    /// Copy engine: exactly where each top-level item went, (from, to). Undo uses this instead of guessing by name.
+    pub moved: Option<Vec<(PathBuf, PathBuf)>>,
 }
 
 fn is_inside(dir: &Path, folder: &Path) -> bool {

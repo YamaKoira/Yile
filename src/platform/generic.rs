@@ -347,3 +347,19 @@ pub fn pick_picture(title: &str, start_dir: Option<&Path>) -> Result<Option<Path
 
 /// Windows only: tells egui the left button came up after a drag out (see windows_impl.rs).
 pub fn release_stuck_left_button(_hwnd: isize, _x: i32, _y: i32) {}
+
+/// Whether the drive holding `path` is an SSD: the kernel's `rotational` flag of the disk behind it
+/// (/sys/dev/block/MAJOR:MINOR, or its parent disk for a partition). None when it can't tell (btrfs, LVM...).
+pub fn is_ssd(path: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = std::fs::metadata(path).ok()?.dev();
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    let sys = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+    for dir in [sys.clone(), sys.parent()?.to_path_buf()] {
+        if let Ok(v) = std::fs::read_to_string(dir.join("queue/rotational")) {
+            return Some(v.trim() == "0");
+        }
+    }
+    None
+}

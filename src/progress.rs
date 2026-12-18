@@ -1,7 +1,20 @@
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     Mutex,
 };
+
+/// What a job is doing right now (`Progress::phase`).
+pub mod phase {
+    /// Looking at what's to be copied (sizes, names that already exist).
+    pub const PLANNING: u8 = 0;
+    /// Waiting for another job writing to the same drive.
+    #[allow(dead_code)] // the per-drive queue (0.8.1)
+    pub const QUEUED: u8 = 1;
+    pub const RUNNING: u8 = 2;
+    /// Waiting for you to decide about files that already exist.
+    pub const CONFLICTS: u8 = 3;
+    pub const DONE: u8 = 4;
+}
 
 /// Shared between a long-running worker and the status bar.
 #[derive(Default)]
@@ -12,6 +25,15 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// Set by the worker when it has finished (successfully or not).
     pub finished: AtomicBool,
+    /// The worker waits while this is set (copy engine jobs).
+    pub paused: AtomicBool,
+    /// Files done / files in all (copy engine jobs; `done`/`total` are bytes there).
+    pub items_done: AtomicU64,
+    pub items_total: AtomicU64,
+    /// Name of the file being worked on.
+    pub current: Mutex<String>,
+    /// See [`phase`].
+    pub phase: AtomicU8,
 }
 
 impl Progress {
@@ -31,6 +53,33 @@ impl Progress {
 
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Blocks while the job is paused. False if it was cancelled (paused or not).
+    pub fn wait_if_paused(&self) -> bool {
+        while self.paused.load(Ordering::Relaxed) && !self.cancelled() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        !self.cancelled()
+    }
+
+    pub fn set_phase(&self, p: u8) {
+        self.phase.store(p, Ordering::Relaxed);
+    }
+
+    pub fn phase(&self) -> u8 {
+        self.phase.load(Ordering::Relaxed)
+    }
+
+    pub fn set_current(&self, name: &str) {
+        if let Ok(mut c) = self.current.lock() {
+            c.clear();
+            c.push_str(name);
+        }
+    }
+
+    pub fn add_done(&self, bytes: u64) {
+        self.done.fetch_add(bytes, Ordering::Relaxed);
     }
 }
 

@@ -426,6 +426,19 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.add_space(4.0);
             ui.label(RichText::new("Yile never touches network drives. The only network use is downloading a link you drag in, and you can turn that off above.").weak().small());
             ui.add_space(8.0);
+            ui.heading("Experimental");
+            ui.label(RichText::new("Things being tried out before they become a permanent part of Yile.").weak().small());
+            ui.checkbox(&mut s.copy_engine, "Use Yile's own copy engine for copying and moving");
+            ui.label(
+                RichText::new(if cfg!(windows) {
+                    "Instead of Windows' copy window: same-drive moves are instant renames, files are copied as name.ycopy-part and only get their real name when complete, and errors don't stop the rest. Off = Windows does it, as before."
+                } else {
+                    "Same-drive moves are instant renames, files are copied as name.ycopy-part and only get their real name when complete, and errors don't stop the rest."
+                })
+                .weak()
+                .small(),
+            );
+            ui.add_space(8.0);
             ui.heading("About");
             ui.label(format!("Yile {}", env!("CARGO_PKG_VERSION")));
             ui.label(RichText::new("A fast, local-only file manager. `yile --version` prints the version too.").weak().small());

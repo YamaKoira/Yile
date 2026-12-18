@@ -35,7 +35,8 @@
 4. 0.8.3 Shred and URL-drop downloads as jobs.
 5. Out of Experimental after real use; then Versions.
 
-Status: planned (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
+Status: **0.8.0 done** (engine core: `src/files/engine.rs`; conflicts are kept side by side until 0.8.2).
+Planned before that (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 
 ## Where it plugs in (as of 0.7.66, when you start, bump to 0.8.0)

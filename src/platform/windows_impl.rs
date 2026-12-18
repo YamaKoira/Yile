@@ -686,6 +686,100 @@ pub fn run_file_op(req: &OpRequest, hwnd: isize) -> Res<()> {
     Ok(())
 }
 
+// ---- copy engine helpers -----------------------------------------------------------------------------------------
+
+/// `C:\very\long\path` -> `\\?\C:\very\long\path`, so paths past 260 characters work in the raw Win32 calls.
+fn long_wide(p: &Path) -> Vec<u16> {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    let long = if b.len() >= 3 && b[1] == b':' && b[0].is_ascii_alphabetic() && !s.starts_with(r"\\") {
+        format!(r"\\?\{}", s.replace('/', "\\"))
+    } else {
+        s.into_owned()
+    };
+    wide(&long)
+}
+
+/// Copies one file with CopyFileExW (keeps attributes, times and alternate streams; big files skip the cache so
+/// they don't push everything else out of memory). `on_bytes(n)` hears about every chunk; false cancels.
+pub fn copy_file_progress(src: &Path, dst: &Path, size: u64, on_bytes: &mut dyn FnMut(u64) -> bool) -> std::io::Result<()> {
+    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{CopyFileExW, LPPROGRESS_ROUTINE_CALLBACK_REASON}};
+    const COPY_FILE_FAIL_IF_EXISTS: u32 = 0x1;
+    const COPY_FILE_NO_BUFFERING: u32 = 0x1000;
+    const ERROR_REQUEST_ABORTED: u32 = 1235;
+    struct Ctx<'a> {
+        on_bytes: &'a mut dyn FnMut(u64) -> bool,
+        last: i64,
+    }
+    unsafe extern "system" fn progress(
+        _total: i64,
+        transferred: i64,
+        _stream_size: i64,
+        _stream_done: i64,
+        _stream: u32,
+        _reason: LPPROGRESS_ROUTINE_CALLBACK_REASON,
+        _from: HANDLE,
+        _to: HANDLE,
+        data: *const c_void,
+    ) -> u32 {
+        let ctx = &mut *(data as *mut Ctx);
+        let delta = (transferred - ctx.last).max(0) as u64;
+        ctx.last = transferred;
+        // 0 = PROGRESS_CONTINUE, 1 = PROGRESS_CANCEL (the part file is deleted by Windows).
+        if (ctx.on_bytes)(delta) {
+            0
+        } else {
+            1
+        }
+    }
+    let mut ctx = Ctx { on_bytes, last: 0 };
+    let flags = COPY_FILE_FAIL_IF_EXISTS | if size >= 256 << 20 { COPY_FILE_NO_BUFFERING } else { 0 };
+    let (from, to) = (long_wide(src), long_wide(dst));
+    let result = unsafe { CopyFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), Some(progress), Some(&mut ctx as *mut Ctx as *const c_void), None, flags) };
+    result.map_err(|e| {
+        let code = (e.code().0 as u32) & 0xFFFF;
+        if code == ERROR_REQUEST_ABORTED {
+            std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled")
+        } else {
+            std::io::Error::from_raw_os_error(code as i32)
+        }
+    })
+}
+
+/// Whether the drive holding `path` is an SSD (no seek penalty). None when Windows won't say.
+pub fn is_ssd(path: &Path) -> Option<bool> {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
+        System::{
+            Ioctl::{PropertyStandardQuery, StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY},
+            IO::DeviceIoControl,
+        },
+    };
+    let key = crate::nav::drive_key(path);
+    let letter = key.chars().next().filter(|c| c.is_ascii_alphabetic() && key.len() == 2)?;
+    let name = wide(&format!("\\\\.\\{letter}:"));
+    unsafe {
+        let hnd = CreateFileW(PCWSTR(name.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), windows::Win32::Foundation::HANDLE::default()).ok()?;
+        let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceSeekPenaltyProperty, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
+        let mut desc = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+        let mut got = 0u32;
+        let ok = DeviceIoControl(
+            hnd,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&query as *const _ as *const c_void),
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some(&mut desc as *mut _ as *mut c_void),
+            std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
+            Some(&mut got),
+            None,
+        )
+        .is_ok();
+        let _ = CloseHandle(hnd);
+        (ok && got as usize >= std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()).then_some(desc.IncursSeekPenalty.0 == 0)
+    }
+}
+
 // ---- clipboard ---------------------------------------------------------------------------------------------------
 
 pub fn clipboard_set(paths: &[PathBuf], cut: bool) -> Res<()> {
