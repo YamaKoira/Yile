@@ -417,6 +417,22 @@ impl YileApp {
 
     // ---- small helpers ----------------------------------------------------------------------------------------
 
+    /// Opens a folder color rules file (all drives, or the drive `drive` is on), made with a guide if new: in your
+    /// text editor (Settings) when one is set, otherwise whatever opens .txt files.
+    fn open_color_rules(&mut self, drive: Option<&std::path::Path>) {
+        match crate::colorrules::ensure_file(drive) {
+            Ok(p) => {
+                let r = if self.settings.text_in_editor {
+                    crate::edit::open(&self.settings.text_editor, std::slice::from_ref(&p))
+                } else {
+                    platform::open_path(&p)
+                };
+                self.check(r);
+            }
+            Err(e) => self.toast(format!("Couldn't make the folder color rules file: {e}"), true),
+        }
+    }
+
     /// Yuva's "Follow Yile": the last item you selected in this window (the cursor, when it's selected) goes to any
     /// Yuva that follows. Only while this window has focus, so another Yile's file operations don't take over.
     fn follow_selection(&mut self, ctx: &Context) {
@@ -1457,6 +1473,7 @@ impl YileApp {
                 platform::eject_drive(&root);
                 self.drives_at = Instant::now().checked_sub(Duration::from_secs(600)).unwrap_or(self.drives_at);
             }
+            Cmd::ColorRules(drive) => self.open_color_rules(drive.as_deref()),
             Cmd::Unmount(device) => {
                 // Step out of the drive first, or it's busy.
                 if let Some(drive) = self.drives.iter().find(|d| d.device == device).map(|d| d.path.clone()) {
@@ -2790,7 +2807,17 @@ impl eframe::App for YileApp {
             let mut open = true;
             let cur = self.ws.pane().dir.clone();
             let titles: Vec<String> = self.sidebar.sections.iter().filter(|s| s.kind == crate::sidebar_cfg::SectionKind::Normal).map(|s| s.title.clone()).collect();
-            let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur, &titles, &self.templates);
+            let drives: Vec<(String, PathBuf)> = self
+                .drives
+                .iter()
+                .filter(|d| d.mounted && !d.path.as_os_str().is_empty())
+                .map(|d| {
+                    let p = d.path.to_string_lossy();
+                    let label = if d.label.is_empty() || d.label == p { p.into_owned() } else { format!("{} ({})", d.label, p) };
+                    (label, d.path.clone())
+                })
+                .collect();
+            let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur, &titles, &self.templates, &drives);
             if out.changed {
                 ui::theme::apply(ctx, self.settings.theme);
                 ui::util::set_ellipsis(self.settings.ellipsis);
@@ -2814,19 +2841,8 @@ impl eframe::App for YileApp {
             if out.default_icons {
                 self.folder_icon = Some(crate::ui::foldericon_dlg::FolderIconDlg::for_defaults());
             }
-            if out.color_rules {
-                match crate::colorrules::ensure_file() {
-                    // In your text editor (Settings) when one is set, otherwise whatever opens .txt files.
-                    Ok(p) => {
-                        let r = if self.settings.text_in_editor {
-                            crate::edit::open(&self.settings.text_editor, std::slice::from_ref(&p))
-                        } else {
-                            platform::open_path(&p)
-                        };
-                        self.check(r);
-                    }
-                    Err(e) => self.toast(format!("Couldn't make the folder color rules file: {e}"), true),
-                }
+            if let Some(drive) = out.color_rules {
+                self.open_color_rules(drive.as_deref());
             }
             if out.clean_icons {
                 let roots: Vec<std::path::PathBuf> = self.drives.iter().map(|d| d.path.clone()).collect();

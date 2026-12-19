@@ -417,6 +417,10 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 env.cmds.push(Cmd::Properties(vec![dr.path.clone()]));
                                 ui.close();
                             }
+                            if ui.button("Folder color rules for this drive…").on_hover_text("Color folders on this drive by name (\"red Downloads\")").clicked() {
+                                env.cmds.push(Cmd::ColorRules(Some(dr.path.clone())));
+                                ui.close();
+                            }
                             if cfg!(windows) && dr.removable {
                                 ui.separator();
                                 if ui.button("Safely remove").clicked() {

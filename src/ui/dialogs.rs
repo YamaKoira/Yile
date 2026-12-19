@@ -209,10 +209,12 @@ pub struct SettingsOut {
     pub forget_views: bool,
     pub clean_icons: bool,
     pub default_icons: bool,
-    pub color_rules: bool,
+    /// Open a folder color rules file: Some(None) for all drives, Some(Some(drive)) for one.
+    pub color_rules: Option<Option<std::path::PathBuf>>,
 }
 
-pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path, sections: &[String], templates: &[(String, std::path::PathBuf)]) -> SettingsOut {
+/// `drives`: (label, root) of the mounted drives, for the per-drive folder color rules.
+pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path, sections: &[String], templates: &[(String, std::path::PathBuf)], drives: &[(String, std::path::PathBuf)]) -> SettingsOut {
     let before = s.clone();
     let mut out = SettingsOut::default();
     let closed = detached(ctx, "yile_settings", "Yile Settings", [560.0, 720.0], |ui| {
@@ -323,9 +325,20 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             if ui.button("Default folder icons…").on_hover_text("Pictures for every folder that has none of its own (Normal and Has loose files)").clicked() {
                 out.default_icons = true;
             }
-            if ui.button("Folder color rules…").on_hover_text("Color folders by name, wherever they are (\"Downloads: red\"): opens the rules file in your text editor").clicked() {
-                out.color_rules = true;
-            }
+            ui.menu_button("Folder color rules…", |ui| {
+                ui.label(RichText::new("Color folders by name (\"red Downloads\"). Opens the list in your text editor.").weak().small());
+                if ui.button("All drives").clicked() {
+                    out.color_rules = Some(None);
+                    ui.close();
+                }
+                ui.separator();
+                for (label, root) in drives {
+                    if ui.button(label).on_hover_text("Only this drive's folders; wins over the list for all drives").clicked() {
+                        out.color_rules = Some(Some(root.clone()));
+                        ui.close();
+                    }
+                }
+            });
             if ui.button("Clean up the icon index").on_hover_text("Forget folder icons of folders that no longer exist (moved or deleted outside Yile)").clicked() {
                 out.clean_icons = true;
             }

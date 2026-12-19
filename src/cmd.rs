@@ -16,6 +16,8 @@ pub enum Cmd {
     Mount(String),
     /// Linux: unmount a drive (by device).
     Unmount(String),
+    /// Open a folder color rules file: for all drives (None) or for the drive this path is on.
+    ColorRules(Option<PathBuf>),
     // Opening
     Open(PathBuf),
     OpenInNewTab(PathBuf),
