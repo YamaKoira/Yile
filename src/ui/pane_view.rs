@@ -640,11 +640,14 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 ui.painter().rect_stroke(inner, rounding, Stroke::new(1.0_f32, accent.gamma_multiply(0.7)), eframe::egui::StrokeKind::Middle);
             }
             let dimmed = e.hidden || (!env.cut.is_empty() && env.cut.contains(&e.path));
-            let base_text = if selected { visuals.strong_text_color() } else { visuals.text_color() };
+            let plain_text = if selected { visuals.strong_text_color() } else { visuals.text_color() };
             // A folder's name colour (Folder color), everywhere its name shows.
             let folder_color = (e.is_dir && !env.in_trash).then(|| crate::foldericons::color(&e.path, e.modified)).flatten();
-            let base_text = folder_color.unwrap_or(base_text);
+            let base_text = folder_color.unwrap_or(plain_text);
             let text_color = if dimmed { base_text.gamma_multiply(0.55) } else { base_text };
+            // Colour rules' parts, turns and strikes (folder-colors.txt).
+            let name_style = (!env.in_trash).then(|| crate::colorrules::style_for(&e.path, name, e.is_dir)).flatten();
+            let look = util::NameLook::new(base_text, plain_text, name_style.clone()).faded(if dimmed { 0.55 } else { 1.0 });
             // Secondary text stays readable on the selection highlight.
             let sec_color = if selected { visuals.strong_text_color() } else { dim };
             let kind = fileicon::kind_of(&e.ext, e.is_dir);
@@ -685,7 +688,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         None => CornerRadius::ZERO,
                     };
                     ui.painter().rect_filled(strip, corners, Color32::from_black_alpha(185));
-                    util::name_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), folder_color.unwrap_or(Color32::WHITE));
+                    let strip_look = util::NameLook::new(folder_color.unwrap_or(Color32::WHITE), Color32::WHITE, name_style.clone());
+                    util::look_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), &strip_look);
                 } else if renaming {
                     if let Some(r) = pane.rename.as_mut() {
                         if m.minimal {
@@ -700,7 +704,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         }
                     }
                 } else {
-                    util::name_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(m.tile_font()), text_color);
+                    util::look_elided_centered(ui.painter(), pos2(rect.center().x, icon_rect.bottom() + 4.0), rect.width() - 10.0, name, FontId::proportional(m.tile_font()), &look);
                 }
                 if right_clicked || drag_starting {
                     hit = if m.minimal {
@@ -733,7 +737,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         rename_editor(ui, base, area, false, text_font.clone(), r, e.is_dir, &mut evs);
                     }
                 } else {
-                    util::name_elided(ui.painter(), pos2(name_x, rect.center().y), name_right - name_x, name, text_font.clone(), text_color);
+                    util::look_elided(ui.painter(), pos2(name_x, rect.center().y), name_right - name_x, name, text_font.clone(), &look, true);
                     if mode == ViewMode::List {
                         let full_w = e.name.chars().count();
                         if full_w > m.label_chars || e.folder.is_some() {

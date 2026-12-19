@@ -6,7 +6,7 @@ use crate::{
     ui::{
         dialogs::CrumbMenu,
         glyphs::Glyph,
-        menus, pathcomplete, theme,
+        menus, pathcomplete, theme, util,
         widgets::{icon_button, icon_button_id},
     },
     workspace::pane::Pane,
@@ -486,6 +486,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], 
         }
         let plain = if i == n - 1 { v.strong_text_color() } else { v.text_color() };
         let color = crate::foldericons::color_periodic(&c.path).unwrap_or(plain);
+        let look = util::NameLook::new(color, plain, crate::colorrules::style_for(&c.path, &c.label, true));
         let mark = if mounted[i] { MARK } else { 0.0 };
         if mounted[i] {
             let g = Rect::from_center_size(pos2(r.left() + 6.0 + MARK / 2.0, r.center().y), vec2(14.0, 14.0));
@@ -493,12 +494,11 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], 
         }
         let r = Rect::from_min_max(pos2(r.left() + mark, r.top()), r.max);
         if cut {
-            let mut job = egui::text::LayoutJob::simple_singleline(c.label.clone(), font.clone(), color);
-            job.wrap = egui::text::TextWrapping { max_width: w - 14.0 - mark, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-            let galley = painter.layout_job(job);
+            let galley = util::look_galley(&painter, &c.label, font.clone(), &look, w - 14.0 - mark);
             painter.galley(pos2(r.left() + 7.0, r.center().y - galley.size().y / 2.0), galley, color);
         } else {
-            painter.text(r.center(), egui::Align2::CENTER_CENTER, &c.label, font.clone(), color);
+            let galley = util::look_galley(&painter, &c.label, font.clone(), &look, f32::INFINITY);
+            painter.galley(r.center() - galley.size() / 2.0, galley, color);
         }
         let resp = if cut { resp.on_hover_text(&c.label) } else { resp };
         if resp.clicked() {

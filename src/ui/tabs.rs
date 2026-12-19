@@ -64,12 +64,23 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         // Whether the pointer is over the tab at all: once it's on the X, the X has the hover, not the tab, and asking
         // `resp.hovered()` made the X vanish before it could be clicked on inactive tabs.
         let show_close = active || pointer.is_some_and(|p| r.contains(p));
-        util::text_elided(ui.painter(), pos2(r.left() + 11.0, r.center().y + 1.0), r.width() - if show_close { 36.0 } else { 20.0 }, &tab.title(), FontId::proportional(13.0), match crate::foldericons::color_periodic(&dir) {
-            Some(c) if active => c,
-            Some(c) => c.gamma_multiply(0.7),
-            None if active => v.text_color(),
-            None => v.weak_text_color(),
-        });
+        let title = tab.title();
+        let folder_color = crate::foldericons::color_periodic(&dir);
+        let plain = if active { v.text_color() } else { v.weak_text_color() };
+        let look = match crate::colorrules::style_for(&dir, &title, true) {
+            // Colour rules' parts and turns: inactive tabs fade them like a folder colour.
+            Some(style) => util::NameLook::new(folder_color.unwrap_or(plain), plain, Some(style)).faded(if active { 1.0 } else { 0.7 }),
+            None => util::NameLook::new(
+                match folder_color {
+                    Some(c) if active => c,
+                    Some(c) => c.gamma_multiply(0.7),
+                    None => plain,
+                },
+                plain,
+                None,
+            ),
+        };
+        util::look_elided(ui.painter(), pos2(r.left() + 11.0, r.center().y + 1.0), r.width() - if show_close { 36.0 } else { 20.0 }, &title, FontId::proportional(13.0), &look, false);
         if show_close {
             let cr = ui.interact(close_rect, ui.id().with(("tabclose", tab.id)), Sense::click());
             if cr.hovered() {

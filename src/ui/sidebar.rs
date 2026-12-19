@@ -312,10 +312,16 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                     None => fileicon::paint_ex(ui.painter(), ir, fileicon::Kind::Folder, "", false, loose),
                                 }
                             }
-                            util::text_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off, &item.name, FontId::proportional(14.0), {
-                                let plain = if is_folder && env.current == path { v.strong_text_color() } else { v.text_color() };
-                                if is_folder && !item.home { crate::foldericons::color_periodic(&path).unwrap_or(plain) } else { plain }
-                            });
+                            let plain = if is_folder && env.current == path { v.strong_text_color() } else { v.text_color() };
+                            let look = if is_folder && !item.home {
+                                let base = crate::foldericons::color_periodic(&path).unwrap_or(plain);
+                                util::NameLook::new(base, plain, crate::colorrules::style_for(&path, &item.name, true))
+                            } else {
+                                // Files only take the rules' <<parts>>.
+                                let style = (!is_folder && !item.home).then(|| crate::colorrules::style_for(&path, &item.name, false)).flatten();
+                                util::NameLook::new(plain, plain, style)
+                            };
+                            util::look_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off, &item.name, FontId::proportional(14.0), &look, false);
                         }
                         if item.group {
                             if resp.clicked() {

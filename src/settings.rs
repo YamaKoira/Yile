@@ -76,6 +76,16 @@ pub enum Ellipsis {
     Middle,
 }
 
+/// What a plain drop (no Shift or Ctrl) does.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DropDefault {
+    /// Windows' rule: move on the same drive, copy to another drive.
+    #[default]
+    Windows,
+    /// Always move, also to another drive (Ctrl still copies).
+    Move,
+}
+
 /// Right-click while dragging toggles copy / move (same choices as Yuva).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum DragToggle {
@@ -118,6 +128,8 @@ pub struct Settings {
     pub list_thumbnails: bool,
     /// Ask Move/Copy in a menu under the cursor after a drop instead of following Shift/Ctrl.
     pub ask_on_drop: bool,
+    /// A plain drop: Windows' rule or always move.
+    pub drop_default: DropDefault,
     /// Right-click while dragging switches Move <-> Copy.
     pub drag_toggle: DragToggle,
     pub theme: Theme,
@@ -195,6 +207,7 @@ impl Default for Settings {
             hide_single_tab_bar: true,
             list_thumbnails: false,
             ask_on_drop: false,
+            drop_default: DropDefault::Windows,
             drag_toggle: DragToggle::ThreadState,
             thumbnails: true,
             loose_files: true,

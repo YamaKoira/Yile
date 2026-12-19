@@ -1171,7 +1171,7 @@ impl YileApp {
                 // Files coming from another app: the OS drives this drag, we only show where it would land.
                 let (ctrl, shift) = d.ext_keys;
                 let default_copy = match &d.hover {
-                    Some(DropTarget::Folder(dest)) => d.paths.is_empty() || drive_key(&d.from_dir) != drive_key(dest),
+                    Some(DropTarget::Folder(dest)) => d.paths.is_empty() || self.cross_drive_copies(&d.from_dir, dest),
                     _ => false,
                 };
                 // Holding Shift/Ctrl changes the action, and the label says what will really happen. A link is
@@ -1257,15 +1257,21 @@ impl YileApp {
         }
     }
 
-    /// Explorer's rule: Ctrl copies, Shift moves, otherwise move within a drive and copy across drives.
+    /// Explorer's rule: Ctrl copies, Shift moves, otherwise move within a drive and copy across drives (or always
+    /// move, if set).
     fn drop_is_copy(&self, from: &std::path::Path, dest: &std::path::Path, m: Modifiers) -> bool {
         if m.command {
             true
         } else if m.shift {
             false
         } else {
-            drive_key(from) != drive_key(dest)
+            self.cross_drive_copies(from, dest)
         }
+    }
+
+    /// A plain drop copies: to another drive, unless Settings says always move.
+    fn cross_drive_copies(&self, from: &std::path::Path, dest: &std::path::Path) -> bool {
+        self.settings.drop_default == crate::settings::DropDefault::Windows && drive_key(from) != drive_key(dest)
     }
 
     /// Files dragged in from other applications (Explorer, 7-Zip, a browser...): hover feedback and the drop itself.
@@ -1325,7 +1331,7 @@ impl YileApp {
                                 }
                             };
                             // Staged files are already our own copies: moving them out of staging is the copy.
-                            let copy = if info.staged { false } else if info.ctrl { true } else if info.shift { false } else { drive_key(&from_dir) != drive_key(&dest) };
+                            let copy = if info.staged { false } else if info.ctrl { true } else if info.shift { false } else { self.cross_drive_copies(&from_dir, &dest) };
                             if self.settings.ask_on_drop {
                                 self.drop_menu = Some(DropMenu { paths: info.paths, dest, pos, opened: ctx.cumulative_pass_nr() });
                             } else {

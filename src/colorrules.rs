@@ -1,69 +1,181 @@
-//! Folder color rules: text files that give every folder with a certain name a color.
+//! Folder color rules: text files that give folders (and, if asked, files) with certain names a color.
 //!
 //! ```text
 //! red Downloads
 //! blue Documents, Pictures "Saved Games"
 //! "Season *" teal
+//! green <2026>             only the "2026" part of folder names
+//! pink <<_>>               every "_" in folder and file names
+//! red orange "Hot stuff"   letters take turns: red, orange, red...
+//! ~~Old~~                  struck through
 //! ```
-//! One color per line, with any number of names, in any order. Quotes are only needed for names with spaces (or a
-//! name that is itself a color word); commas are optional. Names ignore case, `*` matches anything. The same color
-//! can come back on another line; for a name listed twice, the first line wins.
+//! One line holds colors and names, in any order. Quotes are only needed for names with spaces (or a name that is
+//! itself a color word); commas are optional. Names ignore case, `*` matches anything (whole names only).
+//!
+//! * A plain name is a whole folder name. The first line naming it wins.
+//! * `<piece>` colors only that piece, wherever it is in a folder's name; `<<piece>>` does the same for files too.
+//!   `<` and `>` can't be in a Windows file name, so a rule never clashes with a real name. Pieces paint over the
+//!   whole-name color; where two pieces overlap, the earlier line wins.
+//! * Two or more colors on a line take turns letter by letter (spaces don't count as letters).
+//! * `~~name~~` (or `~~<piece>~~`, `~~<<piece>>~~`) strikes it through. A line with only strikes needs no color.
+//! * `gray` is the normal text color (handy in a mix: `white gray`); `white` is brighter.
+//!
+//! Drawing only: nothing here changes sorting or the names themselves.
 //!
 //! Two layers: one list for all drives (`folder-colors.txt` in Yile's settings folder), and one per drive
 //! (`<drive>\.ycore\folder-colors.txt`, so it travels with the drive; the system drive, which has no `.ycore`, keeps
-//! its list in the settings folder as `folder-colors-C.txt`). A color set on the folder itself wins, then the
-//! drive's list, then the one for all drives.
+//! its list in the settings folder as `folder-colors-C.txt`). A color set on the folder itself wins over whole-name
+//! rules, then the drive's list, then the one for all drives.
 //!
-//! Cheap: a list is read the first time a folder of its drive is looked up, and again only when its date changes
-//! (looked at every 2 s). A folder's rule is found on the folder-icon thread together with its own color, and cached
-//! with it, so drawing costs nothing extra.
+//! Cheap: a list is read the first time a name on its drive is looked up, and again only when its date changes
+//! (looked at every 2 s). A name's look is worked out once and kept until a list changes, so drawing costs a lookup.
 
 use crate::foldericons::COLORS;
+use eframe::egui::Color32;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
 const FILE: &str = "folder-colors.txt";
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 
+/// Colors only the rules files know (the right-click menu keeps its presets).
+const EXTRA: &[(&str, [u8; 3])] = &[("white", [240, 240, 240])];
+
+/// "gray"/"grey": the normal text color.
+fn is_gray(word: &str) -> bool {
+    word == "gray" || word == "grey"
+}
+
+fn is_color_word(word: &str) -> bool {
+    is_gray(word) || COLORS.iter().any(|(k, _, _)| *k == word) || EXTRA.iter().any(|(k, _)| *k == word)
+}
+
+/// A color key's look: None = the normal text color (gray, unknown).
+fn paint_of(key: &str) -> Paint {
+    if let Some(c) = crate::foldericons::color_of(key) {
+        return Paint::Color(c);
+    }
+    match EXTRA.iter().find(|(k, _)| *k == key) {
+        Some((_, [r, g, b])) => Paint::Color(Color32::from_rgb(*r, *g, *b)),
+        None => Paint::Plain,
+    }
+}
+
+/// A rule color key's color (None: gray, the normal text color).
+pub fn color_of_key(key: &str) -> Option<Color32> {
+    match paint_of(key) {
+        Paint::Color(c) => Some(c),
+        Paint::Plain => None,
+    }
+}
+
+/// How one letter is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paint {
+    /// The normal text color (as if the folder had no color).
+    Plain,
+    Color(Color32),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cell {
+    /// None: whatever the name would be drawn in anyway.
+    pub paint: Option<Paint>,
+    pub strike: bool,
+}
+
+/// One cell per character of the name.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NameStyle {
+    pub cells: Vec<Cell>,
+}
+
+/// What one name on a line stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    /// A whole folder name (lower case, may hold `*`).
+    Whole(String),
+    /// A piece of a name (lower case, taken as written); `files`: files too.
+    Piece { text: String, files: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Rule {
+    target: Target,
+    /// Taking turns letter by letter; empty: strike only.
+    colors: Vec<String>,
+    strike: bool,
+}
+
 /// One rules file, read.
 struct List {
     file: PathBuf,
-    /// Lower-case name → color key.
-    exact: HashMap<String, String>,
-    /// Lower-case patterns with `*`, in file order (the first match wins).
-    wild: Vec<(String, String)>,
+    /// Lower-case whole name → colors (first line wins).
+    exact: HashMap<String, Vec<String>>,
+    /// Whole-name patterns with `*` and their colors, in file order (the first match wins).
+    wild: Vec<(String, Vec<String>)>,
+    /// Struck whole names and patterns.
+    strike_whole: Vec<String>,
+    /// Piece rules, in file order.
+    pieces: Vec<Rule>,
     /// The file's date when read (None: no file).
     mtime: Option<SystemTime>,
 }
 
 impl List {
-    fn read(file: PathBuf) -> Self {
-        let mtime = file_time(&file);
-        let mut list = List { file, exact: HashMap::new(), wild: Vec::new(), mtime };
-        if mtime.is_none() {
-            return list;
-        }
-        let Ok(text) = std::fs::read_to_string(&list.file) else {
-            return list;
-        };
-        for (color, names) in text.lines().filter_map(parse_line) {
-            for name in names {
-                if name.contains('*') {
-                    list.wild.push((name, color.clone()));
-                } else {
-                    list.exact.entry(name).or_insert_with(|| color.clone());
+    fn empty(file: PathBuf, mtime: Option<SystemTime>) -> Self {
+        List { file, exact: HashMap::new(), wild: Vec::new(), strike_whole: Vec::new(), pieces: Vec::new(), mtime }
+    }
+
+    fn from_text(file: PathBuf, mtime: Option<SystemTime>, text: &str) -> Self {
+        let mut list = List::empty(file, mtime);
+        for rule in text.lines().flat_map(parse_line) {
+            match &rule.target {
+                Target::Whole(name) => {
+                    if rule.strike {
+                        list.strike_whole.push(name.clone());
+                    }
+                    if rule.colors.is_empty() {
+                        continue;
+                    }
+                    if name.contains('*') {
+                        list.wild.push((name.clone(), rule.colors.clone()));
+                    } else {
+                        list.exact.entry(name.clone()).or_insert_with(|| rule.colors.clone());
+                    }
                 }
+                Target::Piece { .. } => list.pieces.push(rule),
             }
         }
         list
     }
 
-    fn get(&self, name: &str) -> Option<&String> {
+    fn read(file: PathBuf) -> Self {
+        let mtime = file_time(&file);
+        if mtime.is_none() {
+            return List::empty(file, None);
+        }
+        match std::fs::read_to_string(&file) {
+            Ok(text) => List::from_text(file, mtime, &text),
+            Err(_) => List::empty(file, mtime),
+        }
+    }
+
+    /// The whole-name colors for this (lower-case) folder name.
+    fn get(&self, name: &str) -> Option<&Vec<String>> {
         self.exact.get(name).or_else(|| self.wild.iter().find(|(p, _)| glob(p, name)).map(|(_, c)| c))
+    }
+
+    fn struck(&self, name: &str) -> bool {
+        self.strike_whole.iter().any(|p| if p.contains('*') { glob(p, name) } else { p == name })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.wild.is_empty() && self.strike_whole.is_empty() && self.pieces.is_empty()
     }
 }
 
@@ -72,9 +184,23 @@ struct Rules {
     /// By drive (see [`drive_key`]).
     drives: HashMap<String, List>,
     checked: Instant,
+    /// Worked-out looks by path: (name shown, is folder, has its own color, look (None: plain)). Keyed so a lookup
+    /// needs no allocation.
+    styles: HashMap<PathBuf, Vec<(String, bool, bool, Option<Arc<NameStyle>>)>>,
 }
 
 static RULES: Mutex<Option<Rules>> = Mutex::new(None);
+
+fn with_rules<R>(f: impl FnOnce(&mut Rules) -> R) -> R {
+    let mut guard = RULES.lock().unwrap_or_else(|e| e.into_inner());
+    let rules = guard.get_or_insert_with(|| Rules {
+        all: List::read(all_drives_file()),
+        drives: HashMap::new(),
+        checked: Instant::now(),
+        styles: HashMap::new(),
+    });
+    f(rules)
+}
 
 fn file_time(file: &Path) -> Option<SystemTime> {
     std::fs::metadata(file).and_then(|m| m.modified()).ok()
@@ -101,56 +227,110 @@ pub fn drive_file(path: &Path) -> PathBuf {
     crate::config::config_dir().join(format!("folder-colors-{tag}.txt"))
 }
 
-/// Splits a line into words: `"quoted words"` stay together, spaces and commas separate. (text, was quoted)
-fn words(line: &str) -> Vec<(String, bool)> {
+/// One word of a line: its characters, each with whether it was inside quotes.
+type Word = Vec<(char, bool)>;
+
+/// Splits a line into words: spaces and commas outside quotes separate; quotes are dropped but remembered, so
+/// `<"Saved Games">` stays one word.
+fn words(line: &str) -> Vec<Word> {
     let mut out = Vec::new();
-    let mut chars = line.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        if c.is_whitespace() || c == ',' {
-            chars.next();
-        } else if c == '"' {
-            chars.next();
-            let w: String = chars.by_ref().take_while(|&c| c != '"').collect();
-            out.push((w, true));
-        } else {
-            let mut w = String::new();
-            while let Some(&c) = chars.peek() {
-                if c.is_whitespace() || c == ',' || c == '"' {
-                    break;
-                }
-                w.push(c);
-                chars.next();
+    let mut cur: Word = Vec::new();
+    let mut quoted = false;
+    let mut had_quotes = false;
+    for c in line.chars() {
+        if c == '"' {
+            quoted = !quoted;
+            had_quotes = true;
+        } else if !quoted && (c.is_whitespace() || c == ',') {
+            if !cur.is_empty() || had_quotes {
+                out.push(std::mem::take(&mut cur));
             }
-            out.push((w, false));
+            had_quotes = false;
+        } else {
+            cur.push((c, quoted));
         }
+    }
+    if !cur.is_empty() || had_quotes {
+        out.push(cur);
     }
     out
 }
 
-/// One line: a color and the names it's for. Notes (#), blank lines and lines without exactly one color (or
-/// without names) give None.
-fn parse_line(line: &str) -> Option<(String, Vec<String>)> {
-    let line = line.trim();
-    if line.is_empty() || line.starts_with('#') {
+fn starts_with(w: &[(char, bool)], s: &str) -> bool {
+    let n = s.chars().count();
+    w.len() >= n && w.iter().zip(s.chars()).all(|(&(c, q), m)| !q && c == m)
+}
+
+fn ends_with(w: &[(char, bool)], s: &str) -> bool {
+    let n = s.chars().count();
+    w.len() >= n && w[w.len() - n..].iter().zip(s.chars()).all(|(&(c, q), m)| !q && c == m)
+}
+
+/// A word that is a name: its target and whether it is struck through.
+fn target_of(mut w: &[(char, bool)]) -> Option<(Target, bool)> {
+    let mut strike = false;
+    if starts_with(w, "~~") {
+        strike = true;
+        w = &w[2..];
+        if ends_with(w, "~~") {
+            w = &w[..w.len() - 2];
+        }
+    }
+    let piece = if starts_with(w, "<<") {
+        w = &w[2..];
+        Some(true)
+    } else if starts_with(w, "<") {
+        w = &w[1..];
+        Some(false)
+    } else {
+        None
+    };
+    if piece.is_some() {
+        // Closing marks are optional, and may come in any order with a closing strike.
+        loop {
+            if ends_with(w, ">") {
+                w = &w[..w.len() - 1];
+            } else if ends_with(w, "~~") {
+                w = &w[..w.len() - 2];
+                strike = true;
+            } else {
+                break;
+            }
+        }
+    }
+    let text: String = w.iter().map(|&(c, _)| c).collect::<String>().trim().to_lowercase();
+    if text.is_empty() {
         return None;
     }
-    let mut color = None;
-    let mut names = Vec::new();
-    for (w, quoted) in words(line) {
-        let lower = w.trim().to_lowercase();
-        if lower.is_empty() {
-            continue;
-        }
-        if !quoted && COLORS.iter().any(|(k, _, _)| *k == lower) {
-            if color.replace(lower).is_some() {
-                return None; // Two colors: which one? Skip the line.
-            }
-        } else {
-            names.push(lower);
+    let target = match piece {
+        Some(files) => Target::Piece { text, files },
+        None => Target::Whole(text),
+    };
+    Some((target, strike))
+}
+
+/// One line: the rules it holds. Notes (#), blank lines, lines with names but no color (and no strikes) give none.
+fn parse_line(line: &str) -> Vec<Rule> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return Vec::new();
+    }
+    let mut colors = Vec::new();
+    let mut targets = Vec::new();
+    for w in words(line) {
+        let plain = w.iter().all(|&(_, q)| !q);
+        let lower: String = w.iter().map(|&(c, _)| c).collect::<String>().to_lowercase();
+        if plain && is_color_word(&lower) {
+            colors.push(if is_gray(&lower) { "gray".to_owned() } else { lower });
+        } else if let Some(t) = target_of(&w) {
+            targets.push(t);
         }
     }
-    let color = color?;
-    (!names.is_empty()).then_some((color, names))
+    targets
+        .into_iter()
+        .filter(|(_, strike)| *strike || !colors.is_empty())
+        .map(|(target, strike)| Rule { target, colors: colors.clone(), strike })
+        .collect()
 }
 
 /// `*` matches any run of characters (both already lower case).
@@ -170,20 +350,127 @@ fn glob(pattern: &str, name: &str) -> bool {
     true
 }
 
-/// The color key a rule gives this folder, if any (folder-icon thread).
+/// The color key a whole-name rule gives this folder, if any (folder-icon thread). With several colors taking
+/// turns, the first stands for the folder where only one color fits (thumbnail badges and such).
 pub fn color_for(dir: &Path) -> Option<String> {
     let name = dir.file_name()?.to_string_lossy().to_lowercase();
     let key = drive_key(dir);
-    let mut guard = RULES.lock().unwrap();
-    let rules = guard.get_or_insert_with(|| Rules { all: List::read(all_drives_file()), drives: HashMap::new(), checked: Instant::now() });
-    let drive = rules.drives.entry(key).or_insert_with(|| List::read(drive_file(dir)));
-    drive.get(&name).or_else(|| rules.all.get(&name)).cloned()
+    with_rules(|rules| {
+        let drive = rules.drives.entry(key).or_insert_with(|| List::read(drive_file(dir)));
+        drive.get(&name).or_else(|| rules.all.get(&name)).and_then(|c| c.first()).cloned()
+    })
+}
+
+/// Lower case, one character for one: keeps positions lined up with the name as written.
+fn lower_chars(s: &str) -> Vec<char> {
+    s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+}
+
+/// Paints `cells[range]` with `colors` taking turns (spaces keep the current color without using a turn). Cells
+/// already painted by an earlier rule stay.
+fn paint(cells: &mut [Cell], chars: &[char], range: std::ops::Range<usize>, colors: &[String], strike: bool) {
+    let mut turn = 0;
+    for i in range {
+        if !colors.is_empty() {
+            if cells[i].paint.is_none() {
+                cells[i].paint = Some(paint_of(&colors[turn % colors.len()]));
+            }
+            if !chars[i].is_whitespace() {
+                turn += 1;
+            }
+        }
+        cells[i].strike |= strike;
+    }
+}
+
+/// Works a name's look out from the lists (drive's first). `own_color`: the folder has a color of its own, which
+/// wins over whole-name colors (it is drawn as the base color).
+fn work_out(name: &str, is_dir: bool, own_color: bool, lists: [&List; 2]) -> Option<NameStyle> {
+    let chars: Vec<char> = name.chars().collect();
+    let lower = lower_chars(name);
+    let lower_name: String = lower.iter().collect();
+    let mut cells = vec![Cell::default(); chars.len()];
+
+    // Pieces first: they paint over the whole-name color.
+    for list in lists {
+        for rule in &list.pieces {
+            let Target::Piece { text, files } = &rule.target else { continue };
+            if !is_dir && !files {
+                continue;
+            }
+            let piece = lower_chars(text);
+            if piece.is_empty() || piece.len() > lower.len() {
+                continue;
+            }
+            let mut i = 0;
+            while i + piece.len() <= lower.len() {
+                if lower[i..i + piece.len()] == piece[..] {
+                    paint(&mut cells, &chars, i..i + piece.len(), &rule.colors, rule.strike);
+                    i += piece.len();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    if is_dir {
+        if !own_color {
+            if let Some(colors) = lists.iter().find_map(|l| l.get(&lower_name)) {
+                // One color is already the base color: only turns need painting letter by letter.
+                if colors.len() > 1 || colors.iter().any(|c| matches!(paint_of(c), Paint::Plain)) {
+                    paint(&mut cells, &chars, 0..chars.len(), colors, false);
+                }
+            }
+        }
+        if lists.iter().any(|l| l.struck(&lower_name)) {
+            cells.iter_mut().for_each(|c| c.strike = true);
+        }
+    }
+
+    cells.iter().any(|c| *c != Cell::default()).then_some(NameStyle { cells })
+}
+
+/// How to draw `name` (as shown for `path`: usually its file name, or a tab's or bookmark's label) beyond its base
+/// color, if the rules say anything about it. Cheap after the first call (kept until a rules file changes).
+/// `own_color`: the folder has a color of its own.
+pub fn style(path: &Path, name: &str, is_dir: bool, own_color: bool) -> Option<Arc<NameStyle>> {
+    if name.is_empty() {
+        return None;
+    }
+    with_rules(|rules| {
+        if let Some(known) = rules.styles.get(path) {
+            if let Some((.., found)) = known.iter().find(|(n, d, o, _)| n == name && *d == is_dir && *o == own_color) {
+                return found.clone();
+            }
+        }
+        let drive = rules.drives.entry(drive_key(path)).or_insert_with(|| List::read(drive_file(path)));
+        let found = if drive.is_empty() && rules.all.is_empty() {
+            None
+        } else {
+            work_out(name, is_dir, own_color, [drive, &rules.all]).map(Arc::new)
+        };
+        if rules.styles.len() > 20_000 {
+            rules.styles.clear();
+        }
+        rules.styles.entry(path.to_path_buf()).or_default().push((name.to_owned(), is_dir, own_color, found.clone()));
+        found
+    })
+}
+
+/// [`style`] for something on screen, knowing whether a folder has its own color. Nothing for network paths.
+pub fn style_for(path: &Path, name: &str, is_dir: bool) -> Option<Arc<NameStyle>> {
+    if crate::platform::is_network_path(path) {
+        return None;
+    }
+    let own = is_dir && crate::foldericons::has_own_color(path);
+    style(path, name, is_dir, own)
 }
 
 /// Every frame: true when a rules file in use was saved since it was read (it's read again, and folder colors need
 /// looking up again). Looks at the files' dates at most every 2 s.
 pub fn changed() -> bool {
-    let mut guard = RULES.lock().unwrap();
+    let mut guard = RULES.lock().unwrap_or_else(|e| e.into_inner());
     let Some(rules) = guard.as_mut() else {
         return false; // Nothing read yet: nothing shown from them to update.
     };
@@ -198,11 +485,15 @@ pub fn changed() -> bool {
             any = true;
         }
     }
+    if any {
+        rules.styles.clear();
+    }
     any
 }
 
 fn guide(drive: Option<&Path>) -> String {
-    let mut names: Vec<&str> = COLORS.iter().map(|(k, _, _)| *k).collect();
+    let mut names: Vec<&str> = COLORS.iter().map(|(k, _, _)| *k).chain(EXTRA.iter().map(|(k, _)| *k)).collect();
+    names.push("gray");
     names.sort_unstable();
     let scope = match drive {
         None => "Folders with these names get these colors on every drive. Each drive can have its own list too\n\
@@ -217,12 +508,27 @@ fn guide(drive: Option<&Path>) -> String {
         "# Yile folder color rules\n\
          #\n\
          # {scope}\n\
-         # One color per line, then the folder names, in any order:\n\
+         # Each line has colors and names, in any order:\n\
          #     red Downloads\n\
          #     blue Documents, Pictures \"Saved Games\"\n\
          # Quotes only for names with spaces (or a name that is a color word). Commas are optional.\n\
          # Names ignore upper and lower case; * matches anything (\"Season *\" teal).\n\
-         # The same color can have more lines. A color set on a folder itself (right-click, Color) wins over these.\n\
+         # The same color can have more lines; for a name listed twice, the first line wins.\n\
+         # A color set on a folder itself (right-click, Color) wins over whole names.\n\
+         #\n\
+         # Parts of names:\n\
+         #     green <2026>          colors only \"2026\", wherever it is in a folder's name\n\
+         #     pink <<_>>            the same, in file names too\n\
+         #     yellow <\"my pics\">    quotes go inside the marks\n\
+         # Parts paint over the whole name's color. Where two parts overlap, the earlier line wins.\n\
+         #\n\
+         # More colors on one line take turns letter by letter (spaces don't count):\n\
+         #     red orange Downloads\n\
+         #     white gray <<draft>>  gray is the normal text color, white is brighter\n\
+         #\n\
+         # Strike through: ~~Old~~, ~~<old>~~, ~~<<old>>~~ (no color needed; add one to color it too).\n\
+         #\n\
+         # It's only how names look: sorting and the names themselves don't change.\n\
          # Lines starting with # are notes. Yile picks up changes when you save.\n\
          #\n\
          # Colors: {}\n\
@@ -260,27 +566,45 @@ pub fn ensure_file(drive: Option<&Path>) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    fn line(s: &str) -> Option<(String, Vec<String>)> {
-        parse_line(s)
+    fn whole(name: &str, colors: &[&str]) -> Rule {
+        Rule { target: Target::Whole(name.into()), colors: colors.iter().map(|c| c.to_string()).collect(), strike: false }
+    }
+
+    fn piece(text: &str, files: bool, colors: &[&str], strike: bool) -> Rule {
+        Rule { target: Target::Piece { text: text.into(), files }, colors: colors.iter().map(|c| c.to_string()).collect(), strike }
     }
 
     #[test]
     fn lines() {
-        assert_eq!(line("red Downloads"), Some(("red".into(), vec!["downloads".into()])));
-        assert_eq!(line("\"Downloads\" red"), Some(("red".into(), vec!["downloads".into()])));
+        assert_eq!(parse_line("red Downloads"), vec![whole("downloads", &["red"])]);
+        assert_eq!(parse_line("\"Downloads\" red"), vec![whole("downloads", &["red"])]);
         assert_eq!(
-            line("Red \"Downloads\", \"Documents\", Pictures"),
-            Some(("red".into(), vec!["downloads".into(), "documents".into(), "pictures".into()]))
+            parse_line("Red \"Downloads\", \"Documents\", Pictures"),
+            vec![whole("downloads", &["red"]), whole("documents", &["red"]), whole("pictures", &["red"])]
         );
-        assert_eq!(line("blue Documents Pictures"), Some(("blue".into(), vec!["documents".into(), "pictures".into()])));
-        assert_eq!(line("teal \"Saved Games\""), Some(("teal".into(), vec!["saved games".into()])));
-        assert_eq!(line("green \"Red\""), Some(("green".into(), vec!["red".into()])));
-        assert_eq!(line("\"Season *\" teal"), Some(("teal".into(), vec!["season *".into()])));
-        assert_eq!(line("# red Downloads"), None);
-        assert_eq!(line("red blue Downloads"), None);
-        assert_eq!(line("mauve Downloads"), None);
-        assert_eq!(line("red"), None);
-        assert_eq!(line("red \"\""), None);
+        assert_eq!(parse_line("teal \"Saved Games\""), vec![whole("saved games", &["teal"])]);
+        assert_eq!(parse_line("green \"Red\""), vec![whole("red", &["green"])]);
+        assert_eq!(parse_line("\"Season *\" teal"), vec![whole("season *", &["teal"])]);
+        assert_eq!(parse_line("# red Downloads"), vec![]);
+        assert_eq!(parse_line("mauve Downloads"), vec![]); // "mauve" is a name, and there's no color
+        assert_eq!(parse_line("red"), vec![]);
+        assert_eq!(parse_line("red \"\""), vec![]);
+        // Taking turns, gray/grey.
+        assert_eq!(parse_line("red orange folder"), vec![whole("folder", &["red", "orange"])]);
+        assert_eq!(parse_line("white grey x"), vec![whole("x", &["white", "gray"])]);
+    }
+
+    #[test]
+    fn pieces_and_strikes() {
+        assert_eq!(parse_line("green <2026>"), vec![piece("2026", false, &["green"], false)]);
+        assert_eq!(parse_line("pink <<_>>"), vec![piece("_", true, &["pink"], false)]);
+        assert_eq!(parse_line("yellow <\"my pics\">"), vec![piece("my pics", false, &["yellow"], false)]);
+        assert_eq!(parse_line("yellow \"<red>\""), vec![whole("<red>", &["yellow"])]); // all quoted: a plain name
+        assert_eq!(parse_line("~~Old~~"), vec![Rule { target: Target::Whole("old".into()), colors: vec![], strike: true }]);
+        assert_eq!(parse_line("~~<<old>>~~"), vec![piece("old", true, &[], true)]);
+        assert_eq!(parse_line("red ~~<old>~~"), vec![piece("old", false, &["red"], true)]);
+        assert_eq!(parse_line("<old>"), vec![]); // no color, no strike
+        assert_eq!(parse_line("red <2026"), vec![piece("2026", false, &["red"], false)]); // closing mark optional
     }
 
     #[test]
@@ -294,18 +618,63 @@ mod tests {
         assert!(!glob("ab*ba", "aba"));
     }
 
+    fn list(text: &str) -> List {
+        List::from_text(PathBuf::new(), None, text)
+    }
+
     #[test]
     fn first_line_wins() {
-        let dir = std::env::temp_dir().join(format!("yile-colorrules-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join(FILE);
-        std::fs::write(&f, "red Downloads\nblue downloads Music\nred Pictures\n\"Season *\" teal\n").unwrap();
-        let list = List::read(f);
-        assert_eq!(list.get("downloads").map(String::as_str), Some("red"));
-        assert_eq!(list.get("music").map(String::as_str), Some("blue"));
-        assert_eq!(list.get("pictures").map(String::as_str), Some("red"));
-        assert_eq!(list.get("season 2").map(String::as_str), Some("teal"));
-        assert_eq!(list.get("other"), None);
-        let _ = std::fs::remove_dir_all(dir);
+        let l = list("red Downloads\nblue downloads Music\nred Pictures\n\"Season *\" teal\n");
+        assert_eq!(l.get("downloads").map(|c| c[0].as_str()), Some("red"));
+        assert_eq!(l.get("music").map(|c| c[0].as_str()), Some("blue"));
+        assert_eq!(l.get("season 2").map(|c| c[0].as_str()), Some("teal"));
+        assert_eq!(l.get("other"), None);
+    }
+
+    fn color(key: &str) -> Option<Paint> {
+        Some(paint_of(key))
+    }
+
+    #[test]
+    fn looks() {
+        let l = list("red <downloaded>\nyellow <pictures>\ngreen <2026>\npink <<_>>\nblue <pic>\n");
+        let empty = list("");
+        let s = work_out("Downloaded_pictures_2026", true, false, [&l, &empty]).unwrap();
+        assert_eq!(s.cells[0].paint, color("red"));
+        assert_eq!(s.cells[10].paint, color("pink"));
+        assert_eq!(s.cells[11].paint, color("yellow")); // "pictures" came before "pic"
+        assert_eq!(s.cells[20].paint, color("green"));
+        // Files only get <<>> rules.
+        let f = work_out("Downloaded_pictures_2026", false, false, [&l, &empty]).unwrap();
+        assert_eq!(f.cells[0].paint, None);
+        assert_eq!(f.cells[10].paint, color("pink"));
+        assert!(work_out("readme.txt", false, false, [&l, &empty]).is_none());
+    }
+
+    #[test]
+    fn turns_and_strikes() {
+        let l = list("red orange \"a b\"\n~~Old~~\nwhite gray <<xy>>\nteal Plain\n");
+        let empty = list("");
+        let s = work_out("A b", true, false, [&l, &empty]).unwrap();
+        assert_eq!(s.cells[0].paint, color("red"));
+        assert_eq!(s.cells[2].paint, color("orange")); // the space didn't take a turn
+        // An own color wins over the whole-name turns.
+        assert!(work_out("A b", true, true, [&l, &empty]).is_none());
+        // A single whole color is the base color: nothing to draw letter by letter.
+        assert!(work_out("plain", true, false, [&l, &empty]).is_none());
+        let o = work_out("old", true, false, [&l, &empty]).unwrap();
+        assert!(o.cells.iter().all(|c| c.strike && c.paint.is_none()));
+        let x = work_out("xy.png", false, false, [&l, &empty]).unwrap();
+        assert_eq!(x.cells[0].paint, color("white"));
+        assert_eq!(x.cells[1].paint, Some(Paint::Plain));
+        assert_eq!(x.cells[2].paint, None);
+    }
+
+    #[test]
+    fn drive_list_first() {
+        let drive = list("blue <x>\n");
+        let all = list("red <x>\nred Docs\n");
+        let s = work_out("x", true, false, [&drive, &all]).unwrap();
+        assert_eq!(s.cells[0].paint, color("blue"));
     }
 }

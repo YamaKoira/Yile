@@ -367,7 +367,14 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.checkbox(&mut s.confirm_trash, "Ask before moving to the Recycle Bin");
             ui.checkbox(&mut s.native_drag_out, "Drag files out of the window into other apps");
             ui.checkbox(&mut s.drop_on_programs, "Dropping files onto a program or script (.exe, .bat, .cmd, .ps1, .sh, .lua, .py) starts it with those files");
-            ui.checkbox(&mut s.ask_on_drop, "After dropping, ask Move / Copy in a menu (otherwise Shift = move, Ctrl = copy, same drive = move)");
+            ui.checkbox(&mut s.ask_on_drop, "After dropping, ask Move / Copy in a menu (otherwise Shift = move, Ctrl = copy)");
+            ui.horizontal(|ui| {
+                ui.label("A plain drop:");
+                ui.radio_value(&mut s.drop_default, crate::settings::DropDefault::Windows, "Windows' way")
+                    .on_hover_text("Move on the same drive, copy to another drive");
+                ui.radio_value(&mut s.drop_default, crate::settings::DropDefault::Move, "Always move")
+                    .on_hover_text("Also to another drive, and for files dropped in from other apps (Yuva too). Ctrl still copies");
+            });
             ui.label("Right-click while dragging toggles copy / move:");
             ui.horizontal(|ui| {
                 ui.radio_value(&mut s.drag_toggle, crate::settings::DragToggle::Off, "Off");

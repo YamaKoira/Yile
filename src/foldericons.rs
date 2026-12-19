@@ -541,6 +541,8 @@ fn stamp_of(p: &Path) -> Option<(u64, u64)> {
 struct Found {
     icons: [Option<IconRef>; 2],
     color: Option<Color32>,
+    /// The color is the folder's own (set on it), not from a rules file.
+    own: bool,
     /// The folder's modified time when it was looked up.
     mtime: Option<SystemTime>,
     checked: Instant,
@@ -611,14 +613,16 @@ fn state() -> &'static State {
                 }
                 let index = index_time.and(indexes.get(&store)).map(|(_, i)| i);
                 let files = own_files(&dir).or_else(|| drive_files(index?, &store, &key));
-                let color = own_color(&dir)
-                    .or_else(|| index?.folders.get(&key)?.color.clone())
-                    .or_else(|| crate::colorrules::color_for(&dir))
-                    .and_then(|k| color_of(&k));
+                let own = own_color(&dir).or_else(|| index?.folders.get(&key)?.color.clone());
+                let own_set = own.is_some();
+                let color = match own {
+                    Some(k) => color_of(&k),
+                    None => crate::colorrules::color_for(&dir).and_then(|k| crate::colorrules::color_of_key(&k)),
+                };
                 let icons = refs_of(files.unwrap_or([None, None]));
                 want_decoded(&icons);
                 let s = state();
-                s.known.lock().unwrap().insert(dir.clone(), Found { icons, color, mtime, checked: Instant::now() });
+                s.known.lock().unwrap().insert(dir.clone(), Found { icons, color, own: own_set, mtime, checked: Instant::now() });
                 s.pending.lock().unwrap().remove(&dir);
                 if let Some(wake) = s.wake.lock().unwrap().as_ref() {
                     wake();
@@ -795,6 +799,11 @@ pub fn color_periodic(dir: &Path) -> Option<Color32> {
             None
         }
     }
+}
+
+/// The folder has a color of its own (set on it, not from a rules file), as far as is known yet.
+pub fn has_own_color(dir: &Path) -> bool {
+    state().known.lock().unwrap().get(dir).is_some_and(|f| f.own)
 }
 
 #[cfg(test)]
