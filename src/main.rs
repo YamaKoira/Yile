@@ -15,6 +15,7 @@ mod launch;
 mod loose;
 mod wallpaper;
 mod yuva;
+mod yuva_follow;
 mod edit;
 mod model;
 mod nav;

@@ -223,6 +223,8 @@ pub struct YileApp {
     pub toasts: Vec<Toast>,
     /// "Minimal" jobs: the last finished copy / move, shown in the bottom bar instead of a notification (text, when).
     pub status_note: Option<(String, f64)>,
+    /// The last item told to a following Yuva (see follow_selection).
+    follow_sent: Option<PathBuf>,
     pub confirm: Option<Confirm>,
     /// Closing while copies run: the "still running" question is showing.
     quit_ask: bool,
@@ -375,6 +377,7 @@ impl YileApp {
             drag: None,
             toasts: Vec::new(),
             status_note: None,
+            follow_sent: None,
             confirm: None,
             quit_ask: false,
             quit_ok: false,
@@ -413,6 +416,28 @@ impl YileApp {
     }
 
     // ---- small helpers ----------------------------------------------------------------------------------------
+
+    /// Yuva's "Follow Yile": the last item you selected in this window (the cursor, when it's selected) goes to any
+    /// Yuva that follows. Only while this window has focus, so another Yile's file operations don't take over.
+    fn follow_selection(&mut self, ctx: &Context) {
+        if !ctx.input(|i| i.focused) {
+            // Coming back to this window counts as selecting here again (another Yile may have changed it meanwhile).
+            self.follow_sent = None;
+            return;
+        }
+        let pane = self.ws.pane();
+        let Some(cur) = pane.cursor.as_ref().filter(|c| pane.selected.contains(*c)) else {
+            return;
+        };
+        let Some(entry) = pane.listing.by_id.get(cur).and_then(|&i| pane.listing.raw.get(i)) else {
+            return;
+        };
+        if self.follow_sent.as_deref() == Some(entry.path.as_path()) {
+            return;
+        }
+        self.follow_sent = Some(entry.path.clone());
+        crate::yuva_follow::selected(&entry.path);
+    }
 
     /// A finished file operation: a notification, or with "minimal" jobs a note in the bottom bar (one at a time,
     /// the newest replaces the last instead of stacking up).
@@ -2744,6 +2769,7 @@ impl eframe::App for YileApp {
         self.thumbs.begin_frame();
         self.keys(ctx, &mut cmds);
         ui::draw(self, root, &mut cmds);
+        self.follow_selection(ctx);
         self.external_events(ctx, &mut cmds);
         self.process_drag(ctx, &mut cmds);
         self.external_drops(ctx, &mut cmds);
