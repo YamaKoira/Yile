@@ -539,6 +539,30 @@ fn guide(drive: Option<&Path>) -> String {
     if cfg!(windows) { text.replace('\n', "\r\n") } else { text }
 }
 
+const GUIDE_TITLE: &str = "# Yile folder color rules";
+
+/// `text` with its guide replaced by `guide`, or None when nothing needs changing (already current, or the file
+/// doesn't start with Yile's guide: then it's left alone). The guide is the leading block of `#` lines up to and
+/// including "# Colors: ...", plus the blank lines after it; notes of your own after that stay.
+fn refresh_guide(text: &str, guide: &str) -> Option<String> {
+    if !text.trim_start_matches('\u{feff}').starts_with(GUIDE_TITLE) {
+        return None;
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let leading = lines.iter().take_while(|l| l.trim_start().starts_with('#')).count();
+    let mut end = lines[..leading]
+        .iter()
+        .position(|l| l.trim_start().starts_with("# Colors:"))
+        .map(|i| i + 1)
+        .unwrap_or(leading);
+    while end < lines.len() && lines[end].trim().is_empty() {
+        end += 1;
+    }
+    let rest: String = lines[end..].concat();
+    let updated = format!("{guide}{rest}");
+    (updated != text).then_some(updated)
+}
+
 /// The rules file for all drives (None) or for the drive `drive` is on, made with a short guide if it isn't there
 /// yet. Gives its path.
 pub fn ensure_file(drive: Option<&Path>) -> std::io::Result<PathBuf> {
@@ -547,6 +571,16 @@ pub fn ensure_file(drive: Option<&Path>) -> std::io::Result<PathBuf> {
         Some(d) => drive_file(d),
     };
     if file.exists() {
+        // Bring the guide at the top up to date (it may be from an older Yile); the rules under it stay as they are.
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let shown = drive.and_then(crate::ycore::mount_point);
+            if let Some(updated) = refresh_guide(&text, &guide(shown.as_deref().or(drive))) {
+                let tmp = file.with_extension("txt.tmp");
+                if std::fs::write(&tmp, updated).is_ok() {
+                    let _ = std::fs::rename(&tmp, &file);
+                }
+            }
+        }
         return Ok(file);
     }
     let dir = file.parent().unwrap_or(Path::new("."));
@@ -606,6 +640,17 @@ mod tests {
         assert_eq!(parse_line("red ~~<old>~~"), vec![piece("old", false, &["red"], true)]);
         assert_eq!(parse_line("<old>"), vec![]); // no color, no strike
         assert_eq!(parse_line("red <2026"), vec![piece("2026", false, &["red"], false)]); // closing mark optional
+    }
+
+    #[test]
+    fn guide_refresh() {
+        let new_guide = "# Yile folder color rules\n# new\n# Colors: red\n\n";
+        let old = "# Yile folder color rules\n# old\n# Colors: blue\n\n# my note\nred Downloads\n";
+        assert_eq!(refresh_guide(old, new_guide).as_deref(), Some("# Yile folder color rules\n# new\n# Colors: red\n\n# my note\nred Downloads\n"));
+        // Already current, or not Yile's guide: left alone.
+        assert_eq!(refresh_guide("# Yile folder color rules\n# new\n# Colors: red\n\nred x\n", new_guide), None);
+        assert_eq!(refresh_guide("# mine\nred x\n", new_guide), None);
+        assert_eq!(refresh_guide("red x\n", new_guide), None);
     }
 
     #[test]
