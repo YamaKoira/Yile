@@ -4,6 +4,7 @@ mod animated;
 mod app;
 mod archive;
 mod cmd;
+mod colorrules;
 mod config;
 mod files;
 mod fontfix;

@@ -611,7 +611,10 @@ fn state() -> &'static State {
                 }
                 let index = index_time.and(indexes.get(&store)).map(|(_, i)| i);
                 let files = own_files(&dir).or_else(|| drive_files(index?, &store, &key));
-                let color = own_color(&dir).or_else(|| index?.folders.get(&key)?.color.clone()).and_then(|k| color_of(&k));
+                let color = own_color(&dir)
+                    .or_else(|| index?.folders.get(&key)?.color.clone())
+                    .or_else(|| crate::colorrules::color_for(&dir))
+                    .and_then(|k| color_of(&k));
                 let icons = refs_of(files.unwrap_or([None, None]));
                 want_decoded(&icons);
                 let s = state();
@@ -647,6 +650,11 @@ fn reload_defaults() {
 /// Uploads pictures the worker decoded. Call once per frame.
 pub fn poll(ctx: &Context) {
     let s = state();
+    // The color rules file was saved: look the folders up again (their colors may have changed).
+    if crate::colorrules::changed() {
+        s.known.lock().unwrap().clear();
+        ctx.request_repaint();
+    }
     let done: Vec<_> = std::mem::take(&mut *s.decoded.lock().unwrap());
     if done.is_empty() {
         return;

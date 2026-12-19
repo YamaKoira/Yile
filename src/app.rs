@@ -436,7 +436,10 @@ impl YileApp {
             return;
         }
         self.follow_sent = Some(entry.path.clone());
-        crate::yuva_follow::selected(&entry.path);
+        // Folders aren't sent at all (making one selects it, and Yuva has nothing to show for it).
+        if !entry.is_dir {
+            crate::yuva_follow::selected(&entry.path);
+        }
     }
 
     /// A finished file operation: a notification, or with "minimal" jobs a note in the bottom bar (one at a time,
@@ -2810,6 +2813,20 @@ impl eframe::App for YileApp {
             }
             if out.default_icons {
                 self.folder_icon = Some(crate::ui::foldericon_dlg::FolderIconDlg::for_defaults());
+            }
+            if out.color_rules {
+                match crate::colorrules::ensure_file() {
+                    // In your text editor (Settings) when one is set, otherwise whatever opens .txt files.
+                    Ok(p) => {
+                        let r = if self.settings.text_in_editor {
+                            crate::edit::open(&self.settings.text_editor, std::slice::from_ref(&p))
+                        } else {
+                            platform::open_path(&p)
+                        };
+                        self.check(r);
+                    }
+                    Err(e) => self.toast(format!("Couldn't make the folder color rules file: {e}"), true),
+                }
             }
             if out.clean_icons {
                 let roots: Vec<std::path::PathBuf> = self.drives.iter().map(|d| d.path.clone()).collect();

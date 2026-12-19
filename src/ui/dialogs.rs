@@ -209,6 +209,7 @@ pub struct SettingsOut {
     pub forget_views: bool,
     pub clean_icons: bool,
     pub default_icons: bool,
+    pub color_rules: bool,
 }
 
 pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current_dir: &std::path::Path, sections: &[String], templates: &[(String, std::path::PathBuf)]) -> SettingsOut {
@@ -321,6 +322,9 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             });
             if ui.button("Default folder icons…").on_hover_text("Pictures for every folder that has none of its own (Normal and Has loose files)").clicked() {
                 out.default_icons = true;
+            }
+            if ui.button("Folder color rules…").on_hover_text("Color folders by name, wherever they are (\"Downloads: red\"): opens the rules file in your text editor").clicked() {
+                out.color_rules = true;
             }
             if ui.button("Clean up the icon index").on_hover_text("Forget folder icons of folders that no longer exist (moved or deleted outside Yile)").clicked() {
                 out.clean_icons = true;
