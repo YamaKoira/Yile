@@ -64,6 +64,10 @@ icon for Open folder, brush for Clear finished.
 from; the folder a drop went into lights up green for a moment (`src/ui/landed.rs`, folder rows and sidebar entries),
 and a copy into a subfolder keeps your selection; only one row can be the drop target per frame (`ui::claim_drop`,
 rows sharing an edge both lit up); Page Up / Page Down go to the top / bottom.
+**0.8.7**: "Minimal" jobs (Settings → Experimental): the jobs live in the bottom bar left of the free space
+(`jobs_view::bar_readout`: "Copying 3 items to Pictures · 42%" with a thin progress line, pulsing when names already
+exist, ✔ when done), clicking opens the jobs window upwards; finished copies / moves become one note there
+(`app.status_note`, newest replaces the last, fades after 5 s) instead of stacked notifications; errors still pop up.
 
 ## Later (when the list is empty)
 

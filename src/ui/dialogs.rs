@@ -442,6 +442,8 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
                 ui.checkbox(&mut s.jobs_auto_show, "Automatically show the jobs window when names already exist");
                 ui.checkbox(&mut s.replace_to_trash, "Replace sends the old file to Yile's trash (otherwise it's deleted)");
                 ui.checkbox(&mut s.jobs_always_show, "Always show the jobs button (otherwise only while something runs, or just ran)");
+                ui.checkbox(&mut s.jobs_in_status_bar, "Minimal: file operations in the bottom bar instead of a toolbar button");
+                ui.label(RichText::new("Progress shows as text with a thin line under it, left of the free space; click it for the jobs window. Finished copies and moves are noted there too, instead of as notifications (errors still pop up).").weak().small());
             });
             ui.add_space(8.0);
             ui.heading("About");

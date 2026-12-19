@@ -15,7 +15,8 @@ fn grouped(n: usize) -> String {
     out
 }
 
-pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, shreds: &[std::sync::Arc<crate::progress::Progress>], cmds: &mut Vec<Cmd>) {
+/// `jobs`: the "minimal" file-operations readout, left of the free space (None: the toolbar button has them).
+pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, shreds: &[std::sync::Arc<crate::progress::Progress>], jobs: Option<crate::ui::jobs_view::BarReadout>, cmds: &mut Vec<Cmd>) {
     ui.horizontal_centered(|ui| {
         ui.add_space(10.0);
         let l = &pane.listing;
@@ -72,6 +73,10 @@ pub fn show(ui: &mut Ui, pane: &Pane, drives: &[DriveInfo], ops_running: usize, 
                 if d.total > 0 {
                     ui.label(RichText::new(format!("{} free of {}", format_size(d.free), format_size(d.total))).small().weak());
                 }
+            }
+            if let Some(r) = jobs {
+                ui.add_space(12.0);
+                crate::ui::jobs_view::bar_readout(ui, r, cmds);
             }
         });
     });

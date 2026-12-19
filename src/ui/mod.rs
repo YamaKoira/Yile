@@ -57,6 +57,9 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
     let jobs_open = app.jobs.open;
     let jobs_t = jobs_view::reveal(ctx, jobs_state);
     let jobs_done_for = app.jobs.done_for();
+    // "Minimal": the jobs live in the bottom bar, not the toolbar.
+    let jobs_in_bar = app.settings.copy_engine && app.settings.jobs_in_status_bar;
+    let toolbar_jobs_t = if jobs_in_bar { 0.0 } else { jobs_t };
     egui::Panel::top("toolbar").exact_size(46.0).show(root, |ui| {
         let split = app.ws.tab().panes.len() > 1;
         let in_trash = crate::trash::is_trash_dir(&app.ws.pane().dir);
@@ -69,13 +72,22 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             (true, _) => (&mut right[0], left.first()),
             _ => (&mut left[0], None),
         };
-        let st = toolbar::BarState { drives: &drive_points, path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, other, active_index, divider_x, jobs: jobs_state, jobs_open, jobs_t, jobs_done_for };
+        let st = toolbar::BarState { drives: &drive_points, path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, other, active_index, divider_x, jobs: jobs_state, jobs_open, jobs_t: toolbar_jobs_t, jobs_done_for };
         toolbar::show(ui, pane, st, cmds, &mut app.drag);
     });
 
     egui::Panel::bottom("status").exact_size(26.0).show(root, |ui| {
         let engine_jobs = app.jobs.list.iter().filter(|j| j.running()).count();
-        status::show(ui, app.ws.pane(), &app.drives, app.ops_running.saturating_sub(engine_jobs), &app.shreds, cmds);
+        let now = ctx.input(|i| i.time);
+        let readout = jobs_in_bar.then(|| jobs_view::BarReadout {
+            jobs: &app.jobs,
+            state: jobs_state,
+            t: jobs_t,
+            done_for: jobs_done_for,
+            open: jobs_open,
+            note: app.status_note.as_ref().map(|(text, at)| (text.as_str(), (now - at) as f32)),
+        });
+        status::show(ui, app.ws.pane(), &app.drives, app.ops_running.saturating_sub(engine_jobs), &app.shreds, readout, cmds);
     });
 
     let side = egui::Panel::left("sidebar").resizable(true).default_size(app.sidebar_width).size_range(160.0..=420.0).frame(Frame::NONE.fill(v.panel_fill)).show(root, |ui| {

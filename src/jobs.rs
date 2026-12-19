@@ -151,7 +151,6 @@ impl Job {
     }
 
     /// "Copying 3 items to Pictures" / "Copied 3 items to Pictures"
-    #[cfg(test)]
     pub fn title(&self) -> String {
         let (a, b, c) = self.title_parts();
         format!("{a}{b}{c}")
@@ -321,6 +320,22 @@ impl Jobs {
         if !self.list.iter().any(Job::failed) {
             self.unseen_failure = false;
         }
+    }
+
+    /// For the bottom bar: what's running ("Copying 3 items to Pictures", or "3 file operations").
+    pub fn running_summary(&self) -> String {
+        let running: Vec<&Job> = self.list.iter().filter(|j| j.running()).collect();
+        match running.as_slice() {
+            [one] => one.title(),
+            many => format!("{} file operations", many.len()),
+        }
+    }
+
+    /// For the bottom bar: the last one that ended ("Copied 3 items to Pictures").
+    pub fn last_finished_title(&self) -> Option<String> {
+        self.list.iter().filter(|j| !j.running()).max_by_key(|j| j.ended).map(|j| {
+            if j.end.as_ref().is_some_and(|e| e.cancelled) { format!("{} (cancelled)", j.title()) } else { j.title() }
+        })
     }
 
     pub fn any_running(&self) -> bool {

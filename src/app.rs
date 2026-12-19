@@ -221,6 +221,8 @@ pub struct YileApp {
     pub clip_has_files: bool,
     pub drag: Option<DragState>,
     pub toasts: Vec<Toast>,
+    /// "Minimal" jobs: the last finished copy / move, shown in the bottom bar instead of a notification (text, when).
+    pub status_note: Option<(String, f64)>,
     pub confirm: Option<Confirm>,
     /// Closing while copies run: the "still running" question is showing.
     quit_ask: bool,
@@ -372,6 +374,7 @@ impl YileApp {
             clip_has_files: false,
             drag: None,
             toasts: Vec::new(),
+            status_note: None,
             confirm: None,
             quit_ask: false,
             quit_ok: false,
@@ -410,6 +413,16 @@ impl YileApp {
     }
 
     // ---- small helpers ----------------------------------------------------------------------------------------
+
+    /// A finished file operation: a notification, or with "minimal" jobs a note in the bottom bar (one at a time,
+    /// the newest replaces the last instead of stacking up).
+    fn op_note(&mut self, text: impl Into<String>) {
+        if self.settings.copy_engine && self.settings.jobs_in_status_bar {
+            self.status_note = Some((text.into(), self.now));
+        } else {
+            self.toast(text, false);
+        }
+    }
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
         self.toasts.push(Toast { text: text.into(), error, until: self.now + if error { 8.0 } else { 3.5 } });
@@ -753,7 +766,7 @@ impl YileApp {
                         OpKind::Shred => "Shredding",
                         _ => "Copy",
                     };
-                    self.toast(format!("{verb} cancelled. What was already done stays."), false);
+                    self.op_note(format!("{verb} cancelled. What was already done stays."));
                 }
                 for p in self.ws.tab_mut().panes.iter_mut() {
                     p.mark_changed(now);
@@ -781,7 +794,7 @@ impl YileApp {
                             Some(note) => format!("{msg}  ·  {note}"),
                             None => msg,
                         };
-                        self.toast(msg, false);
+                        self.op_note(msg);
                     }
                 }
             }
@@ -795,7 +808,11 @@ impl YileApp {
             let cancelled = end.cancelled;
             // Toast only when the button never showed it (a quick one), or when it failed.
             if (!self.jobs.finish(id, end) || failed) && !cancelled {
-                self.toast(text, failed);
+                if failed {
+                    self.toast(text, true);
+                } else {
+                    self.op_note(text);
+                }
             }
             for p in self.ws.tab_mut().panes.iter_mut() {
                 p.mark_changed(now);

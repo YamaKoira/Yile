@@ -115,6 +115,98 @@ pub fn button(ui: &mut Ui, state: ButtonState, t: f32, done_for: f32, open: bool
     }
 }
 
+/// What the bottom bar needs for its file-operations readout ("minimal" jobs, Settings → Experimental).
+pub struct BarReadout<'a> {
+    pub jobs: &'a Jobs,
+    pub state: ButtonState,
+    /// How far in it is (see [`reveal`]).
+    pub t: f32,
+    pub done_for: f32,
+    pub open: bool,
+    /// A finished copy / move noted here instead of as a notification, and how old it is (seconds).
+    pub note: Option<(&'a str, f32)>,
+}
+
+/// How long a note stays in the bottom bar, and how long it takes to fade.
+const NOTE_FOR: f32 = 5.0;
+const NOTE_FADE: f32 = 0.6;
+
+/// The bottom bar's file-operations readout: one line of text with a thin progress line under it. Drawn in a
+/// right-to-left layout (it sits left of the free space). Clicking it opens the jobs window, upwards.
+pub fn bar_readout(ui: &mut Ui, r: BarReadout, cmds: &mut Vec<Cmd>) {
+    let v = ui.visuals().clone();
+    let accent = theme::accent(v.dark_mode);
+    let font = FontId::proportional(12.0);
+    let time = ui.input(|i| i.time) as f32;
+    // What to say, in what colour, with what progress line (None = no line), and whether it opens the window.
+    let state = if r.t > 0.0 && r.state == ButtonState::Hidden { ui.ctx().data(|d| d.get_temp::<ButtonState>(egui::Id::new("yile_jobs_reveal"))).unwrap_or(r.state) } else { r.state };
+    let (text, color, line, clickable, alpha) = match state {
+        _ if r.t <= 0.0 => match r.note {
+            Some((note, age)) if age < NOTE_FOR + NOTE_FADE => {
+                if age >= NOTE_FOR {
+                    ui.ctx().request_repaint();
+                } else {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(NOTE_FOR - age));
+                }
+                (note.to_owned(), v.weak_text_color(), None, false, (1.0 - (age - NOTE_FOR).max(0.0) / NOTE_FADE).clamp(0.0, 1.0))
+            }
+            _ => return,
+        },
+        ButtonState::Hidden => return,
+        ButtonState::Running(f) => (format!("{}  ·  {:.0}%", r.jobs.running_summary(), f * 100.0), v.text_color(), Some((f, accent)), true, r.t),
+        ButtonState::Attention => {
+            let k = 0.55 + 0.45 * (time * 4.0).sin().abs();
+            ui.ctx().request_repaint();
+            ("Names already exist: click to choose".to_owned(), attention_color().gamma_multiply(k), Some((1.0, attention_color().gamma_multiply(k))), true, r.t)
+        }
+        ButtonState::Done => {
+            // The line fills up and then fades away while "✔" shows.
+            let k = (r.done_for / 0.6).clamp(0.0, 1.0);
+            if k < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            (format!("✔  {}", r.jobs.last_finished_title().unwrap_or_else(|| "Done".into())), v.text_color(), Some((1.0, accent.gamma_multiply(1.0 - k))), true, r.t)
+        }
+        ButtonState::Idle { failed: true } => ("!  Some files couldn't be copied or moved".to_owned(), fail_color(), None, true, r.t),
+        ButtonState::Idle { failed: false } => (r.jobs.last_finished_title().unwrap_or_else(|| "File operations".into()), v.weak_text_color(), None, true, r.t),
+    };
+    let max_w = 340.0;
+    let painter = ui.painter().clone();
+    let shown = fit_name(&painter, &text, max_w, &font);
+    let text_w = painter.layout_no_wrap(shown.clone(), font.clone(), color).size().x;
+    let w = text_w + 12.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, ui.available_height().min(22.0)), Sense::hover());
+    let resp = ui.interact(rect, egui::Id::new("yile_status_jobs"), if clickable { Sense::click() } else { Sense::hover() });
+    if clickable {
+        ui.ctx().data_mut(|d| d.insert_temp(rect_id(), rect));
+    }
+    let mut p = painter.clone();
+    p.set_opacity(alpha);
+    if r.open && clickable {
+        p.rect_filled(rect, 4.0, theme::select_fill(&v));
+    } else if clickable && resp.hovered() {
+        p.rect_filled(rect, 4.0, theme::hover_fill(&v));
+    }
+    let text_rect = Rect::from_center_size(pos2(rect.center().x, rect.center().y - 1.0), vec2(text_w, 14.0));
+    p.text(pos2(text_rect.left(), text_rect.center().y), Align2::LEFT_CENTER, &shown, font, color);
+    if let Some((f, col)) = line {
+        let track = Rect::from_min_size(pos2(text_rect.left(), text_rect.bottom() + 2.0), vec2(text_w, 2.0));
+        if state != ButtonState::Done {
+            p.rect_filled(track, 1.0, v.weak_text_color().gamma_multiply(0.3));
+        }
+        p.rect_filled(Rect::from_min_size(track.min, vec2(text_w * f.clamp(0.0, 1.0), 2.0)), 1.0, col);
+    }
+    if r.t < 1.0 && r.t > 0.0 {
+        ui.ctx().request_repaint();
+    }
+    if clickable {
+        let tip = if text != shown { text.clone() } else { "File operations".to_owned() };
+        if resp.on_hover_text(tip).clicked() {
+            cmds.push(Cmd::ToggleJobs);
+        }
+    }
+}
+
 /// The first `k` (0..1) of a polyline, by length.
 fn partial(pts: &[egui::Pos2], k: f32) -> Vec<egui::Pos2> {
     let lens: Vec<f32> = pts.windows(2).map(|w| w[0].distance(w[1])).collect();
@@ -156,22 +248,27 @@ pub fn window(ctx: &egui::Context, jobs: &mut Jobs, mut thumbs: Option<&mut crat
     const W: f32 = 400.0;
     let screen = ctx.content_rect();
     let x = (anchor.right() - W).clamp(screen.left() + 8.0, (screen.right() - W - 8.0).max(screen.left() + 8.0));
+    // From the bottom bar ("minimal" jobs) it comes up from below instead of dropping down.
+    let up = anchor.center().y > screen.center().y;
+    let room = if up { anchor.top() - screen.top() } else { screen.bottom() - anchor.bottom() };
+    let (pivot, y) = if up { (Align2::LEFT_BOTTOM, anchor.top() - 6.0 + (1.0 - eased) * 12.0) } else { (Align2::LEFT_TOP, anchor.bottom() + 6.0 - (1.0 - eased) * 12.0) };
     let mut remove = None;
     let mut clear = false;
     let area = egui::Area::new(egui::Id::new("yile_jobs_window"))
         .order(Order::Foreground)
-        .fixed_pos(pos2(x, anchor.bottom() + 6.0 - (1.0 - eased) * 12.0))
+        .pivot(pivot)
+        .fixed_pos(pos2(x, y))
         .interactable(jobs.open)
         .show(ctx, |ui| {
         ui.multiply_opacity(eased);
         Frame::popup(ui.style()).inner_margin(10.0).show(ui, |ui| {
             ui.set_width(W - 20.0);
-            ui.set_max_height((screen.height() - anchor.bottom() - 40.0).max(200.0));
+            ui.set_max_height((room - 40.0).max(200.0));
             if jobs.list.is_empty() {
                 ui.label(RichText::new("No file operations in this window yet.").weak());
                 return;
             }
-            egui::ScrollArea::vertical().max_height((screen.height() - anchor.bottom() - 90.0).max(160.0)).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((room - 90.0).max(160.0)).show(ui, |ui| {
                 let n = jobs.list.len();
                 // Newest first.
                 for (i, job) in jobs.list.iter().rev().enumerate() {
