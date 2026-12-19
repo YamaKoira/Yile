@@ -3,6 +3,7 @@ pub mod fileicon;
 pub mod foldericon_dlg;
 pub mod glyphs;
 pub mod jobs_view;
+pub mod landed;
 pub mod menus;
 pub mod pane_view;
 pub mod pathcomplete;
@@ -17,6 +18,19 @@ pub mod widgets;
 
 use crate::{app::YileApp, cmd::Cmd};
 use eframe::egui::{self, pos2, vec2, Frame, Rect, Stroke, UiBuilder};
+
+/// A file drag can land in one place only: the first row (folder, sidebar entry...) under the pointer claims it for
+/// this frame, and the rest stay unlit. Rows next to each other share an edge, and a pointer exactly on it was inside
+/// both, so two folders lit up and the files went into the second one.
+pub fn claim_drop(ctx: &egui::Context) -> bool {
+    let id = egui::Id::new("yile_drop_claimed");
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.data(|d| d.get_temp::<u64>(id)) == Some(pass) {
+        return false;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, pass));
+    true
+}
 
 /// Draws the whole window. Widgets only record what the user asked for in `cmds`; the app executes them afterwards.
 pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {

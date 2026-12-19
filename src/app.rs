@@ -1059,8 +1059,9 @@ impl YileApp {
             (Key::ArrowRight, Step::Next),
             (Key::Home, Step::Home),
             (Key::End, Step::End),
-            (Key::PageUp, Step::PageUp),
-            (Key::PageDown, Step::PageDown),
+            // Page Up / Page Down go all the way to the top / bottom, like Home / End.
+            (Key::PageUp, Step::Home),
+            (Key::PageDown, Step::End),
         ];
         for (key, step) in nav_keys {
             if let Some(m) = take_key(ctx, key) {
@@ -1649,10 +1650,20 @@ impl YileApp {
             }
             Cmd::DropOn { paths, dest, copy: _ } if trash::is_all(&dest) => self.exec(ctx, Cmd::TrashPaths(paths)),
             Cmd::DropOn { paths, dest, copy } => {
-                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists() && !(dest.starts_with(p)) && (copy || p.parent() != Some(dest.as_path()))).collect();
+                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
                 if paths.is_empty() {
                     return;
                 }
+                if paths.iter().all(|p| dest.starts_with(p)) {
+                    self.toast(if copy { "A folder can't be copied into itself." } else { "A folder can't be moved into itself." }, true);
+                    return;
+                }
+                if !copy && paths.iter().all(|p| p.parent() == Some(dest.as_path()) || dest.starts_with(p)) {
+                    self.toast("Destination is the same as origin.", true);
+                    return;
+                }
+                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !dest.starts_with(p) && (copy || p.parent() != Some(dest.as_path()))).collect();
+                crate::ui::landed::mark(ctx, &dest);
                 self.spawn_op(OpRequest { kind: if copy { OpKind::Copy } else { OpKind::Move }, sources: paths, dest: Some(dest), record: true });
             }
             Cmd::LaunchWith { target, args } => {
@@ -2414,6 +2425,11 @@ impl YileApp {
             return;
         }
         let kind = if clip.cut { OpKind::Move } else { OpKind::Copy };
+        // Cut and pasted back where it came from: nothing would happen, say so (and keep the cut for a real paste).
+        if clip.cut && sources.iter().all(|p| p.parent() == Some(dest.as_path())) {
+            self.toast("Destination is the same as origin.", true);
+            return;
+        }
         if clip.cut {
             platform::clipboard_clear();
             self.cut.clear();
@@ -2431,9 +2447,9 @@ impl YileApp {
         let names: Vec<String> = created.iter().filter(|p| p.parent() == Some(dest)).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
         let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned());
         for pane in self.ws.tab_mut().panes.iter_mut() {
-            // A copy dropped onto a subfolder of the folder it came from highlights that subfolder, like a move does.
-            let into_subfolder_here = dest.parent() == Some(pane.dir.as_path());
-            if pane.search.is_some() || (keep == Some(pane.dir.as_path()) && pane.dir != dest && !into_subfolder_here) {
+            // A copy dropped onto a subfolder of the folder it came from keeps your selection: the subfolder shows where
+            // the files went with its own "landed" highlight instead (ui::landed).
+            if pane.search.is_some() || (keep == Some(pane.dir.as_path()) && pane.dir != dest) {
                 continue;
             }
             let want = if pane.dir == dest && !names.is_empty() {

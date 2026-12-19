@@ -79,8 +79,6 @@ pub enum Step {
     Down,
     Home,
     End,
-    PageUp,
-    PageDown,
 }
 
 /// One folder view: where it is, how it's displayed, what's selected, and the state of its background scan.
@@ -142,7 +140,6 @@ pub struct Pane {
     /// For double-click detection that restarts whenever the folder changes.
     pub last_click: Option<(String, Instant)>,
     pub band: Option<Band>,
-    pub page_rows: usize,
     pub dirty: bool,
     pub refresh_at: Option<Instant>,
     typeahead: String,
@@ -294,7 +291,6 @@ impl Pane {
             scroll_y: 0.0,
             last_click: None,
             band: None,
-            page_rows: 10,
             dirty: false,
             refresh_at: None,
             typeahead: String::new(),
@@ -840,8 +836,6 @@ impl Pane {
             (Step::Next, Some(p)) => (p + hstep).min(n - 1),
             (Step::Up, Some(p)) => p.saturating_sub(vstep),
             (Step::Down, Some(p)) => (p + vstep).min(n - 1),
-            (Step::PageUp, Some(p)) => p.saturating_sub(self.page_rows.max(1)),
-            (Step::PageDown, Some(p)) => (p + self.page_rows.max(1)).min(n - 1),
         };
         let name = self.listing.raw[self.listing.shown[target]].id.clone();
         if shift {

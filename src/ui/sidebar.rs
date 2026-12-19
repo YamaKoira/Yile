@@ -69,6 +69,11 @@ fn alloc_row(ui: &mut Ui, base_clip: Rect, w: f32, h: f32, factor: f32, sense: S
 }
 
 fn row_bg(ui: &Ui, r: Rect, selected: bool, hovered: bool, drop: bool) {
+    row_bg_landed(ui, r, selected, hovered, drop, None);
+}
+
+/// `landed`: the folder this row opens, which lights up for a moment after files were copied or moved into it.
+fn row_bg_landed(ui: &Ui, r: Rect, selected: bool, hovered: bool, drop: bool, landed: Option<&Path>) {
     let v = ui.visuals();
     let inner = r.shrink2(vec2(6.0, 1.0));
     if selected {
@@ -78,13 +83,16 @@ fn row_bg(ui: &Ui, r: Rect, selected: bool, hovered: bool, drop: bool) {
     }
     if drop {
         ui.painter().rect_stroke(inner, 6.0, Stroke::new(1.5_f32, theme::accent(v.dark_mode)), eframe::egui::StrokeKind::Middle);
+    } else if let Some(path) = landed {
+        let t = crate::ui::landed::strength(ui.ctx(), path);
+        crate::ui::landed::paint(ui.painter(), inner, 6.0, t, v.dark_mode);
     }
 }
 
 fn file_drop(ui: &Ui, r: Rect, drag: &mut Option<DragState>, target: DropTarget) -> bool {
     let ptr = drag.as_ref().and_then(|d| d.ext_pos).or_else(|| ui.input(|i| i.pointer.latest_pos()));
     if let (Some(d), Some(p)) = (drag.as_mut(), ptr) {
-        if r.contains(p) {
+        if r.contains(p) && crate::ui::claim_drop(ui.ctx()) {
             d.hover = Some(target);
             return true;
         }
@@ -284,7 +292,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         };
                         let drop = (is_folder && file_drop(ui, r, env.drag, DropTarget::Folder(path.clone())))
                             || (launcher && file_drop(ui, r, env.drag, DropTarget::Launch(path.clone())));
-                        row_bg(ui, r, is_folder && env.current == path, resp.hovered() && env.drag.is_none() && !dragging_side, drop);
+                        row_bg_landed(ui, r, is_folder && env.current == path, resp.hovered() && env.drag.is_none() && !dragging_side, drop, is_folder.then_some(path.as_path()));
                         let c = pos2(r.left() + 24.0 + off, r.center().y);
                         if item.group {
                             let chev = if item.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
@@ -380,7 +388,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         let (r, resp) = alloc_row(ui, base_clip, w, DRIVE_H, sec_open, Sense::click_and_drag());
                         let drop = file_drop(ui, r, env.drag, DropTarget::Folder(dr.path.clone()));
                         let here = drive_key(env.current) == drive_key(&dr.path);
-                        row_bg(ui, r, here, resp.hovered() && env.drag.is_none() && !dragging_side, drop);
+                        row_bg_landed(ui, r, here, resp.hovered() && env.drag.is_none() && !dragging_side, drop, Some(dr.path.as_path()));
                         glyphs::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.top() + 17.0), vec2(20.0, 20.0)), Glyph::Drive, accent);
                         let letter = dr.path.to_string_lossy().trim_end_matches(['\\', '/']).to_owned();
                         let label = if dr.label.is_empty() { if dr.removable { "Removable Disk".to_owned() } else { "Local Disk".to_owned() } } else { dr.label.clone() };

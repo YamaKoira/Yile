@@ -60,6 +60,10 @@ the 5 characters before the extension everywhere.
 field); jobs finished in the background are shown in every other Yile window (`src/jobs_bg.rs`: the windowless Yile
 writes `<config>/jobs/<pid>.json`, others read it once a second, Pause/Cancel go back through `<pid>.cmd`); folder
 icon for Open folder, brush for Clear finished.
+**0.8.6**: "Destination is the same as origin." when a move (drop or cut + paste) would go back where it came
+from; the folder a drop went into lights up green for a moment (`src/ui/landed.rs`, folder rows and sidebar entries),
+and a copy into a subfolder keeps your selection; only one row can be the drop target per frame (`ui::claim_drop`,
+rows sharing an edge both lit up); Page Up / Page Down go to the top / bottom.
 
 ## Later (when the list is empty)
 

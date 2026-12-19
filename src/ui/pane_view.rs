@@ -601,7 +601,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let resp = ui.interact(rect, base.with(id), Sense::click_and_drag());
             let mut drop_target = false;
             if let (Some(d), Some(p)) = (env.drag.as_mut(), ptr) {
-                if clip.contains(p) && rect.contains(p) && !d.paths.contains(&e.path) {
+                let target_ok = e.is_dir || (env.launch_drops && !env.in_trash && crate::launch::accepts_drop(&e.path, &e.ext));
+                if clip.contains(p) && rect.contains(p) && !d.paths.contains(&e.path) && target_ok && crate::ui::claim_drop(ui.ctx()) {
                     if e.is_dir {
                         d.hover = Some(DropTarget::Folder(e.path.clone()));
                         drop_target = true;
@@ -630,8 +631,11 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 let fill = if pane.bg_menu_open { theme::select_fill_inactive(&visuals) } else { theme::select_fill(&visuals) };
                 ui.painter().rect_filled(inner, rounding, fill.gamma_multiply(select_t));
             }
+            let landed_t = if e.is_dir { crate::ui::landed::strength(ui.ctx(), &e.path) } else { 0.0 };
             if drop_target {
                 ui.painter().rect_stroke(inner, rounding, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
+            } else if landed_t > 0.0 && !renaming {
+                crate::ui::landed::paint(ui.painter(), inner, rounding, landed_t, visuals.dark_mode);
             } else if is_cursor && !renaming {
                 ui.painter().rect_stroke(inner, rounding, Stroke::new(1.0_f32, accent.gamma_multiply(0.7)), eframe::egui::StrokeKind::Middle);
             }
@@ -914,7 +918,6 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
-    pane.page_rows = if horizontal { pane.layout.cols.max(1) } else { ((out_area.inner_rect.height() / pane.layout.item_h.max(1.0)) as usize).max(1) * pane.layout.cols.max(1) };
 
     for ev in evs {
         match ev {
