@@ -5,7 +5,7 @@
 //! blue Documents, Pictures "Saved Games"
 //! "Season *" teal
 //! green <2026>             only the "2026" part of folder names
-//! pink <<_>>               every "_" in folder and file names
+//! pink <<_>>               every "_" in file names (files only)
 //! red orange "Hot stuff"   letters take turns: red, orange, red...
 //! ~~Old~~                  struck through
 //! ```
@@ -13,7 +13,8 @@
 //! itself a color word); commas are optional. Names ignore case, `*` matches anything (whole names only).
 //!
 //! * A plain name is a whole folder name. The first line naming it wins.
-//! * `<piece>` colors only that piece, wherever it is in a folder's name; `<<piece>>` does the same for files too.
+//! * `<piece>` colors only that piece, wherever it is in a folder's name; `<<piece>>` does the same in file names
+//!   (files only, so `<<screenshot>>` leaves a "Screenshots" folder alone).
 //!   `<` and `>` can't be in a Windows file name, so a rule never clashes with a real name. Pieces paint over the
 //!   whole-name color; where two pieces overlap, the earlier line wins.
 //! * Two or more colors on a line take turns letter by letter (spaces don't count as letters).
@@ -99,7 +100,7 @@ pub struct NameStyle {
 enum Target {
     /// A whole folder name (lower case, may hold `*`).
     Whole(String),
-    /// A piece of a name (lower case, taken as written); `files`: files too.
+    /// A piece of a name (lower case, taken as written); `files`: in file names (only), else in folder names.
     Piece { text: String, files: bool },
 }
 
@@ -395,8 +396,8 @@ fn work_out(name: &str, is_dir: bool, own_color: bool, lists: [&List; 2]) -> Opt
     for list in lists {
         for rule in &list.pieces {
             let Target::Piece { text, files } = &rule.target else { continue };
-            if !is_dir && !files {
-                continue;
+            if is_dir == *files {
+                continue; // <piece> is for folders, <<piece>> for files.
             }
             let piece = lower_chars(text);
             if piece.is_empty() || piece.len() > lower.len() {
@@ -518,7 +519,7 @@ fn guide(drive: Option<&Path>) -> String {
          #\n\
          # Parts of names:\n\
          #     green <2026>          colors only \"2026\", wherever it is in a folder's name\n\
-         #     pink <<_>>            the same, in file names too\n\
+         #     pink <<_>>            the same, in file names (files only)\n\
          #     yellow <\"my pics\">    quotes go inside the marks\n\
          # Parts paint over the whole name's color. Where two parts overlap, the earlier line wins.\n\
          #\n\
@@ -641,13 +642,16 @@ mod tests {
         let empty = list("");
         let s = work_out("Downloaded_pictures_2026", true, false, [&l, &empty]).unwrap();
         assert_eq!(s.cells[0].paint, color("red"));
-        assert_eq!(s.cells[10].paint, color("pink"));
+        assert_eq!(s.cells[10].paint, None); // <<_>> is for files only
         assert_eq!(s.cells[11].paint, color("yellow")); // "pictures" came before "pic"
         assert_eq!(s.cells[20].paint, color("green"));
-        // Files only get <<>> rules.
+        // Files only get <<>> rules, folders only <> rules.
         let f = work_out("Downloaded_pictures_2026", false, false, [&l, &empty]).unwrap();
         assert_eq!(f.cells[0].paint, None);
         assert_eq!(f.cells[10].paint, color("pink"));
+        let shots = list("yellow <<screenshot>>\n");
+        assert!(work_out("Screenshots", true, false, [&shots, &empty]).is_none());
+        assert!(work_out("Screenshot_2026.png", false, false, [&shots, &empty]).is_some());
         assert!(work_out("readme.txt", false, false, [&l, &empty]).is_none());
     }
 
