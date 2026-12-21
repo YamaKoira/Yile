@@ -1064,6 +1064,9 @@ fn paint_entry_icon(ui: &Ui, env: &PaneEnv, e: &crate::model::FileEntry, rect: R
     let custom = (e.is_dir && !env.in_trash).then(|| crate::foldericons::look(&e.path, e.modified, loose)).flatten();
     if let Some(look) = custom {
         fileicon::paint_custom_folder(ui.painter(), rect, &look, dimmed);
+    } else if e.is_dir && !env.in_trash {
+        let tint = fileicon::folder_tint(crate::foldericons::color(&e.path, e.modified), &e.path, &e.name);
+        fileicon::paint_folder(ui.painter(), rect, dimmed, loose, tint, crate::specialfolders::of(&e.path));
     } else {
         fileicon::paint_ex(ui.painter(), rect, kind, &e.ext, dimmed, loose);
     }

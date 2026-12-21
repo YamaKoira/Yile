@@ -317,6 +317,8 @@ pub fn settings_window(ctx: &Context, open: &mut bool, s: &mut Settings, current
             ui.add_space(8.0);
             ui.heading("Folders");
             ui.checkbox(&mut s.loose_files, "Mark folders that have loose files (files directly inside, not only subfolders)");
+            ui.checkbox(&mut s.special_folder_icons, "Symbols on the usual folders (Home, Desktop, Documents, Downloads, Pictures, Music, Videos)");
+            ui.checkbox(&mut s.tint_folder_icons, "Folder icons take the folder's color").on_hover_text("Only the built-in icon; a name with several colors uses the first");
             ui.horizontal(|ui| {
                 ui.label("Folder icons and colors are kept:").on_hover_text("For new ones; ones already set stay where they are");
                 ui.radio_value(&mut s.folder_icon_storage, crate::foldericons::Storage::Folder, "inside the folder");

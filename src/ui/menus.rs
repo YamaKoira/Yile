@@ -39,6 +39,26 @@ fn item(ui: &mut Ui, text: &str, shortcut: &str) -> bool {
     }
 }
 
+/// The icon library's pictures (with small previews) and its subfolders as submenus.
+fn icon_library(ui: &mut Ui, cmds: &mut Vec<Cmd>, node: &crate::iconlib::Node, targets: &[PathBuf]) {
+    for d in &node.dirs {
+        crate::ui::widgets::menu_button(ui, d.name.as_str(), |ui| icon_library(ui, cmds, d, targets));
+    }
+    for (name, path) in &node.pics {
+        let clicked = match crate::iconlib::preview(ui.ctx(), path) {
+            Some(t) => {
+                let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), t.size_vec2())).fit_to_exact_size(egui::vec2(18.0, 18.0));
+                ui.add(egui::Button::image_and_text(img, name.as_str())).clicked()
+            }
+            None => ui.button(name.as_str()).clicked(),
+        };
+        if clicked {
+            cmds.push(Cmd::FolderIconSet(targets.to_vec(), Some(path.clone())));
+            ui.close();
+        }
+    }
+}
+
 /// A "<label> >" submenu of the name colours (each shown in its colour) and None. Some(pick) once one is clicked.
 pub fn color_menu(ui: &mut Ui, label: &str) -> Option<Option<String>> {
     let mut picked = None;
@@ -190,8 +210,24 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     if m.single_dir && item_enabled(ui, m.clip_has_files, "Paste into folder", "") {
         cmds.push(Cmd::PasteInto(first.clone()));
     }
-    if m.all_dirs && item(ui, "Folder icon…", "") {
-        cmds.push(Cmd::FolderIcon(m.targets.clone()));
+    if m.all_dirs {
+        crate::ui::widgets::menu_button(ui, "Folder icon", |ui| {
+            if item(ui, "Choose…", "") {
+                cmds.push(Cmd::FolderIcon(m.targets.clone()));
+            }
+            let lib = crate::iconlib::tree();
+            if !lib.is_empty() {
+                ui.separator();
+                icon_library(ui, cmds, &lib, &m.targets);
+            }
+            ui.separator();
+            if item(ui, "Remove icon", "") {
+                cmds.push(Cmd::FolderIconSet(m.targets.clone(), None));
+            }
+            if item(ui, "Open Icons folder", "") {
+                cmds.push(Cmd::OpenIconsFolder);
+            }
+        });
     }
     if m.all_dirs && !m.in_trash {
         if let Some(picked) = color_menu(ui, "Folder color") {

@@ -95,6 +95,16 @@ pub struct NameStyle {
     pub cells: Vec<Cell>,
 }
 
+impl NameStyle {
+    /// The first colour used in the name (for the folder icon).
+    pub fn first_color(&self) -> Option<Color32> {
+        self.cells.iter().find_map(|c| match c.paint {
+            Some(Paint::Color(c)) => Some(c),
+            _ => None,
+        })
+    }
+}
+
 /// What one name on a line stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {

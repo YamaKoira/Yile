@@ -133,6 +133,9 @@ pub enum Cmd {
     OpenLinkLocation(PathBuf),
     /// Open the Folder icon window for these folders.
     FolderIcon(Vec<PathBuf>),
+    /// A picture from the icon library as these folders' icon (None: remove their icons).
+    FolderIconSet(Vec<PathBuf>, Option<PathBuf>),
+    OpenIconsFolder,
     /// Give these folders a name colour (a foldericons::COLORS key), or none.
     FolderColor(Vec<PathBuf>, Option<String>),
     OpenSettings,

@@ -63,6 +63,7 @@ echo Yarn's helper is registered with Firefox.
 :: Optional extras shipped beside the installer.
 if exist "%SOURCE_DIR%ffmpeg.exe" copy /Y "%SOURCE_DIR%ffmpeg.exe" "%INSTALL_DIR%\ffmpeg.exe" >nul
 if exist "%SOURCE_DIR%Templates" xcopy /E /I /Y /Q "%SOURCE_DIR%Templates" "%INSTALL_DIR%\Templates" >nul
+if exist "%SOURCE_DIR%Icons" xcopy /E /I /Y /Q "%SOURCE_DIR%Icons" "%INSTALL_DIR%\Icons" >nul
 
 :: Let Win+R and the shell find "yile".
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\yile.exe" /ve /t REG_SZ /d "%INSTALL_DIR%\yile.exe" /f >nul

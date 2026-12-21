@@ -282,6 +282,8 @@ impl YileApp {
         ui::util::set_ellipsis(settings.ellipsis);
         ui::menus::set_new_default(&settings.new_file_template);
         places::set_home(&settings.home_path);
+        crate::specialfolders::refresh(settings.special_folder_icons);
+        ui::fileicon::set_tint(settings.tint_folder_icons);
         platform::install_fonts(&cc.egui_ctx);
         ui::theme::apply(&cc.egui_ctx, settings.theme);
         let ctx = cc.egui_ctx.clone();
@@ -2044,6 +2046,34 @@ impl YileApp {
                     self.folder_icon = Some(crate::ui::foldericon_dlg::FolderIconDlg::new(dirs, self.settings.folder_icon_storage));
                 }
             }
+            Cmd::FolderIconSet(dirs, picture) => {
+                use crate::foldericons::Change;
+                let storage = self.settings.folder_icon_storage;
+                let change = match &picture {
+                    Some(src) => match crate::foldericons::prepare_picture(src) {
+                        Ok(bytes) => Change::Set(Arc::new(bytes)),
+                        Err(e) => {
+                            self.toast(format!("Couldn't use that picture: {e}"), true);
+                            return;
+                        }
+                    },
+                    None => Change::Clear,
+                };
+                let loose = if picture.is_some() { Change::Keep } else { Change::Clear };
+                let failed: Vec<String> = dirs.iter().filter_map(|d| crate::foldericons::apply(d, &change, &loose, storage).err()).collect();
+                dirs.iter().for_each(|d| crate::foldericons::forget(d));
+                if let Some(e) = failed.first() {
+                    self.toast(e.clone(), true);
+                }
+                ctx.request_repaint();
+            }
+            Cmd::OpenIconsFolder => {
+                let dir = crate::iconlib::user_dir();
+                match std::fs::create_dir_all(&dir) {
+                    Ok(()) => self.exec(ctx, Cmd::OpenInNewTab(dir)),
+                    Err(e) => self.toast(format!("Couldn't create the Icons folder: {e}"), true),
+                }
+            }
             Cmd::FolderColor(dirs, color) => {
                 let storage = self.settings.folder_icon_storage;
                 let failed: Vec<String> = dirs.iter().filter_map(|d| crate::foldericons::set_color(d, color.as_deref(), storage).err()).collect();
@@ -2831,6 +2861,8 @@ impl eframe::App for YileApp {
                 archive::configure(&self.settings.sevenzip_path);
                 self.thumbs.set_on_drive(self.settings.thumb_cache_on_drive);
                 places::set_home(&self.settings.home_path);
+                crate::specialfolders::refresh(self.settings.special_folder_icons);
+                ui::fileicon::set_tint(self.settings.tint_folder_icons);
                 let home = places::home_dir();
                 if let Some(p) = self.places.iter_mut().find(|p| p.kind == places::PlaceKind::Home) {
                     p.path = home.clone();

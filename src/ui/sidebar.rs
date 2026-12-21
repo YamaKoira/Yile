@@ -315,7 +315,10 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 let ir = Rect::from_center_size(c, vec2(18.0, 18.0));
                                 match crate::foldericons::look_periodic(&path, loose) {
                                     Some(look) => fileicon::paint_custom_folder(ui.painter(), ir, &look, false),
-                                    None => fileicon::paint_ex(ui.painter(), ir, fileicon::Kind::Folder, "", false, loose),
+                                    None => {
+                                        let tint = fileicon::folder_tint(crate::foldericons::color_periodic(&path), &path, &item.name);
+                                        fileicon::paint_folder(ui.painter(), ir, false, loose, tint, crate::specialfolders::of(&path));
+                                    }
                                 }
                             }
                             let plain = if is_folder && env.current == path { v.strong_text_color() } else { v.text_color() };
