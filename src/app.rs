@@ -183,6 +183,14 @@ pub struct YileApp {
     prompt: Option<Prompt>,
     drop_menu: Option<DropMenu>,
     settings_dirty: bool,
+    /// Another window's settings were taken over: put them into effect.
+    settings_pulled: bool,
+    /// settings.json, folder_views.json and tile_shapes.json are shared with other Yile windows: saves merge.
+    settings_sync: crate::config::Synced,
+    views_sync: crate::config::Synced,
+    tiles_sync: crate::config::Synced,
+    /// When this window last looked whether another one saved them.
+    synced_checked: Instant,
     ext_installed: bool,
     #[cfg(target_os = "linux")]
     wl_started: bool,
@@ -330,7 +338,14 @@ impl YileApp {
         thumbs.set_on_drive(settings.thumb_cache_on_drive);
         let sidebar_width = session.as_ref().map(|s| s.sidebar_width).filter(|w| *w > 100.0).unwrap_or(220.0);
         let split_ratio = session.as_ref().map(|s| s.split_ratio).filter(|r| (0.1..=0.9).contains(r)).unwrap_or(0.5);
+        let settings_sync = crate::config::Synced::new("settings.json", &settings);
+        let (view_mem, views_sync) = crate::config::Synced::load("folder_views.json");
+        let (tile_mem, tiles_sync) = crate::config::Synced::load("tile_shapes.json");
         Self {
+            settings_sync,
+            views_sync,
+            tiles_sync,
+            synced_checked: Instant::now(),
             last_settings: settings.clone(),
             settings,
             ws,
@@ -349,6 +364,7 @@ impl YileApp {
             prompt: None,
             drop_menu: None,
             settings_dirty: false,
+            settings_pulled: false,
             ext_installed: false,
             #[cfg(target_os = "linux")]
             wl_started: false,
@@ -356,8 +372,8 @@ impl YileApp {
             fresh_item: None,
             redo: Vec::new(),
             redo_sources: Vec::new(),
-            view_mem: crate::config::read_json("folder_views.json").unwrap_or_default(),
-            tile_mem: crate::config::read_json("tile_shapes.json").unwrap_or_default(),
+            view_mem,
+            tile_mem,
             view_mem_dirty: false,
             view_track: HashMap::new(),
             auto_prev: HashMap::new(),
@@ -543,10 +559,8 @@ impl YileApp {
             let mut replaced = Vec::new();
             let mut trashed_originals = Vec::new();
             let (error, created) = if req.kind.is_yile_trash_op() {
-                match crate::files::ops::run_trash_op(&req, progress.as_deref()) {
-                    Ok(v) => (None, v),
-                    Err(e) => (Some(e), Vec::new()),
-                }
+                let (done, error) = crate::files::ops::run_trash_op(&req, progress.as_deref());
+                (error, done)
             } else if let (true, Some(p)) = (engine, progress.as_deref()) {
                 // Names that already exist are asked about in the jobs window (the worker waits for the answers).
                 let out = crate::files::engine::run(&req, p, opts, &mut |c| {
@@ -620,12 +634,75 @@ impl YileApp {
     /// Session, settings, sidebar and folder views to disk (closing, or going on in the background).
     fn save_all(&mut self) {
         self.save_session(true);
-        self.settings.save();
-        // Only if changed since the last save: an unchanged copy here mustn't undo another window's newer one.
+        // Only what this window changed is written (merged into the files as they are now): an older, unchanged
+        // copy here mustn't undo another window's newer settings.
+        if self.settings_sync.differs(&self.settings) {
+            self.save_settings();
+        }
         if self.sidebar_changed {
             self.sidebar.save();
         }
-        crate::config::write_json("folder_views.json", &self.view_mem);
+        if self.views_sync.differs(&self.view_mem) {
+            self.save_views();
+        }
+    }
+
+    /// Writes this window's setting changes, keeping other windows' changes; takes theirs over too.
+    fn save_settings(&mut self) {
+        if let Some(merged) = self.settings_sync.save(&self.settings) {
+            self.settings = merged;
+            self.settings_pulled = true;
+        }
+    }
+
+    fn save_views(&mut self) {
+        if let Some(merged) = self.views_sync.save(&self.view_mem) {
+            self.view_mem = merged;
+        }
+    }
+
+    /// Settings, folder views and tile shapes another Yile window saved: taken over here (about once a second).
+    /// Settings wait while this window's own Settings dialog is open, so they never change under your hands.
+    fn pull_shared(&mut self, ctx: &Context, now: Instant) {
+        if now.duration_since(self.synced_checked) < Duration::from_secs(1) {
+            return;
+        }
+        self.synced_checked = now;
+        if !self.show_settings {
+            if let Some(s) = self.settings_sync.pull(&self.settings) {
+                self.settings = s;
+                self.settings_pulled = true;
+            }
+        }
+        if let Some(v) = self.views_sync.pull(&self.view_mem) {
+            self.view_mem = v;
+        }
+        if let Some(t) = self.tiles_sync.pull(&self.tile_mem) {
+            self.tile_mem = t;
+        }
+        if std::mem::take(&mut self.settings_pulled) {
+            self.apply_settings(ctx);
+        }
+    }
+
+    /// Puts the current settings into effect (theme, fonts, paths...): after the Settings dialog, or when another
+    /// window changed them.
+    fn apply_settings(&mut self, ctx: &Context) {
+        ui::theme::apply(ctx, self.settings.theme);
+        ui::util::set_ellipsis(self.settings.ellipsis);
+        ui::menus::set_new_default(&self.settings.new_file_template);
+        archive::configure(&self.settings.sevenzip_path);
+        self.thumbs.set_on_drive(self.settings.thumb_cache_on_drive);
+        places::set_home(&self.settings.home_path);
+        crate::specialfolders::refresh(self.settings.special_folder_icons);
+        ui::fileicon::set_tint(self.settings.tint_folder_icons);
+        let home = places::home_dir();
+        if let Some(p) = self.places.iter_mut().find(|p| p.kind == places::PlaceKind::Home) {
+            p.path = home.clone();
+        }
+        if self.sidebar.set_home(&home) {
+            self.sidebar_changed = true;
+        }
     }
 
     /// "Still running, quit?" when the window is closed during file operations.
@@ -719,6 +796,7 @@ impl YileApp {
 
     fn poll(&mut self, ctx: &Context) {
         let now = Instant::now();
+        self.pull_shared(ctx, now);
         // Another Yile window changed the sidebar (a bookmark added, a group renamed...): show it here as well.
         if now.duration_since(self.sidebar_checked) > Duration::from_secs(1) && !self.sidebar_changed && self.side_drag.is_none() {
             self.sidebar_checked = now;
@@ -795,7 +873,7 @@ impl YileApp {
                 self.ws.pane_mut().pending_select = r.request.dest.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
             }
             // The copy engine carries on past errors: what did arrive can still be undone.
-            let partly = r.moved.as_ref().is_some_and(|m| !m.is_empty()) || !r.trashed_originals.is_empty() || (r.request.kind == OpKind::Copy && !r.created.is_empty());
+            let partly = r.moved.as_ref().is_some_and(|m| !m.is_empty()) || !r.trashed_originals.is_empty() || (matches!(r.request.kind, OpKind::Copy | OpKind::YileTrash) && !r.created.is_empty());
             if (r.error.is_some() || r.cancelled) && partly {
                 self.record_undo(&r);
             }
@@ -2459,7 +2537,9 @@ impl YileApp {
                 // Tile shapes are kept apart from the view: deciding one mustn't make Yile remember the whole view.
                 if let Some(a) = pane.tile_decided.take() {
                     self.tile_mem.insert(key.clone(), a);
-                    crate::config::write_json("tile_shapes.json", &self.tile_mem);
+                    if let Some(t) = self.tiles_sync.save(&self.tile_mem) {
+                        self.tile_mem = t;
+                    }
                 }
                 let known_dir = self.view_track.get(&id).is_some_and(|(d, _)| *d == pane.dir);
                 if !known_dir {
@@ -2863,22 +2943,8 @@ impl eframe::App for YileApp {
                 .collect();
             let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur, &titles, &self.templates, &drives);
             if out.changed {
-                ui::theme::apply(ctx, self.settings.theme);
-                ui::util::set_ellipsis(self.settings.ellipsis);
-                ui::menus::set_new_default(&self.settings.new_file_template);
-                archive::configure(&self.settings.sevenzip_path);
-                self.thumbs.set_on_drive(self.settings.thumb_cache_on_drive);
-                places::set_home(&self.settings.home_path);
-                crate::specialfolders::refresh(self.settings.special_folder_icons);
-                ui::fileicon::set_tint(self.settings.tint_folder_icons);
-                let home = places::home_dir();
-                if let Some(p) = self.places.iter_mut().find(|p| p.kind == places::PlaceKind::Home) {
-                    p.path = home.clone();
-                }
-                if self.sidebar.set_home(&home) {
-                    self.sidebar_changed = true;
-                }
-                self.settings.save();
+                self.apply_settings(ctx);
+                self.save_settings();
             }
             if out.restore_sidebar {
                 self.sidebar = SidebarCfg::defaults(&self.places, &[]);
@@ -2899,7 +2965,9 @@ impl eframe::App for YileApp {
                 self.view_mem.clear();
                 self.view_mem_dirty = true;
                 self.tile_mem.clear();
-                crate::config::write_json("tile_shapes.json", &self.tile_mem);
+                if let Some(t) = self.tiles_sync.save(&self.tile_mem) {
+                    self.tile_mem = t;
+                }
                 for tab in self.ws.tabs.iter_mut() {
                     for pane in tab.panes.iter_mut() {
                         pane.reset_tile_shape();
@@ -3028,13 +3096,12 @@ impl eframe::App for YileApp {
         if self.last_session_check.elapsed() > Duration::from_secs(3) {
             self.last_session_check = Instant::now();
             self.save_session(false);
-            if self.settings_dirty {
-                self.settings_dirty = false;
-                self.settings.save();
+            // Any change made here (zoom, default view...) is saved within a few seconds, merged with other windows'.
+            if std::mem::take(&mut self.settings_dirty) || self.settings_sync.differs(&self.settings) {
+                self.save_settings();
             }
-            if self.view_mem_dirty {
-                self.view_mem_dirty = false;
-                crate::config::write_json("folder_views.json", &self.view_mem);
+            if std::mem::take(&mut self.view_mem_dirty) {
+                self.save_views();
             }
         }
     }

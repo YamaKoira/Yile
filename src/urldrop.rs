@@ -14,9 +14,10 @@ pub fn file_name_from_url(url: &str) -> String {
     let raw = seg.as_bytes();
     let mut i = 0;
     while i < raw.len() {
-        if raw[i] == b'%' && i + 2 < raw.len() + 0 && i + 2 <= raw.len() - 1 {
-            if let Ok(v) = u8::from_str_radix(&seg[i + 1..i + 3], 16) {
-                bytes.push(v);
+        // Two hex digits after '%' (checked as bytes: a link can also hold raw "%€", which isn't an escape).
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let (Some(hi), Some(lo)) = ((raw[i + 1] as char).to_digit(16), (raw[i + 2] as char).to_digit(16)) {
+                bytes.push((hi * 16 + lo) as u8);
                 i += 3;
                 continue;
             }
@@ -227,6 +228,10 @@ mod tests {
         assert_eq!(file_name_from_url("http://cdn.example.com/video.webm"), "video.webm");
         assert_eq!(file_name_from_url("https://example.com/"), "example.com");
         assert_eq!(file_name_from_url("https://x.org/a:b*c.txt"), "a_b_c.txt");
+        // A '%' that isn't an escape, right before a character of several bytes, used to crash Yile.
+        assert_eq!(file_name_from_url("https://x.org/a%€b.jpg"), "a%€b.jpg");
+        assert_eq!(file_name_from_url("https://x.org/%E2%82%AC%2"), "€%2");
+        assert_eq!(file_name_from_url("https://x.org/caf%C3%A9.png"), "café.png");
     }
 
     #[test]

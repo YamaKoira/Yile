@@ -22,6 +22,7 @@ pub struct TrashItem {
 
 static LOCK: Mutex<()> = Mutex::new(());
 const INDEX: &str = ".index.json";
+const LOCK_FILE: &str = ".index.lock";
 
 fn local_trash() -> PathBuf {
     directories::ProjectDirs::from("", "Yama", "Yile").map(|d| d.data_local_dir().join("trash")).unwrap_or_else(|| std::env::temp_dir().join("yile-trash"))
@@ -69,7 +70,8 @@ pub fn entries_of(dir: &Path) -> Vec<crate::model::FileEntry> {
     let mut out = Vec::new();
     for de in rd.flatten() {
         let name = de.file_name().to_string_lossy().into_owned();
-        if name == INDEX || name == ".index.tmp" {
+        // The index, its lock, half-written copies and set-aside damaged ones are Yile's bookkeeping, not trash.
+        if name.starts_with(".index") {
             continue;
         }
         let Some(mut e) = crate::model::FileEntry::from_dir_entry(&de) else { continue };
@@ -130,31 +132,82 @@ pub fn existing_trash_dirs(drives: &[PathBuf]) -> Vec<PathBuf> {
     v
 }
 
+/// Reading only (listing the trash): a damaged index just means no "came from" shown.
 fn load(dir: &Path) -> Vec<TrashItem> {
-    fs::read_to_string(dir.join(INDEX)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    read_index(dir).unwrap_or_default()
+}
+
+/// The index as written. Err = it's there but can't be read (damaged). Single bad entries are skipped, not fatal.
+fn read_index(dir: &Path) -> Result<Vec<TrashItem>, ()> {
+    let text = match fs::read_to_string(dir.join(INDEX)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(()),
+    };
+    let values: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|_| ())?;
+    Ok(values.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+/// For changing the index (the lock is held). A damaged index is never written over: it's kept beside it as
+/// `.index.damaged-<time>.json` (the original locations in it can still be read by hand), and a new one starts.
+fn load_for_change(dir: &Path) -> Vec<TrashItem> {
+    match read_index(dir) {
+        Ok(items) => items,
+        Err(()) => {
+            let _ = fs::rename(dir.join(INDEX), dir.join(format!(".index.damaged-{}.json", now())));
+            Vec::new()
+        }
+    }
 }
 
 fn save(dir: &Path, items: &[TrashItem]) -> Result<(), String> {
-    let tmp = dir.join(".index.tmp");
+    // Per process, so two programs saving at once never write the same temporary file.
+    let tmp = dir.join(format!(".index.{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_string_pretty(items).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     fs::rename(&tmp, dir.join(INDEX)).map_err(|e| e.to_string())
+}
+
+/// Held while one trash folder's index is read, changed and written. Other Yile windows (separate programs) and
+/// Yuva take the same lock (`.index.lock`), so nobody's update is lost. The system lets go of it by itself if a
+/// program closes or crashes while holding it, so it can never get stuck.
+struct IndexLock {
+    _file: fs::File,
+}
+
+fn lock_index(dir: &Path) -> Result<IndexLock, String> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE))
+        .map_err(|e| format!("Couldn't open the trash's lock ({}): {e}", dir.display()))?;
+    file.lock().map_err(|e| format!("Couldn't lock the trash ({}): {e}", dir.display()))?;
+    Ok(IndexLock { _file: file })
 }
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Moves `paths` into `trash` (one folder), returning where each landed.
-pub fn move_into(trash: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    let _g = LOCK.lock().unwrap();
+/// Moves `paths` into `trash` (one folder). Returns where each landed, and the first error if some couldn't go
+/// (the rest still went).
+pub fn move_into(trash: &Path, paths: &[PathBuf]) -> (Vec<PathBuf>, Option<String>) {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fresh = !trash.exists();
-    fs::create_dir_all(trash).map_err(|e| format!("Couldn't create the trash folder ({}): {e}", trash.display()))?;
+    if let Err(e) = fs::create_dir_all(trash) {
+        return (Vec::new(), Some(format!("Couldn't create the trash folder ({}): {e}", trash.display())));
+    }
     if fresh {
         if let Some(y) = trash.parent().filter(|p| p.file_name().is_some_and(|n| n == crate::ycore::NAME)) {
             crate::platform::hide_path(y);
         }
     }
-    let mut items = load(trash);
+    let _lock = match lock_index(trash) {
+        Ok(l) => l,
+        Err(e) => return (Vec::new(), Some(e)),
+    };
+    let mut items = load_for_change(trash);
     let mut stored = Vec::new();
     let mut first_err: Option<String> = None;
     for p in paths {
@@ -163,7 +216,7 @@ pub fn move_into(trash: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, String
         let target = unique_path(trash, &name, is_dir);
         match fs::rename(p, &target) {
             Ok(()) => {
-                items.push(TrashItem { stored: target.file_name().unwrap().to_string_lossy().into_owned(), orig: p.to_string_lossy().into_owned(), deleted: now(), is_dir });
+                items.push(TrashItem { stored: target.file_name().unwrap_or_default().to_string_lossy().into_owned(), orig: p.to_string_lossy().into_owned(), deleted: now(), is_dir });
                 stored.push(target);
             }
             Err(e) => {
@@ -171,29 +224,44 @@ pub fn move_into(trash: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, String
             }
         }
     }
-    save(trash, &items)?;
-    match first_err {
-        Some(e) if stored.is_empty() => Err(e),
-        _ => Ok(stored),
+    if let Err(e) = save(trash, &items) {
+        first_err.get_or_insert(format!("Couldn't update the trash's list of original locations: {e}"));
     }
+    (stored, first_err)
 }
 
-pub fn move_to_trash(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+/// Into the trash of each item's own drive. Returns what went where, and the first error if something didn't.
+pub fn move_to_trash_partly(paths: &[PathBuf]) -> (Vec<PathBuf>, Option<String>) {
     let mut by_dir: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     for p in paths {
         by_dir.entry(trash_dir_for(p)).or_default().push(p.clone());
     }
     let mut out = Vec::new();
+    let mut first_err = None;
     for (dir, list) in by_dir {
-        out.extend(move_into(&dir, &list)?);
+        let (done, err) = move_into(&dir, &list);
+        out.extend(done);
+        if let Some(e) = err {
+            first_err.get_or_insert(e);
+        }
     }
-    Ok(out)
+    (out, first_err)
 }
 
-/// Puts items back where they were deleted from (under a new name if something is there now).
-pub fn restore(stored: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    let _g = LOCK.lock().unwrap();
+/// [`move_to_trash_partly`] as all-or-error: Err only when nothing at all went.
+pub fn move_to_trash(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    match move_to_trash_partly(paths) {
+        (done, Some(e)) if done.is_empty() => Err(e),
+        (done, _) => Ok(done),
+    }
+}
+
+/// Puts items back where they were deleted from (under a new name if something is there now). Keeps going past
+/// an item that can't go back; the index is always saved for what did, so nothing restored stays listed.
+pub fn restore(stored: &[PathBuf]) -> (Vec<PathBuf>, Option<String>) {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut restored = Vec::new();
+    let mut first_err: Option<String> = None;
     let mut by_dir: HashMap<PathBuf, Vec<&PathBuf>> = HashMap::new();
     for s in stored {
         if let Some(d) = s.parent() {
@@ -201,35 +269,56 @@ pub fn restore(stored: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
         }
     }
     for (dir, list) in by_dir {
-        let mut items = load(&dir);
+        let _lock = match lock_index(&dir) {
+            Ok(l) => l,
+            Err(e) => {
+                first_err.get_or_insert(e);
+                continue;
+            }
+        };
+        let mut items = load_for_change(&dir);
+        let before = items.len();
         for s in list {
-            let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let Some(pos) = items.iter().position(|i| i.stored == name) else {
-                return Err(format!("\"{name}\" has no recorded original location."));
-            };
-            let orig = PathBuf::from(&items[pos].orig);
-            let parent = orig.parent().ok_or("The original folder is unknown.")?;
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let target = if orig.exists() { unique_path(parent, &orig.file_name().unwrap_or_default().to_string_lossy(), items[pos].is_dir) } else { orig };
-            fs::rename(s, &target).map_err(|e| format!("{}: {e}", s.display()))?;
-            restored.push(target);
-            items.remove(pos);
+            if let Err(e) = restore_one(s, &mut items, &mut restored) {
+                first_err.get_or_insert(e);
+            }
         }
-        save(&dir, &items)?;
+        if items.len() != before {
+            if let Err(e) = save(&dir, &items) {
+                first_err.get_or_insert(format!("Couldn't update the trash's list of original locations: {e}"));
+            }
+        }
     }
-    Ok(restored)
+    (restored, first_err)
+}
+
+fn restore_one(s: &Path, items: &mut Vec<TrashItem>, restored: &mut Vec<PathBuf>) -> Result<(), String> {
+    let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let Some(pos) = items.iter().position(|i| i.stored == name) else {
+        return Err(format!("\"{name}\" has no recorded original location."));
+    };
+    let orig = PathBuf::from(&items[pos].orig);
+    let parent = orig.parent().ok_or("The original folder is unknown.")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let target = if orig.exists() { unique_path(parent, &orig.file_name().unwrap_or_default().to_string_lossy(), items[pos].is_dir) } else { orig };
+    fs::rename(s, &target).map_err(|e| format!("{}: {e}", s.display()))?;
+    restored.push(target);
+    items.remove(pos);
+    Ok(())
 }
 
 /// Deletes items from the trash for good.
 pub fn purge(stored: &[PathBuf]) -> Result<(), String> {
-    let _g = LOCK.lock().unwrap();
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for s in stored {
         crate::files::ops::remove_any(s).map_err(|e| format!("{}: {e}", s.display()))?;
         if let Some(dir) = s.parent() {
             let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut items = load(dir);
-            items.retain(|i| i.stored != name);
-            let _ = save(dir, &items);
+            if let Ok(_lock) = lock_index(dir) {
+                let mut items = load_for_change(dir);
+                items.retain(|i| i.stored != name);
+                let _ = save(dir, &items);
+            }
         }
     }
     Ok(())
@@ -238,6 +327,74 @@ pub fn purge(stored: &[PathBuf]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ok((done, err): (Vec<PathBuf>, Option<String>)) -> Vec<PathBuf> {
+        assert_eq!(err, None);
+        done
+    }
+
+    fn base(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("yile-trash-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let trash = root.join(crate::ycore::NAME).join("trash");
+        (root, trash)
+    }
+
+    #[test]
+    fn a_damaged_index_is_set_aside_not_written_over() {
+        let (root, trash) = base("damaged");
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join(INDEX), b"[{\"stored\": \"old.txt\", \"orig\": \"C:\\\\x\\\\old.txt\", \"del").unwrap();
+        ok(move_into(&trash, &[root.join("a.txt")]));
+        let kept: Vec<_> = fs::read_dir(&trash).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".index.damaged-")).collect();
+        assert_eq!(kept.len(), 1);
+        assert!(fs::read_to_string(trash.join(&kept[0])).unwrap().contains("old.txt"));
+        assert_eq!(load(&trash).len(), 1);
+        // Bookkeeping files never show up as trash.
+        assert_eq!(entries_of(&trash).len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bad_entry_doesnt_lose_the_others() {
+        let (root, trash) = base("badentry");
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join(INDEX), br#"[{"stored":"a","orig":"/x/a","deleted":1,"is_dir":false},{"weird":true}]"#).unwrap();
+        assert_eq!(load(&trash).len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn restore_carries_on_and_saves_what_went_back() {
+        let (root, trash) = base("partial");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/a.txt"), b"a").unwrap();
+        fs::write(root.join("docs/b.txt"), b"b").unwrap();
+        let stored = ok(move_into(&trash, &[root.join("docs/a.txt"), root.join("docs/b.txt")]));
+        // One item that has no record: an error for it, the other still goes back and leaves the index.
+        fs::write(trash.join("stray.txt"), b"s").unwrap();
+        let mut ask = stored.clone();
+        ask.insert(0, trash.join("stray.txt"));
+        let (back, err) = restore(&ask);
+        assert!(err.is_some_and(|e| e.contains("stray.txt")));
+        assert_eq!(back.len(), 2);
+        assert!(load(&trash).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_index_lock_shuts_out_other_handles() {
+        let (root, trash) = base("lock");
+        fs::create_dir_all(&trash).unwrap();
+        let held = lock_index(&trash).unwrap();
+        let other = fs::OpenOptions::new().read(true).write(true).open(trash.join(LOCK_FILE)).unwrap();
+        assert!(other.try_lock().is_err());
+        drop(held);
+        assert!(other.try_lock().is_ok());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn trash_restore_and_purge() {
@@ -250,14 +407,14 @@ mod tests {
         assert!(is_trash_dir(&trash));
         assert!(is_trash_dir(&all_path()) && is_all(&all_path()));
 
-        let stored = move_into(&trash, &[root.join("docs/a.txt"), root.join("docs/sub")]).unwrap();
+        let stored = ok(move_into(&trash, &[root.join("docs/a.txt"), root.join("docs/sub")]));
         assert_eq!(stored.len(), 2);
         assert!(!root.join("docs/a.txt").exists() && !root.join("docs/sub").exists());
         assert_eq!(load(&trash).len(), 2);
 
         // Something new took the old name: the restored copy gets a free one instead of overwriting.
         fs::write(root.join("docs/a.txt"), b"new").unwrap();
-        let back = restore(&stored).unwrap();
+        let back = ok(restore(&stored));
         assert_eq!(fs::read(root.join("docs/a.txt")).unwrap(), b"new");
         assert!(back.iter().any(|p| p.ends_with("a (2).txt")));
         assert!(root.join("docs/sub/b.txt").exists());
@@ -268,19 +425,19 @@ mod tests {
         fs::write(root.join("docs/x.txt"), b"x").unwrap();
         fs::create_dir_all(root.join("other/docs")).unwrap();
         fs::write(root.join("other/docs/x.txt"), b"y").unwrap();
-        move_into(&trash, &[root.join("docs/x.txt")]).unwrap();
-        move_into(&other, &[root.join("other/docs/x.txt")]).unwrap();
+        ok(move_into(&trash, &[root.join("docs/x.txt")]));
+        ok(move_into(&other, &[root.join("other/docs/x.txt")]));
         set_known(&[trash.clone(), other.clone()]);
         let combined: Vec<_> = all_entries().into_iter().filter(|e| e.path.starts_with(&root)).collect();
         assert_eq!(combined.len(), 2);
         assert!(combined.iter().all(|e| e.name.starts_with("x.txt (") && e.origin.as_deref().is_some_and(|o| o.ends_with("x.txt"))));
         // Restoring from the combined view works per item, whichever trash it is in.
         let paths: Vec<PathBuf> = combined.iter().map(|e| e.path.clone()).collect();
-        restore(&paths).unwrap();
+        ok(restore(&paths));
         assert!(root.join("docs/x.txt").exists() && root.join("other/docs/x.txt").exists());
         set_known(&[]);
 
-        let again = move_into(&trash, &[root.join("docs/a (2).txt")]).unwrap();
+        let again = ok(move_into(&trash, &[root.join("docs/a (2).txt")]));
         purge(&again).unwrap();
         assert!(!again[0].exists() && load(&trash).is_empty());
         fs::remove_dir_all(&root).unwrap();

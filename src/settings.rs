@@ -245,8 +245,4 @@ impl Settings {
     pub fn load() -> Self {
         config::read_json("settings.json").unwrap_or_default()
     }
-
-    pub fn save(&self) {
-        config::write_json("settings.json", self);
-    }
 }

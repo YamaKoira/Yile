@@ -717,6 +717,13 @@ struct Ctx<'a> {
     replace_to_trash: bool,
 }
 
+/// The rename failed only because source and destination are on different drives.
+fn crosses_devices(e: &io::Error) -> bool {
+    const EXDEV: i32 = 18; // Linux
+    const ERROR_NOT_SAME_DEVICE: i32 = 17; // Windows
+    e.kind() == io::ErrorKind::CrossesDevices || e.raw_os_error() == Some(if cfg!(windows) { ERROR_NOT_SAME_DEVICE } else { EXDEV })
+}
+
 fn cancelled_err() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
 }
@@ -781,7 +788,10 @@ impl Ctx<'_> {
                         Ok(())
                     }
                     // Not one drive after all (a mounted folder...): copy it over and delete the original instead.
-                    Err(_) => self.rename_fallback(src, dst),
+                    Err(e) if crosses_devices(&e) => self.rename_fallback(src, dst),
+                    // Anything else (in use, no permission...) is an error for this item. Copying instead would leave
+                    // a second copy behind when the original then can't be deleted either.
+                    Err(e) => Err(e),
                 }
             }
             Step::Dir { dst, replace, .. } => {
@@ -864,7 +874,20 @@ impl Ctx<'_> {
             if got != want {
                 return Err(io::Error::other(format!("the copy came out {got} bytes instead of {want}")));
             }
-            fs::rename(&part, self.settle(dst, false))
+            // A move deletes the original right after this: make sure the copy is really on the disk first, not
+            // just in the system's write cache (a power cut or a pulled USB stick would otherwise lose both).
+            // (A read-only copy can't be opened for writing to flush it: that one goes on as before.)
+            if self.moving {
+                if let Ok(f) = fs::OpenOptions::new().write(true).open(&part) {
+                    f.sync_all()?;
+                }
+            }
+            let landed = self.settle(dst, false);
+            fs::rename(&part, &landed)?;
+            if self.moving {
+                sync_dir(landed.parent());
+            }
+            Ok(())
         });
         if result.is_err() {
             let _ = fs::remove_file(&part);
@@ -887,6 +910,19 @@ fn settle(dst: &Path, is_dir: bool) -> PathBuf {
     }
     let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     free_name(dst.parent().unwrap_or(Path::new("")), &name, is_dir, &HashSet::new())
+}
+
+/// Linux: the rename itself (the name in the folder) is only safe on disk once the folder is synced too. Windows
+/// keeps that in NTFS's journal, nothing to do there.
+fn sync_dir(dir: Option<&Path>) {
+    #[cfg(unix)]
+    if let Some(d) = dir {
+        if let Ok(f) = fs::File::open(d) {
+            let _ = f.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 pub fn part_path(dst: &Path) -> PathBuf {
@@ -1340,6 +1376,13 @@ mod tests {
         assert!(out.errors.is_empty(), "{out:?}");
         assert_eq!(fs::read_link(root.join("d/src/l")).unwrap(), PathBuf::from("nowhere"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_a_drive_change_makes_a_rename_copy() {
+        assert!(crosses_devices(&io::Error::from(io::ErrorKind::CrossesDevices)));
+        assert!(!crosses_devices(&io::Error::from(io::ErrorKind::PermissionDenied)));
+        assert!(!crosses_devices(&io::Error::from_raw_os_error(if cfg!(windows) { 32 } else { 16 })));
     }
 
     #[test]

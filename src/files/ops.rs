@@ -32,11 +32,21 @@ impl OpKind {
     }
 }
 
-/// Runs one of the Yile-trash operations; returns the paths it produced (where items ended up).
-pub fn run_trash_op(req: &OpRequest, progress: Option<&crate::progress::Progress>) -> Result<Vec<PathBuf>, String> {
+/// Runs one of the Yile-trash operations. Returns the paths it produced (where items ended up), and an error if
+/// something failed: trashing and restoring carry on past a failed item, so both can come back.
+pub fn run_trash_op(req: &OpRequest, progress: Option<&crate::progress::Progress>) -> (Vec<PathBuf>, Option<String>) {
     match req.kind {
-        OpKind::YileTrash => crate::trash::move_to_trash(&req.sources),
+        OpKind::YileTrash => crate::trash::move_to_trash_partly(&req.sources),
         OpKind::TrashRestore => crate::trash::restore(&req.sources),
+        _ => match run_other(req, progress) {
+            Ok(v) => (v, None),
+            Err(e) => (Vec::new(), Some(e)),
+        },
+    }
+}
+
+fn run_other(req: &OpRequest, progress: Option<&crate::progress::Progress>) -> Result<Vec<PathBuf>, String> {
+    match req.kind {
         OpKind::TrashPurge => crate::trash::purge(&req.sources).map(|_| Vec::new()),
         OpKind::Shred => crate::shred::shred_all(&req.sources, progress).map(|_| Vec::new()),
         OpKind::Merge => match (req.sources.first(), req.dest.as_ref()) {
