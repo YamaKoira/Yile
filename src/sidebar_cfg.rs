@@ -26,6 +26,17 @@ pub struct SideItem {
     pub color: Option<String>,
 }
 
+/// Whether other entries can be nested under this one: sub-groups and folder bookmarks (Home included), not
+/// files, separators or the Trash.
+pub fn holds(i: &SideItem) -> bool {
+    i.group || (!i.separator && !i.file && !i.trash && !i.path.is_empty())
+}
+
+/// Whether this entry has entries nested under it right now.
+pub fn has_children(items: &[SideItem], idx: usize) -> bool {
+    holds(&items[idx]) && items.get(idx + 1).is_some_and(|n| n.indent > items[idx].indent)
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SectionKind {
     #[default]
@@ -148,10 +159,34 @@ impl SidebarCfg {
     /// Number of entries a header owns (itself plus everything nested under it); 1 for anything else.
     pub fn block_len(&self, sec: usize, idx: usize) -> usize {
         let items = &self.sections[sec].items;
-        if !items[idx].group {
+        if !holds(&items[idx]) {
             return 1;
         }
         1 + items[idx + 1..].iter().take_while(|i| i.indent > items[idx].indent).count()
+    }
+
+    /// Moves an entry (with whatever is nested under it) inside `parent` as its last child, and opens `parent`.
+    pub fn move_into(&mut self, from: (usize, usize), parent: (usize, usize)) {
+        let ok = |c: &Self, (s, i): (usize, usize)| c.sections.get(s).is_some_and(|sec| i < sec.items.len());
+        if !ok(self, from) || !ok(self, parent) || self.sections[parent.0].kind != SectionKind::Normal || !holds(&self.sections[parent.0].items[parent.1]) {
+            return;
+        }
+        let len = self.block_len(from.0, from.1);
+        if from.0 == parent.0 && parent.1 >= from.1 && parent.1 < from.1 + len {
+            return; // can't go inside itself
+        }
+        let mut block: Vec<SideItem> = self.sections[from.0].items.drain(from.1..from.1 + len).collect();
+        let pi = if from.0 == parent.0 && from.1 < parent.1 { parent.1 - len } else { parent.1 };
+        let at = pi + self.block_len(parent.0, pi);
+        let items = &mut self.sections[parent.0].items;
+        items[pi].collapsed = false;
+        let d = (items[pi].indent as i8 + 1) - block[0].indent as i8;
+        for it in &mut block {
+            it.indent = (it.indent as i8 + d).max(0) as u8;
+        }
+        for (n, it) in block.into_iter().enumerate() {
+            items.insert(at + n, it);
+        }
     }
 
     pub fn insert_group(&mut self, sec: usize, at: usize, indent: u8, name: &str) {
@@ -168,11 +203,12 @@ impl SidebarCfg {
         }
     }
 
-    /// Where the entry at `at` ends up nested if inserted there: inside a group header directly above it,
-    /// otherwise level with its neighbour.
+    /// Where the entry at `at` ends up nested if inserted there: inside a group header (or a folder with entries
+    /// under it) directly above it, otherwise level with its neighbour.
     fn indent_at(items: &[SideItem], at: usize) -> u8 {
         match at.checked_sub(1).and_then(|i| items.get(i)) {
-            Some(p) if p.group => p.indent + 1,
+            // Right under a group header, or between an open folder and its first nested entry.
+            Some(p) if p.group || (holds(p) && items.get(at).is_some_and(|n| n.indent > p.indent)) => p.indent + 1,
             Some(p) => p.indent,
             None => 0,
         }
@@ -186,7 +222,7 @@ impl SidebarCfg {
         let len = self.block_len(sec, idx);
         let items = &mut self.sections[sec].items;
         let cur = items[idx].indent as i8;
-        let max = idx.checked_sub(1).map(|p| items[p].indent as i8 + items[p].group as i8).unwrap_or(0);
+        let max = idx.checked_sub(1).map(|p| items[p].indent as i8 + holds(&items[p]) as i8).unwrap_or(0);
         let new = (cur + delta).clamp(0, max.max(0));
         let d = new - cur;
         for it in &mut items[idx..idx + len] {
@@ -194,7 +230,7 @@ impl SidebarCfg {
         }
     }
 
-    /// Removes an entry; a removed group keeps its contents (they move up one level).
+    /// Removes an entry; a removed group or folder keeps what's nested under it (it moves up one level).
     pub fn remove_item(&mut self, sec: usize, idx: usize) {
         if sec >= self.sections.len() || idx >= self.sections[sec].items.len() {
             return;
@@ -326,6 +362,34 @@ mod tests {
         c.move_item((1, 0), (1, 2)); // can't move a group into itself
         c.remove_item(1, 0);
         assert!(c.sections[1].items.iter().all(|i| i.indent <= 1));
+    }
+
+    #[test]
+    fn folders_hold_entries_like_groups() {
+        let mut c = SidebarCfg::defaults(&[], &[]);
+        c.sections[1].items.clear();
+        for n in ["Projects", "Yile", "Yuva", "notes.txt", "Other"] {
+            c.add_folder(1, Path::new(&format!("/x/{n}")));
+        }
+        c.sections[1].items[3].file = true; // notes.txt
+        c.shift_indent(1, 1, 1); // Yile under Projects
+        c.shift_indent(1, 2, 1); // Yuva too (level with Yile)
+        assert_eq!(c.sections[1].items.iter().map(|i| i.indent).collect::<Vec<_>>(), [0, 1, 1, 0, 0]);
+        assert!(has_children(&c.sections[1].items, 0));
+        assert_eq!(c.block_len(1, 0), 3);
+        c.shift_indent(1, 4, 1); // a file above can't hold anything
+        assert_eq!(c.sections[1].items[4].indent, 0);
+        c.sections[1].items[0].collapsed = true;
+        c.move_into((1, 4), (1, 0)); // Other goes inside Projects as the last entry, Projects opens
+        assert_eq!(names(&c, 1), ["Projects", "Yile", "Yuva", "Other", "notes.txt"]);
+        assert_eq!(c.sections[1].items[3].indent, 1);
+        assert!(!c.sections[1].items[0].collapsed);
+        c.move_into((1, 0), (1, 1)); // not into itself
+        assert_eq!(c.block_len(1, 0), 4);
+        c.move_item((1, 4), (1, 1)); // dropped between Projects and Yile: joins Projects
+        assert_eq!(c.sections[1].items[1].indent, 1);
+        c.remove_item(1, 0); // children move up a level
+        assert!(c.sections[1].items.iter().all(|i| i.indent == 0));
     }
 
     #[test]

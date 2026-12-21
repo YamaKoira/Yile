@@ -2,7 +2,7 @@ use crate::{
     cmd::{Cmd, DragState, DropTarget},
     nav::drive_key,
     platform::DriveInfo,
-    sidebar_cfg::{SectionKind, SidebarCfg},
+    sidebar_cfg::{self, SectionKind, SidebarCfg},
     ui::{
         fileicon,
         glyphs::{self, Glyph},
@@ -48,6 +48,8 @@ struct RowInfo {
     kind: Rk,
     /// Entries this row stands for (a collapsed group covers everything inside it).
     span: usize,
+    /// Other entries can be dropped inside it (sub-groups and folders).
+    holds: bool,
 }
 
 const ROW_H: f32 = 28.0;
@@ -202,7 +204,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                     }
                 }
             });
-            rows.push(RowInfo { rect: hr, sec: si, idx: 0, kind: Rk::Header, span: 1 });
+            rows.push(RowInfo { rect: hr, sec: si, idx: 0, kind: Rk::Header, span: 1, holds: false });
             // Opening and closing slide (150 ms): every row below shows at this share of its height.
             let sec_open = ui.ctx().animate_bool_with_time(eframe::egui::Id::new(("yile_side_section", sec.id)), !sec.collapsed, 0.15);
             if sec_open <= 0.0 {
@@ -218,7 +220,9 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             parents.pop();
                         }
                         let factor = sec_open * parents.iter().map(|(_, open)| *open).product::<f32>();
-                        if item.group {
+                        let kids = sidebar_cfg::has_children(&sec.items, ii);
+                        let holds = sidebar_cfg::holds(item);
+                        if item.group || kids {
                             let open = ui.ctx().animate_bool_with_time(eframe::egui::Id::new(("yile_side_group", sec.id, ii, &item.name)), !item.collapsed, 0.15);
                             parents.push((item.indent, open));
                         }
@@ -226,7 +230,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             continue;
                         }
                         let off = item.indent as f32 * 14.0;
-                        let span = if item.group && item.collapsed { env.cfg.block_len(si, ii) } else { 1 };
+                        let span = if (item.group || kids) && item.collapsed { env.cfg.block_len(si, ii) } else { 1 };
                         if item.separator {
                             let (r, resp) = alloc_row(ui, base_clip, w, SEP_H, factor, Sense::click_and_drag());
                             ui.painter().line_segment([pos2(r.left() + 14.0 + off, r.center().y), pos2(r.right() - 14.0, r.center().y)], Stroke::new(1.0_f32, theme::border(&v)));
@@ -239,7 +243,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                     ui.close();
                                 }
                             });
-                            rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span });
+                            rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span, holds });
                             continue;
                         }
                         if item.trash {
@@ -267,7 +271,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                     }
                                 }
                                 ui.separator();
-                                if ui.button("Indent (into the group above)").clicked() {
+                                if ui.button("Indent (under the entry above)").clicked() {
                                     env.cmds.push(Cmd::SideIndent(si, ii, 1));
                                     ui.close();
                                 }
@@ -280,7 +284,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                     ui.close();
                                 }
                             });
-                            rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span });
+                            rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span, holds });
                             continue;
                         }
                         let path = PathBuf::from(&item.path);
@@ -296,8 +300,10 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                         let c = pos2(r.left() + 24.0 + off, r.center().y);
                         if item.group {
                             let chev = if item.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
-                            glyphs::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0 + off, r.center().y), vec2(14.0, 14.0)), chev, dim);
-                            util::text_elided(ui.painter(), pos2(r.left() + 30.0 + off, r.center().y), r.width() - 42.0 - off, &item.name, FontId::proportional(14.0), item.color.as_deref().and_then(crate::foldericons::color_of).unwrap_or(v.strong_text_color()));
+                            // In the entries' columns (the arrow where an icon goes), so a sub-group sits one step inside
+                            // its group title instead of level with it.
+                            glyphs::paint(ui.painter(), Rect::from_center_size(c, vec2(14.0, 14.0)), chev, dim);
+                            util::text_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off, &item.name, FontId::proportional(14.0), item.color.as_deref().and_then(crate::foldericons::color_of).unwrap_or(v.strong_text_color()));
                         } else {
                             if item.home {
                                 glyphs::paint(ui.painter(), Rect::from_center_size(c, vec2(18.0, 18.0)), Glyph::Home, accent);
@@ -323,10 +329,24 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                             };
                             util::look_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off, &item.name, FontId::proportional(14.0), &look, false);
                         }
+                        // A folder with entries under it: a small arrow left of its icon folds them; the rest of the
+                        // row still opens the folder.
+                        let mut arrow_clicked = false;
+                        if kids && !item.group {
+                            let ar = Rect::from_center_size(pos2(r.left() + 9.0 + off, r.center().y), vec2(12.0, 12.0));
+                            let aresp = ui.interact(ar.expand(3.0), ui.id().with(("side_fold", sec.id, ii)), Sense::click());
+                            let chev = if item.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
+                            glyphs::paint(ui.painter(), ar, chev, if aresp.hovered() { v.text_color() } else { dim });
+                            if aresp.clicked() {
+                                toggle_item = Some((si, ii));
+                                arrow_clicked = true;
+                            }
+                        }
                         if item.group {
                             if resp.clicked() {
                                 toggle_item = Some((si, ii));
                             }
+                        } else if arrow_clicked {
                         } else if item.file {
                             if resp.clicked() {
                                 env.cmds.push(Cmd::Open(path.clone()));
@@ -368,7 +388,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 env.cmds.push(Cmd::SideAddSeparator(si, ii + env.cfg.block_len(si, ii), item.indent));
                                 ui.close();
                             }
-                            if ui.button("Indent (into the group above)").clicked() {
+                            if ui.button("Indent (under the entry above)").clicked() {
                                 env.cmds.push(Cmd::SideIndent(si, ii, 1));
                                 ui.close();
                             }
@@ -382,7 +402,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 ui.close();
                             }
                         });
-                        rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span });
+                        rows.push(RowInfo { rect: r, sec: si, idx: ii, kind: Rk::Item, span, holds });
                     }
                     if sec.items.is_empty() {
                         let (r, _) = alloc_row(ui, base_clip, w, 24.0, sec_open, Sense::hover());
@@ -443,7 +463,7 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 }
                             }
                         });
-                        rows.push(RowInfo { rect: r, sec: si, idx: di, kind: Rk::Drive, span: 1 });
+                        rows.push(RowInfo { rect: r, sec: si, idx: di, kind: Rk::Drive, span: 1, holds: false });
                     }
                     // Linux: drives that aren't mounted yet. Clicking one mounts it and opens it.
                     if !unmounted.is_empty() && sec_open > 0.0 {
@@ -504,6 +524,8 @@ fn reorder(ui: &mut Ui, env: &mut SideEnv, rows: &[RowInfo], ordered: &[DriveInf
     };
     // (section, insertion index, y of the indicator line)
     let mut target: Option<(usize, usize, f32)> = None;
+    // Or inside a sub-group / folder: (section, index, its row).
+    let mut into: Option<(usize, usize, Rect)> = None;
     let mut sections_seen: Vec<(usize, f32)> = Vec::new();
     for r in rows {
         if r.kind == Rk::Header {
@@ -527,6 +549,14 @@ fn reorder(ui: &mut Ui, env: &mut SideEnv, rows: &[RowInfo], ordered: &[DriveInf
                 if !normal || p.y < r.rect.top() || p.y > r.rect.bottom() {
                     continue;
                 }
+                // The middle of a sub-group or folder row drops inside it (as its last entry).
+                let third = r.rect.height() / 3.0;
+                if r.kind == Rk::Item && r.holds && p.y > r.rect.top() + third && p.y < r.rect.bottom() - third {
+                    into = Some((r.sec, r.idx, r.rect));
+                    target = None;
+                    continue;
+                }
+                into = None;
                 match r.kind {
                     Rk::Header => target = Some((r.sec, 0, r.rect.bottom())),
                     Rk::Item if p.y < r.rect.center().y => target = Some((r.sec, r.idx, r.rect.top())),
@@ -551,6 +581,9 @@ fn reorder(ui: &mut Ui, env: &mut SideEnv, rows: &[RowInfo], ordered: &[DriveInf
     }
     let moved = ui.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false);
     if down {
+        if let (Some((_, _, rect)), true) = (into, moved) {
+            ui.painter().rect_stroke(rect.shrink2(vec2(6.0, 1.0)), 6.0, Stroke::new(1.5_f32, accent), eframe::egui::StrokeKind::Middle);
+        }
         if let (Some((_, _, y)), true) = (target, moved) {
             let x0 = ui.min_rect().left() + 10.0;
             ui.painter().line_segment([pos2(x0, y), pos2(x0 + ui.available_width().max(160.0) - 20.0, y)], Stroke::new(2.0_f32, accent));
@@ -560,6 +593,11 @@ fn reorder(ui: &mut Ui, env: &mut SideEnv, rows: &[RowInfo], ordered: &[DriveInf
     }
     ui.data_mut(|d| d.remove::<bool>(moved_id));
     *env.side_drag = None;
+    if let (Some((sec, idx, _)), true, SideDrag::Item { sec: fs, idx: fi }) = (into, moved, sd) {
+        env.cfg.move_into((fs, fi), (sec, idx));
+        *env.changed = true;
+        return;
+    }
     if let (Some((sec, idx, _)), true) = (target, moved) {
         match sd {
             SideDrag::Section(from) => env.cfg.move_section(from, idx),
