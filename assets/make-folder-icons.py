@@ -319,9 +319,32 @@ def cloud(c):
         c.circle(x, y, r)
     c.rect(0.0, 0.6, 1.0, 0.3, 0.15)
 
+def anime_art(c):  # a big shiny eye under a thick lash line
+    cr = c.cr
+    # Iris: tall oval, its top tucked under the lash.
+    cr.save(); cr.translate(*c.p(0.52, 0.62)); cr.scale(0.72, 1.0); cr.arc(0, 0, 0.38 * c.s, 0, 2 * math.pi); cr.restore(); c._done(True)
+    c.erase(); cr.save(); cr.translate(*c.p(0.52, 0.66)); cr.scale(0.72, 1.0); cr.arc(0, 0, 0.18 * c.s, 0, 2 * math.pi); cr.restore()
+    c.cr.set_source_rgb(*rgb(BASE, 0.7)); cr.fill(); c.ink()
+    c.erase(); c.circle(0.4, 0.5, 0.11); c.circle(0.64, 0.8, 0.05); c.ink()
+    # Lash line with a flick at the outer corner.
+    cr.move_to(*c.p(-0.04, 0.42)); cr.curve_to(*c.p(0.2, 0.1), *c.p(0.75, 0.06), *c.p(1.0, 0.3))
+    cr.line_to(*c.p(1.06, 0.16)); cr.line_to(*c.p(1.04, 0.4))
+    cr.curve_to(*c.p(0.78, 0.2), *c.p(0.25, 0.22), *c.p(0.04, 0.48)); cr.close_path(); c._done(True)
+
+def western_art(c):  # a comic-book burst
+    pts = []
+    n = 12
+    for i in range(n * 2):
+        a = -math.pi / 2 + i * math.pi / n
+        rr = (0.6 if i % 4 == 0 else 0.52) if i % 2 == 0 else 0.33
+        pts.append((0.5 + rr * math.cos(a), 0.5 + rr * math.sin(a)))
+    c.poly(pts)
+    c.erase(); c.width(0.09); c.line((0.5, 0.3), (0.5, 0.54)); c.circle(0.5, 0.69, 0.055); c.ink()
+
 WEB = {
     "Video site": video_site, "Streaming": streaming, "Social": social, "Chat": chat, "Mentions": mentions,
-    "Gallery": gallery, "Booru": booru, "Furry art": furry_art, "Pony art": pony_art, "Web": web, "Shop": shop,
+    "Gallery": gallery, "Booru": booru, "Anime art": anime_art, "Western art": western_art, "Furry art": furry_art,
+    "Pony art": pony_art, "Web": web, "Shop": shop,
     "Forum": forum, "Links": links, "Cloud": cloud,
 }
 
