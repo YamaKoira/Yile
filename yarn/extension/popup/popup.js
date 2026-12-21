@@ -445,6 +445,12 @@ function showSettings(on) {
 
 $("#gear").addEventListener("click", () => showSettings($("#settings").hidden));
 
+// Yarn's own version at the bottom of the settings, read from the manifest (the dev copy is named "Yarn (dev)").
+{
+  const m = browser.runtime.getManifest();
+  $("#about").textContent = `Yarn ${m.version}${/\(dev\)/.test(m.name) ? " · test copy" : ""}`;
+}
+
 // Which Reynard / Niffler answers (the version tells a test install from the everyday one), and how many it lists.
 async function checkSource(src) {
   const note = $(`#n-${src}`);
