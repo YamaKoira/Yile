@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""Draws the folder icons Yile comes with into Icons/Yile/ (256 px PNGs): Yile's own folder with a symbol on it,
-plus one copy per folder colour (Art.red.png ...), which Yile uses when a folder with that icon gets that colour.
+"""Draws the folder icons Yile comes with into Icons/Yile/ (256 px PNGs): Yile's own folder with a symbol on it.
+Everything is drawn in shades of the one folder yellow (BASE times a factor), so Yile can tint them to any folder
+colour by itself (src/foldericons.rs tint_yile_palette): keep it that way, no other colours.
 Run from the repo root: python assets/make-folder-icons.py  (needs pycairo)."""
 import math, os, cairo
 
 S = 256
 BASE = (240, 184, 64)
-# Yile's folder colours (src/foldericons.rs COLORS, plus "white" from the color rules).
-COLORS = {"red": (248, 113, 113), "orange": (251, 146, 60), "yellow": (250, 204, 21), "green": (74, 222, 128),
-          "teal": (45, 212, 191), "blue": (96, 165, 250), "purple": (192, 132, 252), "pink": (244, 114, 182),
-          "white": (240, 240, 240)}
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Icons", "Yile")
 
 def rgb(c, f=1.0):
@@ -349,17 +346,14 @@ WEB = {
 }
 
 def draw_all(folder_name, icons):
-    global BASE
     out = os.path.join(OUT, folder_name) if folder_name else OUT
     os.makedirs(out, exist_ok=True)
     for name, draw in icons.items():
-        for suffix, col in [("", (240, 184, 64))] + [("." + k, v) for k, v in COLORS.items()]:
-            BASE = col
-            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, S, S)
-            cr = cairo.Context(surf)
-            draw(Pen(cr, folder(cr)))
-            surf.write_to_png(os.path.join(out, f"{name}{suffix}.png"))
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, S, S)
+        cr = cairo.Context(surf)
+        draw(Pen(cr, folder(cr)))
+        surf.write_to_png(os.path.join(out, f"{name}.png"))
     return len(icons)
 
 n = draw_all("", ICONS) + draw_all("Web", WEB)
-print(f"{n} icons (and {len(COLORS)} colours of each) in {os.path.normpath(OUT)}")
+print(f"{n} icons in {os.path.normpath(OUT)}")

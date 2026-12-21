@@ -36,7 +36,7 @@ const OWN_LOOSE: &str = "folder-icon-loose.png";
 const INDEX: &str = "index.json";
 const OWN_COLOR: &str = "folder-color";
 /// Which icon library picture the icon came from (e.g. `Yile/Art.png`), so a coloured folder can use its colour
-/// variant (`Yile/Art.red.png`).
+/// (a tinted copy, or a variant file like `Yile/Art.red.png` when there is one).
 const OWN_LIB: &str = "folder-icon-lib";
 
 /// Folder name colours: (key as stored, name in menus, colour). All light enough to read on the dark background.
@@ -566,7 +566,9 @@ pub fn clean_up(drive_roots: &[PathBuf]) -> usize {
 // ---- showing them ----------------------------------------------------------------------------------------------
 
 /// A picture file and its (mtime, length) stamp, so a replaced picture is loaded again.
-type IconRef = (PathBuf, (u64, u64));
+/// A picture to show: its file, the file's stamp (a change shows at once), and the colour to tint it to (see
+/// [`tint_yile_palette`]).
+type IconRef = (PathBuf, (u64, u64), Option<[u8; 3]>);
 
 fn stamp_of(p: &Path) -> Option<(u64, u64)> {
     let m = std::fs::metadata(p).ok()?;
@@ -601,7 +603,7 @@ enum Job {
 }
 
 fn refs_of(files: [Option<PathBuf>; 2]) -> [Option<IconRef>; 2] {
-    files.map(|f| f.and_then(|p| stamp_of(&p).map(|s| (p, s))))
+    files.map(|f| f.and_then(|p| stamp_of(&p).map(|s| (p, s, None))))
 }
 
 /// Makes sure these pictures are (being) decoded.
@@ -611,14 +613,45 @@ fn want_decoded(refs: &[Option<IconRef>; 2]) {
         let need = !s.tex.lock().unwrap().contains_key(r);
         if need {
             s.tex.lock().unwrap().insert(r.clone(), None);
-            let img = decode(&r.0);
+            let img = decode_tinted(&r.0, r.2);
             s.decoded.lock().unwrap().push((r.clone(), img));
         }
     }
 }
 
-fn decode(p: &Path) -> Option<ColorImage> {
-    let img = image::load_from_memory(&std::fs::read(p).ok()?).ok()?.to_rgba8();
+/// Yile's own folder icons (Icons/Yile, drawn by assets/make-folder-icons.py) use one colour in a few shades:
+/// the folder yellow times 1.0 (front), 0.72 (back), 0.48 (symbol)... So any other colour of them is that shade
+/// of the other colour, worked out here instead of shipping a file per colour (`Art.red.png` files still win when
+/// there are some). Only pictures drawn entirely in that palette are tinted: any other picture is left as it is.
+const YILE_YELLOW: [f32; 3] = [240.0, 184.0, 64.0];
+
+/// `px`: straight (not premultiplied) RGBA bytes, as read from the file. Unchanged unless it's in Yile's palette.
+fn tint_yile_palette(px: &mut [u8], to: [u8; 3]) {
+    // Check first (edges with little cover are too rounded to tell: skipped).
+    let mut seen = false;
+    for p in px.chunks_exact(4).filter(|p| p[3] >= 96) {
+        let f = f32::from(p[0]) / YILE_YELLOW[0];
+        if f > 1.02 || (f32::from(p[1]) - f * YILE_YELLOW[1]).abs() > 6.0 || (f32::from(p[2]) - f * YILE_YELLOW[2]).abs() > 6.0 {
+            return;
+        }
+        seen = true;
+    }
+    if !seen {
+        return;
+    }
+    for p in px.chunks_exact_mut(4).filter(|p| p[3] > 0) {
+        let f = (f32::from(p[0]) / YILE_YELLOW[0]).min(1.0);
+        for i in 0..3 {
+            p[i] = (f32::from(to[i]) * f).round() as u8;
+        }
+    }
+}
+
+fn decode_tinted(p: &Path, tint: Option<[u8; 3]>) -> Option<ColorImage> {
+    let mut img = image::load_from_memory(&std::fs::read(p).ok()?).ok()?.to_rgba8();
+    if let Some(c) = tint {
+        tint_yile_palette(&mut img, c);
+    }
     Some(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
 }
 
@@ -659,14 +692,21 @@ fn state() -> &'static State {
                     None => None,
                 };
                 let mut files = files.unwrap_or([None, None]);
-                // An icon from the library follows the folder's colour when the library has that colour of it.
+                // An icon from the library follows the folder's colour: the library's own picture of that colour
+                // if it has one (`Art.red.png`), else the icon tinted to it (only works for Yile's own icons and
+                // others drawn the same way; [`tint_yile_palette`] leaves anything else alone).
                 let lib = files[0].as_ref().and_then(|_| own_lib(&dir).or_else(|| index?.folders.get(&key)?.lib.clone()));
+                let mut tint = None;
                 if let (Some(lib), Some(k)) = (lib, &color_key) {
-                    if let Some(v) = crate::iconlib::variant(&lib, k) {
-                        files[0] = Some(v);
+                    match crate::iconlib::variant(&lib, k) {
+                        Some(v) => files[0] = Some(v),
+                        None => tint = color.map(|c| [c.r(), c.g(), c.b()]),
                     }
                 }
-                let icons = refs_of(files);
+                let mut icons = refs_of(files);
+                if let Some(r) = icons[0].as_mut() {
+                    r.2 = tint;
+                }
                 want_decoded(&icons);
                 let s = state();
                 s.known.lock().unwrap().insert(dir.clone(), Found { icons, color, own: own_set, mtime, checked: Instant::now() });
@@ -714,7 +754,7 @@ pub fn poll(ctx: &Context) {
     for (r, img) in done {
         // Mipmaps: a 256 px picture shown at 16 px in Details stays smooth.
         let opts = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
-        let handle = img.map(|img| ctx.load_texture(format!("foldericon:{}", r.0.display()), img, opts));
+        let handle = img.map(|img| ctx.load_texture(format!("foldericon:{}:{:?}", r.0.display(), r.2), img, opts));
         if handle.is_none() {
             // Unreadable picture: don't try again until the file changes (its stamp does).
             tex.insert(r, None);
@@ -929,9 +969,9 @@ mod tests {
         assert_eq!(std::fs::read(n.unwrap()).unwrap(), *green);
         assert!(l.is_none());
         // Folder with nothing of its own -> defaults; with only a loose picture -> default Normal + its own loose.
-        let d = Some((PathBuf::from("/d.png"), (1, 1)));
-        let dl = Some((PathBuf::from("/dl.png"), (1, 1)));
-        let own = Some((PathBuf::from("/own.png"), (1, 1)));
+        let d = Some((PathBuf::from("/d.png"), (1, 1), None));
+        let dl = Some((PathBuf::from("/dl.png"), (1, 1), None));
+        let own = Some((PathBuf::from("/own.png"), (1, 1), None));
         let defaults = [d.clone(), dl.clone()];
         assert_eq!(resolve(&[None, None], &defaults), [d.clone(), dl]);
         assert_eq!(resolve(&[None, own.clone()], &defaults), [d, own.clone()]);
@@ -978,5 +1018,49 @@ mod tests {
         apply(&dir, &Change::Clear, &Change::Clear, Storage::Folder).unwrap();
         assert!(current(&dir).is_none());
         let _ = std::fs::remove_dir_all(&b);
+    }
+}
+
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+
+    fn icons() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("Icons").join("Yile")
+    }
+
+    /// Tinting Yile's yellow icons gives what make-folder-icons.py draws in that colour (it used to ship those).
+    #[test]
+    fn tinted_icons_match_the_drawn_colours() {
+        for name in ["Art", "Games", "Private", "Web/Booru"] {
+            let before = decode_tinted(&icons().join(format!("{name}.png")), None).unwrap();
+            let img = decode_tinted(&icons().join(format!("{name}.png")), Some([96, 165, 250])).unwrap();
+            assert!(img.pixels != before.pixels, "{name} wasn't tinted");
+            // Opaque front of the folder: exactly the colour; the symbol: its 0.48 shade.
+            let front = img.pixels.iter().filter(|p| p.a() == 255).map(|p| [p.r(), p.g(), p.b()]).max().unwrap();
+            assert_eq!(front, [96, 165, 250], "{name}");
+        }
+    }
+
+    #[test]
+    fn other_pictures_are_left_alone() {
+        // A picture in other colours (a photo, someone's own icon) mustn't be recoloured.
+        let mut blue = [30, 120, 200, 255].repeat(16);
+        tint_yile_palette(&mut blue, [248, 113, 113]);
+        assert_eq!(blue, [30, 120, 200, 255].repeat(16));
+        // A grey (white-ish) picture isn't Yile's yellow either.
+        let mut grey = [200, 200, 200, 255].repeat(16);
+        tint_yile_palette(&mut grey, [248, 113, 113]);
+        assert_eq!(grey, [200, 200, 200, 255].repeat(16));
+        // One stray pixel of another colour is enough to leave a picture alone.
+        let mut mixed = [240, 184, 64, 255].repeat(15);
+        mixed.extend([30, 120, 200, 255]);
+        let was = mixed.clone();
+        tint_yile_palette(&mut mixed, [248, 113, 113]);
+        assert_eq!(mixed, was);
+        // All Yile yellow: tinted, shades kept.
+        let mut ours = [240, 184, 64, 255, 115, 88, 31, 255].repeat(2);
+        tint_yile_palette(&mut ours, [248, 113, 113]);
+        assert_eq!(&ours[..8], &[248, 113, 113, 255, 119, 54, 54, 255]);
     }
 }

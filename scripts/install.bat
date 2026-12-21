@@ -63,6 +63,8 @@ echo Yarn's helper is registered with Firefox.
 :: Optional extras shipped beside the installer.
 if exist "%SOURCE_DIR%ffmpeg.exe" copy /Y "%SOURCE_DIR%ffmpeg.exe" "%INSTALL_DIR%\ffmpeg.exe" >nul
 if exist "%SOURCE_DIR%Templates" xcopy /E /I /Y /Q "%SOURCE_DIR%Templates" "%INSTALL_DIR%\Templates" >nul
+:: Yile tints its own icons to a folder's colour now: the coloured copies older versions installed go.
+if exist "%INSTALL_DIR%\Icons\Yile" for %%K in (red orange yellow green teal blue purple pink white) do del /S /Q "%INSTALL_DIR%\Icons\Yile\*.%%K.png" >nul 2>&1
 if exist "%SOURCE_DIR%Icons" xcopy /E /I /Y /Q "%SOURCE_DIR%Icons" "%INSTALL_DIR%\Icons" >nul
 
 :: Let Win+R and the shell find "yile".
