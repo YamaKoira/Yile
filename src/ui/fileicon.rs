@@ -127,7 +127,10 @@ pub fn paint_folder(p: &Painter, rect: Rect, dim: bool, loose: bool, tint: Optio
         // The tab ends exactly where the back starts (they don't overlap), and the back's top-left corner is square,
         // so the left edge is one straight line and a dimmed (see-through) folder shows no lighter band.
         let back_top = r.top() + r.height() * 0.14;
-        let tab = Rect::from_min_max(r.min, pos2(r.left() + r.width() * 0.42, back_top));
+        // Opaque: the tab reaches a little into the back, so no faint seam shows where they meet. A dimmed
+        // (see-through) one can't overlap, it would show a darker band.
+        let tab_bottom = if dim { back_top } else { back_top + r.height() * 0.08 };
+        let tab = Rect::from_min_max(r.min, pos2(r.left() + r.width() * 0.42, tab_bottom));
         // The darker back, fully opaque: tab and back overlap, and a see-through shade showed a lighter band there.
         let back_color = dark(base, 0.72);
         let tab_round = CornerRadius { nw: round.nw, ne: round.ne, sw: 0, se: 0 };

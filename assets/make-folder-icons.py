@@ -25,14 +25,17 @@ def rrect(cr, x, y, w, h, nw, ne, se, sw):
 
 def folder(cr):
     # Same shape as Yile's built-in folder (src/ui/fileicon.rs).
-    x0, y0, x1, y1 = S * 0.04, S * 0.1, S * 0.96, S * 0.9
+    # Edges on whole pixels, so they're crisp.
+    x0, y0, x1, y1 = (round(v) for v in (S * 0.04, S * 0.1, S * 0.96, S * 0.9))
     w, h = x1 - x0, y1 - y0
     r = S * 0.09
-    back_top = y0 + h * 0.14
+    back_top = round(y0 + h * 0.14)
     cr.set_source_rgb(*rgb(BASE, 0.72))
-    rrect(cr, x0, y0, w * 0.42, back_top - y0, r, r, 0, 0); cr.fill()
-    rrect(cr, x0, back_top, w, y1 - back_top, 0, r, r, r); cr.fill()
-    ft = y0 + h * 0.3
+    # Tab and back as one shape, so no seam shows where they meet.
+    rrect(cr, x0, y0, w * 0.42, back_top - y0 + r, r, r, 0, 0)
+    rrect(cr, x0, back_top, w, y1 - back_top, 0, r, r, r)
+    cr.set_fill_rule(cairo.FILL_RULE_WINDING); cr.fill()
+    ft = round(y0 + h * 0.3)
     cr.set_source_rgb(*rgb(BASE))
     rrect(cr, x0, ft, w, y1 - ft, r, r, r, r); cr.fill()
     return (x0, ft, x1, y1)
