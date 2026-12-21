@@ -35,6 +35,9 @@ const OWN_NORMAL: &str = "folder-icon.png";
 const OWN_LOOSE: &str = "folder-icon-loose.png";
 const INDEX: &str = "index.json";
 const OWN_COLOR: &str = "folder-color";
+/// Which icon library picture the icon came from (e.g. `Yile/Art.png`), so a coloured folder can use its colour
+/// variant (`Yile/Art.red.png`).
+const OWN_LIB: &str = "folder-icon-lib";
 
 /// Folder name colours: (key as stored, name in menus, colour). All light enough to read on the dark background.
 pub const COLORS: &[(&str, &str, [u8; 3])] = &[
@@ -190,6 +193,9 @@ struct IndexEntry {
     /// Name colour (a [`COLORS`] key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
+    /// The icon library picture the icon came from ([`OWN_LIB`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lib: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -304,6 +310,7 @@ pub fn apply(dir: &Path, normal: &Change, loose: &Change, storage: Storage) -> R
         })
     };
     let want = [resolve(normal, 0)?, resolve(loose, 1)?];
+    write_own_text(dir, OWN_LIB, None)?;
     match storage {
         Storage::Folder => {
             write_own(dir, &want)?;
@@ -352,7 +359,7 @@ fn set_drive_entry(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), S
     let color = index.folders.get(&key).and_then(|e| e.color.clone());
     if want.iter().all(Option::is_none) {
         let changed = match color {
-            Some(_) => index.folders.get_mut(&key).map(|e| (e.normal.take(), e.loose.take())).is_some_and(|(n, l)| n.is_some() || l.is_some()),
+            Some(_) => index.folders.get_mut(&key).map(|e| (e.normal.take(), e.loose.take(), e.lib.take())).is_some_and(|(n, l, b)| n.is_some() || l.is_some() || b.is_some()),
             None => index.folders.remove(&key).is_some(),
         };
         if changed {
@@ -373,7 +380,7 @@ fn set_drive_entry(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), S
         }
     }
     let [normal, loose] = names;
-    index.folders.insert(key, IndexEntry { path: stored, normal, loose, color });
+    index.folders.insert(key, IndexEntry { path: stored, normal, loose, color, lib: None });
     write_index(&store, &index)
 }
 
@@ -398,9 +405,14 @@ pub fn set_color(dir: &Path, color: Option<&str>, storage: Storage) -> Result<()
 }
 
 fn write_own_color(dir: &Path, color: Option<&str>) -> Result<(), String> {
+    write_own_text(dir, OWN_COLOR, color)
+}
+
+/// A small text file in the folder's `.ycore` (None: removed, and an empty `.ycore` with it).
+fn write_own_text(dir: &Path, name: &str, text: Option<&str>) -> Result<(), String> {
     let own = own_dir(dir);
-    let file = own.join(OWN_COLOR);
-    match color {
+    let file = own.join(name);
+    match text {
         Some(key) => {
             if !own.exists() {
                 std::fs::create_dir_all(&own).map_err(|e| format!("Couldn't create {}: {e}", own.display()))?;
@@ -437,12 +449,37 @@ fn set_index_color(dir: &Path, color: Option<&str>) -> Result<(), String> {
             if entry.color.take().is_none() {
                 return Ok(());
             }
-            if entry.normal.is_none() && entry.loose.is_none() {
+            if entry.normal.is_none() && entry.loose.is_none() && entry.lib.is_none() {
                 index.folders.remove(&key);
             }
         }
     }
     write_index(&store, &index)
+}
+
+/// Marks `dir`'s icon (just set with [`apply`] in `storage`) as coming from this icon library picture
+/// (library-relative, e.g. `Yile/Art.png`), so its colour variants can follow the folder's colour.
+pub fn set_lib(dir: &Path, lib: &str, storage: Storage) -> Result<(), String> {
+    match storage {
+        Storage::Folder => write_own_text(dir, OWN_LIB, Some(lib))?,
+        Storage::Drive => {
+            let (store, key, _) = store_for(dir);
+            let _g = INDEX_LOCK.lock().unwrap();
+            let mut index = read_index(&store);
+            if let Some(entry) = index.folders.get_mut(&key) {
+                entry.lib = Some(lib.to_owned());
+                write_index(&store, &index)?;
+            }
+        }
+    }
+    forget(dir);
+    Ok(())
+}
+
+fn own_lib(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(own_dir(dir).join(OWN_LIB)).ok()?;
+    let t = text.trim();
+    (!t.is_empty()).then(|| t.to_owned())
 }
 
 /// Yile moved or renamed a folder: entries for it and everything inside follow it in the drive index (into the
@@ -615,11 +652,21 @@ fn state() -> &'static State {
                 let files = own_files(&dir).or_else(|| drive_files(index?, &store, &key));
                 let own = own_color(&dir).or_else(|| index?.folders.get(&key)?.color.clone());
                 let own_set = own.is_some();
-                let color = match own {
-                    Some(k) => color_of(&k),
-                    None => crate::colorrules::color_for(&dir).and_then(|k| crate::colorrules::color_of_key(&k)),
+                let color_key = own.or_else(|| crate::colorrules::color_for(&dir));
+                let color = match &color_key {
+                    Some(k) if own_set => color_of(k),
+                    Some(k) => crate::colorrules::color_of_key(k),
+                    None => None,
                 };
-                let icons = refs_of(files.unwrap_or([None, None]));
+                let mut files = files.unwrap_or([None, None]);
+                // An icon from the library follows the folder's colour when the library has that colour of it.
+                let lib = files[0].as_ref().and_then(|_| own_lib(&dir).or_else(|| index?.folders.get(&key)?.lib.clone()));
+                if let (Some(lib), Some(k)) = (lib, &color_key) {
+                    if let Some(v) = crate::iconlib::variant(&lib, k) {
+                        files[0] = Some(v);
+                    }
+                }
+                let icons = refs_of(files);
                 want_decoded(&icons);
                 let s = state();
                 s.known.lock().unwrap().insert(dir.clone(), Found { icons, color, own: own_set, mtime, checked: Instant::now() });

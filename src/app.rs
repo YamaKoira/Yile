@@ -2060,7 +2060,15 @@ impl YileApp {
                     None => Change::Clear,
                 };
                 let loose = if picture.is_some() { Change::Keep } else { Change::Clear };
-                let failed: Vec<String> = dirs.iter().filter_map(|d| crate::foldericons::apply(d, &change, &loose, storage).err()).collect();
+                let lib = picture.as_deref().and_then(crate::iconlib::relative);
+                let failed: Vec<String> = dirs
+                    .iter()
+                    .filter_map(|d| {
+                        crate::foldericons::apply(d, &change, &loose, storage)
+                            .and_then(|_| lib.as_deref().map_or(Ok(()), |l| crate::foldericons::set_lib(d, l, storage)))
+                            .err()
+                    })
+                    .collect();
                 dirs.iter().for_each(|d| crate::foldericons::forget(d));
                 if let Some(e) = failed.first() {
                     self.toast(e.clone(), true);

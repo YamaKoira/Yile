@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Draws the folder icons Yile comes with into Icons/Yile/ (256 px PNGs): Yile's own folder with a symbol on it.
+"""Draws the folder icons Yile comes with into Icons/Yile/ (256 px PNGs): Yile's own folder with a symbol on it,
+plus one copy per folder colour (Art.red.png ...), which Yile uses when a folder with that icon gets that colour.
 Run from the repo root: python assets/make-folder-icons.py  (needs pycairo)."""
 import math, os, cairo
 
 S = 256
 BASE = (240, 184, 64)
+# Yile's folder colours (src/foldericons.rs COLORS, plus "white" from the color rules).
+COLORS = {"red": (248, 113, 113), "orange": (251, 146, 60), "yellow": (250, 204, 21), "green": (74, 222, 128),
+          "teal": (45, 212, 191), "blue": (96, 165, 250), "purple": (192, 132, 252), "pink": (244, 114, 182),
+          "white": (240, 240, 240)}
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Icons", "Yile")
 
 def rgb(c, f=1.0):
@@ -233,10 +238,102 @@ ICONS = {
     "School": school, "Trash": trash, "Downloads": downloads, "Documents": documents,
 }
 
-os.makedirs(OUT, exist_ok=True)
-for name, draw in ICONS.items():
-    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, S, S)
-    cr = cairo.Context(surf)
-    draw(Pen(cr, folder(cr)))
-    surf.write_to_png(os.path.join(OUT, f"{name}.png"))
-print(f"{len(ICONS)} icons in {os.path.normpath(OUT)}")
+
+# ---- kinds of websites (no logos, just what the site is for) ----
+
+def video_site(c):
+    c.width(0.1); c.rect(0.0, 0.08, 1.0, 0.72, 0.08, fill=False); c.poly([(0.4, 0.28), (0.66, 0.44), (0.4, 0.6)])
+    c.line((0.3, 0.95), (0.7, 0.95))
+
+def streaming(c):
+    c.circle(0.5, 0.5, 0.13); c.width(0.1)
+    c.arc(0.5, 0.5, 0.3, 140, 220); c.arc(0.5, 0.5, 0.3, -40, 40); c.arc(0.5, 0.5, 0.48, 145, 215); c.arc(0.5, 0.5, 0.48, -35, 35)
+
+def social(c):
+    c.circle(0.32, 0.28, 0.16); c.circle(0.72, 0.34, 0.13)
+    c.cr.new_sub_path(); c.cr.arc(*c.p(0.32, 0.95), 0.3 * c.s, math.pi, 2 * math.pi); c.cr.close_path(); c._done(True)
+    c.cr.new_sub_path(); c.cr.arc(*c.p(0.75, 0.92), 0.24 * c.s, math.pi, 2 * math.pi); c.cr.close_path(); c._done(True)
+
+def chat(c):
+    c.rect(0.0, 0.05, 0.68, 0.48, 0.12); c.poly([(0.12, 0.5), (0.3, 0.5), (0.1, 0.68)])
+    c.rect(0.34, 0.4, 0.66, 0.44, 0.12); c.poly([(0.88, 0.8), (0.7, 0.8), (0.9, 0.98)])
+    c.erase(); c.width(0.06); c.line((0.48, 0.55), (0.86, 0.55)); c.line((0.48, 0.69), (0.76, 0.69)); c.ink()
+
+def mentions(c):  # @
+    c.width(0.1); c.circle(0.5, 0.5, 0.17, fill=False)
+    cr = c.cr; cr.new_sub_path(); cr.move_to(*c.p(0.67, 0.32)); cr.line_to(*c.p(0.67, 0.6))
+    cr.arc_negative(*c.p(0.8, 0.6), 0.13 * c.s, math.pi, 0); cr.line_to(*c.p(0.93, 0.5))
+    cr.arc_negative(*c.p(0.5, 0.5), 0.43 * c.s, 0, math.radians(55)); c._done(False)
+
+def gallery(c):  # easel
+    c.width(0.09); c.line((0.5, 0.0), (0.5, 0.1)); c.line((0.3, 0.6), (0.12, 1.0)); c.line((0.7, 0.6), (0.88, 1.0)); c.line((0.5, 0.6), (0.5, 0.95))
+    c.rect(0.08, 0.08, 0.84, 0.56, 0.05); c.erase(); c.poly([(0.18, 0.56), (0.38, 0.28), (0.56, 0.56)]); c.circle(0.72, 0.26, 0.07); c.ink()
+
+def booru(c):  # tag
+    c.poly([(0.04, 0.12), (0.5, 0.12), (0.98, 0.56), (0.56, 0.98), (0.04, 0.5)])
+    c.erase(); c.circle(0.26, 0.33, 0.09); c.ink()
+
+def furry_art(c):  # paw print
+    c.cr.save(); c.cr.translate(*c.p(0.5, 0.7)); c.cr.scale(1.0, 0.82); c.cr.arc(0, 0, 0.27 * c.s, 0, 2 * math.pi); c.cr.restore(); c._done(True)
+    for x, y, r in ((0.13, 0.42, 0.11), (0.35, 0.18, 0.12), (0.65, 0.18, 0.12), (0.87, 0.42, 0.11)):
+        c.circle(x, y, r)
+
+def pony_art(c):  # horseshoe, open side down
+    c.width(0.22); c.cr.set_line_cap(cairo.LINE_CAP_BUTT)
+    c.cr.new_sub_path(); c.cr.move_to(*c.p(0.2, 0.95)); c.cr.line_to(*c.p(0.2, 0.48))
+    c.cr.arc(*c.p(0.5, 0.48), 0.3 * c.s, math.pi, 2 * math.pi); c.cr.line_to(*c.p(0.8, 0.95)); c._done(False)
+    c.cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    c.rect(0.04, 0.88, 0.32, 0.1, 0.03); c.rect(0.64, 0.88, 0.32, 0.1, 0.03)
+    c.erase()
+    for x, y in ((0.2, 0.55), (0.2, 0.75), (0.8, 0.55), (0.8, 0.75), (0.32, 0.26), (0.68, 0.26)):
+        c.circle(x, y, 0.035)
+    c.ink()
+
+def web(c):  # globe
+    c.width(0.08); c.circle(0.5, 0.5, 0.46, fill=False)
+    c.cr.save(); c.cr.translate(*c.p(0.5, 0.5)); c.cr.scale(0.42, 1.0); c.cr.arc(0, 0, 0.46 * c.s, 0, 2 * math.pi); c.cr.restore(); c._done(False)
+    c.line((0.04, 0.5), (0.96, 0.5)); c.line((0.12, 0.28), (0.88, 0.28)); c.line((0.12, 0.72), (0.88, 0.72))
+
+def shop(c):  # bag
+    c.width(0.09); c.arc(0.5, 0.3, 0.2, 180, 360); c.line((0.3, 0.3), (0.3, 0.38)); c.line((0.7, 0.3), (0.7, 0.38))
+    c.poly([(0.1, 0.3), (0.9, 0.3), (0.96, 0.98), (0.04, 0.98)])
+
+def forum(c):  # threads
+    for y in (0.12, 0.5, 0.88):
+        c.circle(0.1, y, 0.1)
+    c.width(0.1)
+    for y, x2 in ((0.12, 0.96), (0.5, 0.82), (0.88, 0.9)):
+        c.line((0.32, y), (x2, y))
+
+def links(c):  # chain
+    c.width(0.11)
+    c.cr.save(); c.cr.translate(*c.p(0.5, 0.5)); c.cr.rotate(math.radians(-45)); c.cr.translate(-c.p(0.5, 0.5)[0], -c.p(0.5, 0.5)[1])
+    c.rect(0.0, 0.33, 0.6, 0.34, 0.17, fill=False); c.rect(0.4, 0.33, 0.6, 0.34, 0.17, fill=False)
+    c.cr.restore()
+
+def cloud(c):
+    for x, y, r in ((0.24, 0.62, 0.24), (0.5, 0.42, 0.32), (0.77, 0.6, 0.23)):
+        c.circle(x, y, r)
+    c.rect(0.0, 0.6, 1.0, 0.3, 0.15)
+
+WEB = {
+    "Video site": video_site, "Streaming": streaming, "Social": social, "Chat": chat, "Mentions": mentions,
+    "Gallery": gallery, "Booru": booru, "Furry art": furry_art, "Pony art": pony_art, "Web": web, "Shop": shop,
+    "Forum": forum, "Links": links, "Cloud": cloud,
+}
+
+def draw_all(folder_name, icons):
+    global BASE
+    out = os.path.join(OUT, folder_name) if folder_name else OUT
+    os.makedirs(out, exist_ok=True)
+    for name, draw in icons.items():
+        for suffix, col in [("", (240, 184, 64))] + [("." + k, v) for k, v in COLORS.items()]:
+            BASE = col
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, S, S)
+            cr = cairo.Context(surf)
+            draw(Pen(cr, folder(cr)))
+            surf.write_to_png(os.path.join(out, f"{name}{suffix}.png"))
+    return len(icons)
+
+n = draw_all("", ICONS) + draw_all("Web", WEB)
+print(f"{n} icons (and {len(COLORS)} colours of each) in {os.path.normpath(OUT)}")

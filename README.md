@@ -51,7 +51,8 @@ What it is:
 - Yile's own trash per drive (optional, the Recycle Bin otherwise), restorable and listed together in one view.
 - Shred: overwrite and delete, folders included (Ctrl+Shift+Delete).
 - Folder icons: your own pictures, an icon library (an `Icons` folder next to `yile.exe`, with a set of Yile's own in `Icons\Yile`;
-  subfolders become submenus), symbols on the usual folders (Home, Documents, Downloads…), and icons in the folder's color.
+  subfolders become submenus; `Art.red.png` next to `Art.png` is used when the folder is red), symbols on the usual
+  folders (Home, Documents, Downloads…), and icons in the folder's color.
 - New files from templates (a `Templates` folder next to `yile.exe`), Open with, 7-Zip menu entries, Set as
   wallpaper (every monitor or one, with fit options), and Properties (Yile's own or Windows').
 

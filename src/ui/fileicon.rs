@@ -84,7 +84,7 @@ pub fn paint(p: &Painter, rect: Rect, kind: Kind, ext: &str, dim: bool) {
     paint_ex(p, rect, kind, ext, dim, false);
 }
 
-/// Like `paint`; a folder with `loose` files directly inside gets a sheet of paper sticking out of it.
+/// Like `paint`; a folder with `loose` files directly inside gets a small paper badge.
 pub fn paint_ex(p: &Painter, rect: Rect, kind: Kind, ext: &str, dim: bool, loose: bool) {
     let a = if dim { 0.45 } else { 1.0 };
     let m = |c: Color32| c.gamma_multiply(a);
@@ -134,30 +134,14 @@ pub fn paint_folder(p: &Painter, rect: Rect, dim: bool, loose: bool, tint: Optio
         p.rect_filled(tab, tab_round, m(back_color));
         let back = Rect::from_min_max(pos2(r.left(), back_top), r.max);
         p.rect_filled(back, CornerRadius { nw: 0, ..round }, m(back_color));
-        if loose {
-            // A sheet of paper between the back and the front, tilted a little and sticking out over the top.
-            let (l, rr) = (r.left() + r.width() * 0.2, r.right() - r.width() * 0.16);
-            let top = r.top() + r.height() * 0.02;
-            let bottom = r.top() + r.height() * 0.55;
-            let tilt = r.width() * 0.035;
-            p.add(Shape::convex_polygon(
-                vec![pos2(l, top + tilt), pos2(rr, top - tilt), pos2(rr, bottom), pos2(l, bottom)],
-                m(Color32::from_gray(245)),
-                Stroke::new((w * 0.025).clamp(0.6, 1.5), m(Color32::from_gray(140))),
-            ));
-            if w >= 30.0 {
-                // Lines of "text" on the sheet.
-                for i in 0..3 {
-                    let y = top + r.height() * (0.1 + 0.08 * i as f32);
-                    let x2 = if i == 2 { l + (rr - l) * 0.55 } else { rr - (rr - l) * 0.15 };
-                    p.line_segment([pos2(l + (rr - l) * 0.15, y), pos2(x2, y - tilt * 0.4)], Stroke::new((w * 0.02).clamp(0.6, 1.4), m(Color32::from_gray(170))));
-                }
-            }
-        }
         let front = Rect::from_min_max(pos2(r.left(), r.top() + r.height() * 0.3), r.max);
         p.rect_filled(front, round, m(base));
         if let Some(sym) = special.filter(|_| w >= 14.0) {
             paint_symbol(p, front, sym, m(dark(base, 0.5)), w);
+        }
+        if loose {
+            // Has loose files: the same corner badge as on custom folder pictures.
+            paint_paper_badge(p, rect, dim);
         }
 }
 
