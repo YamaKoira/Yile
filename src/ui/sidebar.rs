@@ -347,6 +347,15 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 toggle_item = Some((si, ii));
                             }
                         } else if arrow_clicked {
+                        } else if kids && resp.clicked() && {
+                            // As in the file list, only the icon and name are "the folder": a click on the empty rest
+                            // of the row folds / unfolds what's nested under it instead of opening it.
+                            let name_w = ui.painter().layout_no_wrap(item.name.clone(), FontId::proportional(14.0), Color32::WHITE).size().x;
+                            let name_end = r.left() + 42.0 + off + name_w.min(r.width() - 76.0 - off) + 6.0;
+                            let icon_start = r.left() + 13.0 + off;
+                            resp.interact_pointer_pos().is_some_and(|p| p.x < icon_start || p.x > name_end)
+                        } {
+                            toggle_item = Some((si, ii));
                         } else if item.file {
                             if resp.clicked() {
                                 env.cmds.push(Cmd::Open(path.clone()));
