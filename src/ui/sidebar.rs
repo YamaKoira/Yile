@@ -327,13 +327,13 @@ pub fn show(ui: &mut Ui, env: &mut SideEnv) {
                                 let style = (!is_folder && !item.home).then(|| crate::colorrules::style_for(&path, &item.name, false)).flatten();
                                 util::NameLook::new(plain, plain, style)
                             };
-                            util::look_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off, &item.name, FontId::proportional(14.0), &look, false);
+                            util::look_elided(ui.painter(), pos2(r.left() + 42.0 + off, r.center().y), r.width() - 54.0 - off - if kids { 22.0 } else { 0.0 }, &item.name, FontId::proportional(14.0), &look, false);
                         }
-                        // A folder with entries under it: a small arrow left of its icon folds them; the rest of the
-                        // row still opens the folder.
+                        // A folder with entries under it: a small arrow at the right end of its row folds them (where a
+                        // group title has its +, so nothing pokes out to the left); the rest of the row opens the folder.
                         let mut arrow_clicked = false;
                         if kids && !item.group {
-                            let ar = Rect::from_center_size(pos2(r.left() + 9.0 + off, r.center().y), vec2(12.0, 12.0));
+                            let ar = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(12.0, 12.0));
                             let aresp = ui.interact(ar.expand(3.0), ui.id().with(("side_fold", sec.id, ii)), Sense::click());
                             let chev = if item.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
                             glyphs::paint(ui.painter(), ar, chev, if aresp.hovered() { v.text_color() } else { dim });
