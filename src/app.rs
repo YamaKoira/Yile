@@ -831,8 +831,9 @@ impl YileApp {
         }
         if !changed.is_empty() {
             let trash_changed = changed.iter().any(|d| trash::is_trash_dir(d));
+            let everything = changed.contains(std::path::Path::new(""));
             for p in self.ws.tab_mut().panes.iter_mut() {
-                if changed.contains(&p.dir) || (trash_changed && trash::is_all(&p.dir)) {
+                if everything || changed.contains(&p.dir) || (trash_changed && trash::is_all(&p.dir)) {
                     p.mark_changed(now);
                 }
             }
@@ -988,6 +989,7 @@ impl YileApp {
             });
         }
         self.thumbs.poll(ctx);
+        crate::colorrules::set_on_screen(&self.ws.tab().panes.iter().map(|p| p.dir.as_path()).collect::<Vec<_>>());
         crate::foldericons::poll(ctx);
         // Templates are read by a background thread (only when one of the folders changed), never here.
         while let Ok(v) = self.templates_rx.try_recv() {

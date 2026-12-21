@@ -6,7 +6,8 @@ use std::{
     sync::mpsc::{channel, Receiver},
 };
 
-/// Watches the folders currently on screen (non-recursive) so listings refresh by themselves.
+/// Watches the folders currently on screen (non-recursive) so listings refresh by themselves. Sends the folder (and
+/// item) that changed; an empty path means "anything may have changed" (see [`DirWatcher::new`]).
 pub struct DirWatcher {
     watcher: Option<RecommendedWatcher>,
     watched: HashSet<PathBuf>,
@@ -17,7 +18,16 @@ impl DirWatcher {
     pub fn new(wake: Wake) -> Self {
         let (tx, rx) = channel();
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(event) = res else { return };
+            // The system lost track (too many changes at once overflowed its buffer, or an error): changes may have
+            // been missed, so every watched folder is looked at again.
+            let event = match res {
+                Ok(e) if !e.need_rescan() => e,
+                _ => {
+                    let _ = tx.send(PathBuf::new());
+                    wake();
+                    return;
+                }
+            };
             if matches!(event.kind, EventKind::Access(_)) {
                 return;
             }

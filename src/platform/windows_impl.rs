@@ -643,7 +643,12 @@ pub fn terminal_here(dir: &Path) -> Res<()> {
     if Command::new("wt.exe").arg("-d").arg(dir).spawn().is_ok() {
         return Ok(());
     }
-    Command::new("cmd.exe").args(["/c", "start", "cmd.exe"]).current_dir(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    // Windows' own cmd.exe by its full path, in a console of its own. ("start cmd.exe" looked in the folder being
+    // opened first, so a cmd.exe lying in, say, Downloads would have run instead.)
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    Command::new(root.join("System32").join("cmd.exe")).current_dir(dir).creation_flags(CREATE_NEW_CONSOLE).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 // ---- file operations ---------------------------------------------------------------------------------------------

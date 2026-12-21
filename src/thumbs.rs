@@ -17,6 +17,23 @@ use std::{
 
 pub const THUMB_PX: u32 = 256;
 const MAX_TEXTURES: usize = 700;
+/// At most this many thumbnails are made at once from one spinning disk.
+const HDD_AT_ONCE: usize = 2;
+
+/// The drive `path` is on if that's a spinning disk (None: an SSD, or Windows/Linux won't say). Remembered per folder.
+fn hdd_drive(cache: &mut HashMap<PathBuf, Option<String>>, path: &Path) -> Option<String> {
+    let dir = path.parent()?;
+    if let Some(known) = cache.get(dir) {
+        return known.clone();
+    }
+    if cache.len() > 4096 {
+        cache.clear();
+    }
+    let hdd = (crate::platform::is_ssd(dir) == Some(false)).then(|| crate::nav::drive_key(dir));
+    cache.insert(dir.to_path_buf(), hdd.clone());
+    hdd
+}
+
 /// Thumbnail threads: one per core (at least 3, at most 8).
 fn workers() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(3, 8)
@@ -58,7 +75,10 @@ struct Done {
 
 #[derive(Default)]
 struct Shared {
-    pending: HashMap<PathBuf, (u64, Req)>,
+    /// What's wanted: the frame it was last asked for in, and the order it was drawn in that frame.
+    pending: HashMap<PathBuf, (u64, u64, Req)>,
+    /// Folders on spinning disks (with their drive), or None for SSDs and unknown: found once per folder.
+    hdd: HashMap<PathBuf, Option<String>>,
     running: HashSet<PathBuf>,
     /// Files something else still had open for writing (a copy arriving): tried again after this.
     later: HashMap<PathBuf, Instant>,
@@ -128,6 +148,8 @@ pub struct Thumbs {
     tex: HashMap<PathBuf, Entry>,
     failed: HashMap<PathBuf, (u64, u64)>,
     frame: u64,
+    /// How many thumbnails were asked for so far this frame (their order on screen).
+    seq: u64,
     /// A finished thumbnail received past this frame's upload budget, uploaded first next frame.
     carry: Option<Done>,
 }
@@ -146,10 +168,20 @@ impl Thumbs {
                     loop {
                         // Files a file operation is working on wait until it's done (they're asked for again).
                         g.pending.retain(|k, _| !is_busy(k));
-                        // Newest request first: that's what is on screen right now.
-                        let pick = g.pending.iter().max_by_key(|(_, (frame, _))| *frame).map(|(k, _)| k.clone());
+                        // Newest request first (that's what is on screen right now), top to bottom as drawn. A spinning
+                        // disk gets at most two at once: more only makes its head jump between files.
+                        let mut on_hdd: HashMap<String, usize> = HashMap::new();
+                        let running: Vec<PathBuf> = g.running.iter().cloned().collect();
+                        for r in &running {
+                            if let Some(d) = hdd_drive(&mut g.hdd, r) {
+                                *on_hdd.entry(d).or_default() += 1;
+                            }
+                        }
+                        let mut order: Vec<(u64, u64, PathBuf)> = g.pending.iter().map(|(k, (frame, seq, _))| (*frame, *seq, k.clone())).collect();
+                        order.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                        let pick = order.into_iter().map(|(.., k)| k).find(|k| hdd_drive(&mut g.hdd, k).is_none_or(|d| on_hdd.get(&d).copied().unwrap_or(0) < HDD_AT_ONCE));
                         if let Some(k) = pick {
-                            let (_, req) = g.pending.remove(&k).unwrap();
+                            let (.., req) = g.pending.remove(&k).unwrap();
                             g.running.insert(k);
                             break (req, g.on_drive);
                         }
@@ -160,11 +192,14 @@ impl Thumbs {
                 if crate::platform::being_written(&req.path) {
                     let mut g = shared.0.lock().unwrap();
                     g.running.remove(&req.path);
+                    shared.1.notify_all();
                     g.later.insert(req.path.clone(), Instant::now() + Duration::from_millis(1500));
                     continue;
                 }
                 let img = make(&req, on_drive).map(|i| (i.width() as usize, i.height() as usize, i.into_raw()));
                 shared.0.lock().unwrap().running.remove(&req.path);
+                // A worker held back by the spinning-disk limit may go now.
+                shared.1.notify_all();
                 // Stopped because a file operation wanted it: not a failure, it's asked for again afterwards.
                 if img.is_none() && is_busy(&req.path) {
                     continue;
@@ -175,7 +210,7 @@ impl Thumbs {
                 wake();
             });
         }
-        Self { shared, rx, tex: HashMap::new(), failed: HashMap::new(), frame: 0, carry: None }
+        Self { shared, rx, tex: HashMap::new(), failed: HashMap::new(), frame: 0, seq: 0, carry: None }
     }
 
     pub fn set_on_drive(&self, on_drive: bool) {
@@ -185,7 +220,8 @@ impl Thumbs {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
         let f = self.frame;
-        self.shared.0.lock().unwrap().pending.retain(|_, (fr, _)| *fr + 2 >= f);
+        self.seq = 0;
+        self.shared.0.lock().unwrap().pending.retain(|_, (fr, ..)| *fr + 2 >= f);
     }
 
     /// Uploads finished thumbnails (a few per frame so scrolling never hitches).
@@ -262,9 +298,10 @@ impl Thumbs {
             }
             g.later.remove(&e.path);
         }
-        let frame = self.frame;
-        let entry = g.pending.entry(e.path.clone()).or_insert_with(|| (frame, Req { path: e.path.clone(), source, stamp }));
-        entry.0 = frame;
+        let (frame, seq) = (self.frame, self.seq);
+        self.seq += 1;
+        let entry = g.pending.entry(e.path.clone()).or_insert_with(|| (frame, seq, Req { path: e.path.clone(), source, stamp }));
+        (entry.0, entry.1) = (frame, seq);
         cv.notify_one();
         None
     }

@@ -166,9 +166,23 @@ pub fn refused(err: &str) -> bool {
     err.contains("(22)") && err.contains("403")
 }
 
+/// Windows' own curl.exe, by its full path: looked up by name, Windows would try Yile's own folder first (one you
+/// can write to), so a curl.exe put there would run instead.
+fn curl_program() -> std::path::PathBuf {
+    if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+        let own = root.join("System32").join("curl.exe");
+        if own.is_file() {
+            return own;
+        }
+        return "curl.exe".into();
+    }
+    "curl".into()
+}
+
 /// One curl run into `target`. Ok = the Content-Type of what arrived; Err = curl's message.
 fn fetch(url: &str, target: &Path, agent: &str, referer: Option<&str>, progress: Option<&crate::progress::Progress>) -> Result<String, String> {
-    let mut cmd = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    let mut cmd = std::process::Command::new(curl_program());
     cmd.args(["-L", "--fail", "-sS", "--max-redirs", "10", "--connect-timeout", "20", "-A", agent]);
     if let Some(r) = referer {
         cmd.arg("-e").arg(r);

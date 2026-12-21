@@ -202,6 +202,17 @@ struct Rules {
 
 static RULES: Mutex<Option<Rules>> = Mutex::new(None);
 
+/// The folders on screen now (see [`changed`]).
+static ON_SCREEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Tells which folders are on screen (cheap when they're the same as last time).
+pub fn set_on_screen(dirs: &[&Path]) {
+    let mut g = ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() != dirs.len() || g.iter().zip(dirs).any(|(a, b)| a != b) {
+        *g = dirs.iter().map(|d| d.to_path_buf()).collect();
+    }
+}
+
 fn with_rules<R>(f: impl FnOnce(&mut Rules) -> R) -> R {
     let mut guard = RULES.lock().unwrap_or_else(|e| e.into_inner());
     let rules = guard.get_or_insert_with(|| Rules {
@@ -489,8 +500,12 @@ pub fn changed() -> bool {
         return false;
     }
     rules.checked = Instant::now();
+    // Only the drives of the folders on screen: checking a drive's rules file every 2 s would keep a spinning disk
+    // that's just shown in the sidebar from ever going to sleep. The others are checked once you open them.
+    let shown: std::collections::HashSet<String> = ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|d| drive_key(d)).collect();
     let mut any = false;
-    for list in std::iter::once(&mut rules.all).chain(rules.drives.values_mut()) {
+    let drives = rules.drives.iter_mut().filter(|(k, _)| shown.contains(*k)).map(|(_, l)| l);
+    for list in std::iter::once(&mut rules.all).chain(drives) {
         if file_time(&list.file) != list.mtime {
             *list = List::read(std::mem::take(&mut list.file));
             any = true;

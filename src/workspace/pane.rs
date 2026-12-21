@@ -150,6 +150,11 @@ pub struct Pane {
     scanning: bool,
     last_rebuild: Instant,
     refresh_again: bool,
+    /// When the running scan started, and how long the last one took (with sorting): refreshes because something
+    /// in the folder changed wait longer in folders that are slow to list, so a folder that's being filled (a
+    /// download of thousands of files) isn't listed over and over without a break.
+    scan_started: Instant,
+    scan_took: Duration,
 }
 
 pub fn nearest_existing(p: &Path) -> PathBuf {
@@ -301,6 +306,8 @@ impl Pane {
             scanning: false,
             last_rebuild: Instant::now(),
             refresh_again: false,
+            scan_started: Instant::now(),
+            scan_took: Duration::ZERO,
         }
     }
 
@@ -414,6 +421,7 @@ impl Pane {
     fn start_scan(&mut self, sc: &Scanner, silent: bool) {
         self.gen += 1;
         self.scanning = true;
+        self.scan_started = Instant::now();
         self.scan_silent = silent;
         self.scan_buf.clear();
         if !silent {
@@ -441,8 +449,14 @@ impl Pane {
             return;
         }
         if self.refresh_at.is_none() {
-            self.refresh_at = Some(now + Duration::from_millis(250));
+            self.refresh_at = Some(now + self.refresh_delay());
         }
+    }
+
+    /// How long a change waits before the folder is listed again: 250 ms, or twice what listing it takes (at most
+    /// 2 s), so listing never takes more than about a third of the time while a folder keeps changing.
+    fn refresh_delay(&self) -> Duration {
+        (self.scan_took * 2).clamp(Duration::from_millis(250), Duration::from_secs(2))
     }
 
     // ---- tile shape (Minimal Icons view) ----------------------------------------------------------------------
@@ -612,6 +626,7 @@ impl Pane {
                     }
                 }
                 self.rebuild();
+                self.scan_took = self.scan_started.elapsed();
                 self.prune_selection();
                 let place = self.pending_place.take();
                 if let Some(place) = place.clone().filter(|pl| !pl.selected.is_empty()) {
@@ -667,7 +682,12 @@ impl Pane {
                 }
                 if self.refresh_again {
                     self.refresh_again = false;
-                    self.start_scan(sc, true);
+                    if self.pending_select.is_some() || !self.pending_select_many.is_empty() {
+                        // Something you just made waits to be selected: list again right away.
+                        self.start_scan(sc, true);
+                    } else if self.refresh_at.is_none() {
+                        self.refresh_at = Some(Instant::now() + self.refresh_delay());
+                    }
                 }
             }
         }
