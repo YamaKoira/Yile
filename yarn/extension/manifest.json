@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Yarn",
-  "version": "0.7.57",
+  "version": "0.7.58",
   "description": "Your recent downloads, a thread away from Yile: open a file, or show it in Yile.",
   "icons": {
     "96": "icon.png"

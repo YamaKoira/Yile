@@ -116,11 +116,14 @@ browser.downloads.onErased.addListener((id) => {
 browser.downloads.onChanged.addListener(async (delta) => {
   if (delta.state && delta.state.current === "complete") {
     await finished(delta.id);
-  } else if (delta.state && delta.state.current === "interrupted") {
-    whenDone.delete(delta.id);
+  } else if ((delta.state && delta.state.current === "interrupted") || (delta.paused && !delta.paused.current)) {
+    // Failed, cancelled or paused: Firefox calls all three "interrupted". A paused one still opens when it's done.
+    // (Cancelling can look like a pause for a moment; `paused` going away again is the second half of it.)
     const [d] = await browser.downloads.search({ id: delta.id });
+    const stopped = !d || (d.state === "interrupted" && !d.paused);
+    if (stopped) whenDone.delete(delta.id);
     // Cancelling it yourself isn't a failure.
-    if (d && d.error && d.error !== "USER_CANCELED") flash("error");
+    if (stopped && delta.state && d && d.error && d.error !== "USER_CANCELED") flash("error");
   }
   if (delta.state || delta.paused) updateIcon();
 });

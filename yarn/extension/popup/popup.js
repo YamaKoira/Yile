@@ -180,17 +180,20 @@ function describeJob(e) {
   }
 }
 
+// Firefox calls a paused download "interrupted", exactly like a cancelled one; only `paused` tells them apart.
+const unfinished = (d) => d.state === "in_progress" || d.paused;
+
 function describeFirefox(d) {
   if (d.state === "complete") {
     if (!d.exists) return { text: "File moved or missing", cls: "" };
     return { text: [size(d.fileSize >= 0 ? d.fileSize : d.totalBytes), hostOf(d.referrer || d.url), when(Date.parse(d.endTime))].filter(Boolean).join(" · "), cls: "" };
   }
+  const got = d.totalBytes > 0 ? `${size(d.bytesReceived)} of ${size(d.totalBytes)}` : size(d.bytesReceived);
+  if (d.paused) return { text: `Paused · ${got} · click to resume`, cls: "" };
   if (d.state === "interrupted") {
     const text = d.error === "USER_CANCELED" ? "Cancelled · click to try again" : "Failed · click to try again";
     return { text, cls: d.error === "USER_CANCELED" ? "" : "failed" };
   }
-  const got = d.totalBytes > 0 ? `${size(d.bytesReceived)} of ${size(d.totalBytes)}` : size(d.bytesReceived);
-  if (d.paused) return { text: `Paused · ${got} · click to resume`, cls: "" };
   const { rate, left } = timeLeft(d);
   const leftText = left != null && left > 0 ? duration(left) : "";
   const want = pending[d.id];
@@ -293,7 +296,7 @@ function update(t, e) {
     desc = describeFirefox(d);
     t.el.title = d.filename;
     t.el.classList.toggle("missing", d.state === "complete" && !d.exists);
-    const running = d.state === "in_progress";
+    const running = unfinished(d);
     setBar(bar, running && !(d.paused && !(d.totalBytes > 0)), d.totalBytes > 0 ? d.bytesReceived / d.totalBytes : d.paused ? 0 : null);
     cancel.hidden = !running;
     folder.classList.toggle("on", pending[d.id] === "show");
@@ -385,12 +388,12 @@ async function clickTile(e) {
   if (d.state === "complete") {
     if (!d.exists) return;
     if (await viaHost({ type: "open", path: d.filename }, () => browser.downloads.open(id))) window.close();
+  } else if (d.paused) {
+    await browser.downloads.resume(id).catch((err) => banner(String(err.message || err)));
+    refresh();
   } else if (d.state === "interrupted") {
     if (d.canResume) await browser.downloads.resume(id).catch(() => {});
     else await browser.downloads.download({ url: d.url }).catch((err) => banner(String(err.message || err)));
-    refresh();
-  } else if (d.paused) {
-    await browser.downloads.resume(id).catch(() => {});
     refresh();
   } else {
     await bg({ type: "whenDone", id, what: pending[id] === "open" ? null : "open" });
@@ -404,7 +407,7 @@ async function clickFolder(e) {
     return;
   }
   const d = e.d;
-  if (d.state === "in_progress") {
+  if (unfinished(d)) {
     await bg({ type: "whenDone", id: d.id, what: pending[d.id] === "show" ? null : "show" });
     refresh();
     return;
@@ -412,10 +415,10 @@ async function clickFolder(e) {
   if (await viaHost({ type: "show", path: d.filename }, () => browser.downloads.show(d.id))) window.close();
 }
 
-// Clears Firefox's list, and Reynard's / Niffler's finished ones when they're listed here (as their own Clear does).
+// Clears Firefox's list (except paused downloads: off the list they couldn't be resumed), and Reynard's / Niffler's finished ones when they're listed here (as their own Clear does).
 $("#clear").addEventListener("click", async () => {
   await browser.downloads.erase({ state: "complete" }).catch(() => {});
-  await browser.downloads.erase({ state: "interrupted" }).catch(() => {});
+  await browser.downloads.erase({ state: "interrupted", paused: false }).catch(() => {});
   for (const src of Object.keys(SOURCES)) {
     if (settings[src]) await bg({ type: "job", src, action: "clear" });
   }
@@ -512,7 +515,7 @@ async function refresh() {
     if (list.children[i] !== t.el) list.insertBefore(t.el, list.children[i] || null);
   });
   $("#empty").hidden = entries.length > 0;
-  $("#clear").disabled = !firefox.some((d) => d.state !== "in_progress") && !Object.values(jobs).some((c) => c.list.some((j) => !(j.status === "running" || j.status === "queued")));
+  $("#clear").disabled = firefox.every(unfinished) && !Object.values(jobs).some((c) => c.list.some((j) => !(j.status === "running" || j.status === "queued")));
 
   // Ask yarn-host for pictures of finished files it hasn't been asked about yet.
   const need = [];
