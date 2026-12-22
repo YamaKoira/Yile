@@ -18,6 +18,57 @@ pub struct TrashItem {
     pub orig: String,
     pub deleted: u64,
     pub is_dir: bool,
+    /// Where it was, from the root of its drive ("home/yama/a.txt"): still right when the drive gets another letter, is
+    /// mounted somewhere else, or is used from the other system (Windows / Linux). Not on the system drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel: Option<String>,
+}
+
+/// The root of the drive a trash folder is on (`H:\` for `H:\.ycore\trash`). None for the local one.
+fn root_of(trash: &Path) -> Option<&Path> {
+    trash.parent().filter(|p| p.file_name().is_some_and(|n| n == crate::ycore::NAME)).and_then(Path::parent)
+}
+
+/// `path` below its drive's root, with forward slashes.
+fn rel_of(trash: &Path, path: &Path) -> Option<String> {
+    let parts: Vec<String> = path.strip_prefix(root_of(trash)?).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+impl TrashItem {
+    fn new(trash: &Path, stored: &Path, from: &Path, is_dir: bool) -> Self {
+        TrashItem {
+            stored: stored.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            orig: from.to_string_lossy().into_owned(),
+            deleted: now(),
+            is_dir,
+            rel: rel_of(trash, from),
+        }
+    }
+
+    /// Where it goes back to, as this system spells it now. None when that can't be told (deleted under the other
+    /// system by an older version, which only noted that system's own path).
+    pub fn original(&self, trash: &Path) -> Option<PathBuf> {
+        if let Some(root) = root_of(trash) {
+            // "H:\home\a.txt", noted by an older version: the part after the drive is still right.
+            let b = self.orig.as_bytes();
+            let old = (b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\").then(|| self.orig[3..].replace('\\', "/"));
+            if let Some(rel) = self.rel.clone().or(old) {
+                let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+                let odd = |p: &&str| matches!(*p, "." | "..") || (cfg!(windows) && p.contains([':', '\\']));
+                if !parts.is_empty() && !parts.iter().any(odd) {
+                    return Some(parts.iter().fold(root.to_path_buf(), |p, s| p.join(s)));
+                }
+            }
+        }
+        let p = PathBuf::from(&self.orig);
+        p.is_absolute().then_some(p)
+    }
+}
+
+/// Yile's and Yuva's own files in a trash folder: the index, its lock, half-written copies, set-aside damaged ones.
+fn is_bookkeeping(name: &str) -> bool {
+    name == INDEX || name == LOCK_FILE || name.starts_with(".index.damaged-") || (name.starts_with(".index.") && name.ends_with(".tmp"))
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -70,13 +121,12 @@ pub fn entries_of(dir: &Path) -> Vec<crate::model::FileEntry> {
     let mut out = Vec::new();
     for de in rd.flatten() {
         let name = de.file_name().to_string_lossy().into_owned();
-        // The index, its lock, half-written copies and set-aside damaged ones are Yile's bookkeeping, not trash.
-        if name.starts_with(".index") {
+        if is_bookkeeping(&name) {
             continue;
         }
         let Some(mut e) = crate::model::FileEntry::from_dir_entry(&de) else { continue };
         if let Some(item) = index.get(&name) {
-            e.origin = Some(item.orig.clone());
+            e.origin = Some(item.original(dir).map_or_else(|| item.orig.clone(), |p| p.to_string_lossy().into_owned()));
             e.modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(item.deleted));
         }
         e.hidden = false;
@@ -163,8 +213,20 @@ fn load_for_change(dir: &Path) -> Vec<TrashItem> {
 fn save(dir: &Path, items: &[TrashItem]) -> Result<(), String> {
     // Per process, so two programs saving at once never write the same temporary file.
     let tmp = dir.join(format!(".index.{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_string_pretty(items).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, dir.join(INDEX)).map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        // On the disk before it takes the old one's place: a power cut must not leave an empty index.
+        f.sync_all()?;
+        drop(f);
+        crate::config::replace_file(&tmp, &dir.join(INDEX))
+    };
+    write().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// Held while one trash folder's index is read, changed and written. Other Yile windows (separate programs) and
@@ -182,7 +244,12 @@ fn lock_index(dir: &Path) -> Result<IndexLock, String> {
         .truncate(false)
         .open(dir.join(LOCK_FILE))
         .map_err(|e| format!("Couldn't open the trash's lock ({}): {e}", dir.display()))?;
-    file.lock().map_err(|e| format!("Couldn't lock the trash ({}): {e}", dir.display()))?;
+    match file.lock() {
+        Ok(()) => {}
+        // A filesystem without locks: carry on without, rather than not having a trash there at all.
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+        Err(e) => return Err(format!("Couldn't lock the trash ({}): {e}", dir.display())),
+    }
     Ok(IndexLock { _file: file })
 }
 
@@ -208,26 +275,54 @@ pub fn move_into(trash: &Path, paths: &[PathBuf]) -> (Vec<PathBuf>, Option<Strin
         Err(e) => return (Vec::new(), Some(e)),
     };
     let mut items = load_for_change(trash);
-    let mut stored = Vec::new();
-    let mut first_err: Option<String> = None;
+    // First where everything comes from, then the moving: closing Yile, a crash or a full drive in the middle can't
+    // leave things in the trash that nobody knows the place of any more. (An entry too many does no harm.)
+    let mut taken: std::collections::HashSet<String> = Default::default();
+    let mut plan: Vec<(&PathBuf, PathBuf)> = Vec::new();
     for p in paths {
         let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
         let is_dir = p.is_dir();
-        let target = unique_path(trash, &name, is_dir);
+        let target = free_in_trash(trash, &name, is_dir, &taken);
+        let item = TrashItem::new(trash, &target, p, is_dir);
+        taken.insert(item.stored.to_lowercase());
+        // An old entry with this name is of something that left the trash some other way.
+        items.retain(|i| i.stored != item.stored);
+        items.push(item);
+        plan.push((p, target));
+    }
+    if let Err(e) = save(trash, &items) {
+        return (Vec::new(), Some(format!("Nothing was moved to the trash: couldn't note where it came from ({e}).")));
+    }
+    let mut stored = Vec::new();
+    let mut first_err: Option<String> = None;
+    let mut failed: Vec<String> = Vec::new();
+    for (p, target) in plan {
         match fs::rename(p, &target) {
-            Ok(()) => {
-                items.push(TrashItem { stored: target.file_name().unwrap_or_default().to_string_lossy().into_owned(), orig: p.to_string_lossy().into_owned(), deleted: now(), is_dir });
-                stored.push(target);
-            }
+            Ok(()) => stored.push(target),
             Err(e) => {
+                failed.push(target.file_name().unwrap_or_default().to_string_lossy().into_owned());
                 first_err.get_or_insert(format!("{}: {e}", p.display()));
             }
         }
     }
-    if let Err(e) = save(trash, &items) {
-        first_err.get_or_insert(format!("Couldn't update the trash's list of original locations: {e}"));
+    if !failed.is_empty() {
+        items.retain(|i| !failed.contains(&i.stored));
+        let _ = save(trash, &items);
     }
     (stored, first_err)
+}
+
+/// A free name in the trash: not there, not given out in this round, and never one of the trash's own files' (a file
+/// called ".index.json" would be overwritten by the index).
+fn free_in_trash(trash: &Path, name: &str, is_dir: bool, taken: &std::collections::HashSet<String>) -> PathBuf {
+    let name = if name.to_lowercase().starts_with(".index.") { format!("_{name}") } else { name.to_owned() };
+    let first = unique_path(trash, &name, is_dir);
+    let is_taken = |p: &Path| p.file_name().is_some_and(|n| taken.contains(&n.to_string_lossy().to_lowercase()));
+    if !is_taken(&first) {
+        return first;
+    }
+    let (stem, ext) = crate::files::batch::split_name(&name, is_dir);
+    (2..).map(|n| trash.join(format!("{stem} ({n}){ext}"))).find(|p| fs::symlink_metadata(p).is_err() && !is_taken(p)).unwrap()
 }
 
 /// Into the trash of each item's own drive. Returns what went where, and the first error if something didn't.
@@ -294,34 +389,54 @@ pub fn restore(stored: &[PathBuf]) -> (Vec<PathBuf>, Option<String>) {
 
 fn restore_one(s: &Path, items: &mut Vec<TrashItem>, restored: &mut Vec<PathBuf>) -> Result<(), String> {
     let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let Some(pos) = items.iter().position(|i| i.stored == name) else {
+    // The newest entry with that name (older versions could leave one behind of something else).
+    let Some(pos) = items.iter().rposition(|i| i.stored == name) else {
         return Err(format!("\"{name}\" has no recorded original location."));
     };
-    let orig = PathBuf::from(&items[pos].orig);
+    let Some(orig) = s.parent().and_then(|dir| items[pos].original(dir)) else {
+        return Err(format!("\"{name}\" was deleted from {}, which isn't a place on this system.", items[pos].orig));
+    };
     let parent = orig.parent().ok_or("The original folder is unknown.")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let target = if orig.exists() { unique_path(parent, &orig.file_name().unwrap_or_default().to_string_lossy(), items[pos].is_dir) } else { orig };
+    let target = if fs::symlink_metadata(&orig).is_ok() { unique_path(parent, &orig.file_name().unwrap_or_default().to_string_lossy(), items[pos].is_dir) } else { orig };
     fs::rename(s, &target).map_err(|e| format!("{}: {e}", s.display()))?;
     restored.push(target);
     items.remove(pos);
     Ok(())
 }
 
-/// Deletes items from the trash for good.
+/// Deletes items from the trash for good. Carries on past one that can't go (in use, no permission) and reports the
+/// first of those; the list of each trash folder is updated once, at the end.
 pub fn purge(stored: &[PathBuf]) -> Result<(), String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut failed, mut first_err) = (0, None::<String>);
+    let mut dirs: Vec<&Path> = Vec::new();
     for s in stored {
-        crate::files::ops::remove_any(s).map_err(|e| format!("{}: {e}", s.display()))?;
-        if let Some(dir) = s.parent() {
-            let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Ok(_lock) = lock_index(dir) {
-                let mut items = load_for_change(dir);
-                items.retain(|i| i.stored != name);
-                let _ = save(dir, &items);
+        if let Err(e) = crate::files::ops::remove_any(s) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                failed += 1;
+                first_err.get_or_insert(format!("{}: {e}", s.display()));
             }
         }
+        if let Some(d) = s.parent().filter(|d| !dirs.contains(d)) {
+            dirs.push(d);
+        }
     }
-    Ok(())
+    for dir in dirs {
+        let Ok(_lock) = lock_index(dir) else { continue };
+        let mut items = load_for_change(dir);
+        let before = items.len();
+        // Whatever isn't there any more is off the list (also things that were dragged out of the trash by hand).
+        items.retain(|i| fs::symlink_metadata(dir.join(&i.stored)).is_ok());
+        if items.len() != before {
+            let _ = save(dir, &items);
+        }
+    }
+    match first_err {
+        Some(e) if failed > 1 => Err(format!("{failed} items couldn't be deleted (first: {e})")),
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +469,78 @@ mod tests {
         assert_eq!(load(&trash).len(), 1);
         // Bookkeeping files never show up as trash.
         assert_eq!(entries_of(&trash).len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn things_go_back_even_when_the_drive_is_mounted_elsewhere() {
+        let (root, trash) = base("moveddrive");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/a.txt"), b"a").unwrap();
+        ok(move_into(&trash, &[root.join("docs/a.txt")]));
+        assert_eq!(load(&trash)[0].rel.as_deref(), Some("docs/a.txt"));
+        // The drive turns up under another path (another letter, another mount point).
+        let moved = root.with_file_name(format!("{}-elsewhere", root.file_name().unwrap().to_string_lossy()));
+        let _ = fs::remove_dir_all(&moved);
+        fs::rename(&root, &moved).unwrap();
+        let trash = moved.join(crate::ycore::NAME).join("trash");
+        assert!(entries_of(&trash)[0].origin.as_deref().unwrap().contains("-elsewhere"));
+        ok(restore(&[trash.join("a.txt")]));
+        assert!(moved.join("docs/a.txt").exists() && !root.exists());
+        // Noted on Windows by an older version, put back on whatever system this is.
+        fs::write(trash.join("b.txt"), b"b").unwrap();
+        fs::write(trash.join(INDEX), br#"[{"stored":"b.txt","orig":"H:\\home\\yama\\b.txt","deleted":1,"is_dir":false}]"#).unwrap();
+        ok(restore(&[trash.join("b.txt")]));
+        assert!(moved.join("home/yama/b.txt").exists());
+        // Nothing gets out of the drive this way.
+        let bad = TrashItem { stored: "x".into(), orig: "x".into(), deleted: 1, is_dir: false, rel: Some("../../x".into()) };
+        assert_eq!(bad.original(&trash), None);
+        fs::remove_dir_all(&moved).unwrap();
+    }
+
+    #[test]
+    fn the_index_never_eats_a_file_with_its_name() {
+        let (root, trash) = base("indexname");
+        for f in [".index.json", ".index.html", "same.txt"] {
+            fs::write(root.join(f), f).unwrap();
+        }
+        fs::create_dir_all(root.join("other")).unwrap();
+        fs::write(root.join("other/same.txt"), b"two").unwrap();
+        let stored = ok(move_into(&trash, &[root.join(".index.json"), root.join(".index.html"), root.join("same.txt"), root.join("other/same.txt")]));
+        assert_eq!(entries_of(&trash).len(), 4, "all of them are shown");
+        ok(restore(&stored));
+        assert_eq!(fs::read(root.join(".index.json")).unwrap(), b".index.json");
+        assert_eq!(fs::read(root.join("other/same.txt")).unwrap(), b"two");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Dragged out of the trash by hand, its entry stays behind; the next file of that name is restored to its own
+    /// place, not to the first one's.
+    #[test]
+    fn a_leftover_entry_doesnt_misdirect_the_next_file_of_that_name() {
+        let (root, trash) = base("leftover");
+        for d in ["a", "b"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+            fs::write(root.join(d).join("x.txt"), d).unwrap();
+        }
+        let s = ok(move_into(&trash, &[root.join("a/x.txt")]));
+        fs::rename(&s[0], root.join("taken-out.txt")).unwrap();
+        let s = ok(move_into(&trash, &[root.join("b/x.txt")]));
+        assert_eq!(load(&trash).len(), 1);
+        ok(restore(&s));
+        assert_eq!(fs::read(root.join("b/x.txt")).unwrap(), b"b");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn what_cant_be_trashed_stays_and_isnt_listed() {
+        let (root, trash) = base("cant");
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        let (done, err) = move_into(&trash, &[root.join("missing.txt"), root.join("a.txt")]);
+        assert!(err.is_some());
+        assert_eq!((done.len(), load(&trash).len()), (1, 1));
+        purge(&done).unwrap();
+        assert!(load(&trash).is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -393,6 +580,7 @@ mod tests {
         assert!(other.try_lock().is_err());
         drop(held);
         assert!(other.try_lock().is_ok());
+        drop(other);
         fs::remove_dir_all(&root).unwrap();
     }
 

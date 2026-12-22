@@ -751,6 +751,36 @@ pub fn copy_file_progress(src: &Path, dst: &Path, size: u64, on_bytes: &mut dyn 
     })
 }
 
+/// Free space (for this user) on the drive holding `path`.
+pub fn free_space(path: &Path) -> Option<u64> {
+    let mut free = 0u64;
+    let dir = wide(&format!("{}\\", path.to_string_lossy().trim_end_matches('\\')));
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(dir.as_ptr()), Some(&mut free), None, None) }.is_ok().then_some(free)
+}
+
+/// Copy engine: gives a folder it made the attributes (hidden, read-only, system) and dates of the one it came from.
+pub fn set_folder_like(dir: &Path, md: &std::fs::Metadata) {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES};
+    if let Ok(t) = md.modified() {
+        let _ = set_folder_time(dir, t);
+    }
+    // Read-only, hidden, system: the ones that can be set this way and mean something on a folder.
+    let attrs = md.file_attributes() & (0x1 | 0x2 | 0x4);
+    if attrs != 0 {
+        let p = long_wide(dir);
+        let _ = unsafe { SetFileAttributesW(PCWSTR(p.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs)) };
+    }
+}
+
+pub fn set_folder_time(dir: &Path, t: std::time::SystemTime) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // needed to open a folder
+    let f = std::fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir)?;
+    f.set_times(std::fs::FileTimes::new().set_modified(t))
+}
+
 /// Whether the drive holding `path` is an SSD (no seek penalty). None when Windows won't say.
 pub fn is_ssd(path: &Path) -> Option<bool> {
     use windows::Win32::{
@@ -2058,7 +2088,8 @@ pub fn open_with_app(path: &Path, app: &OpenWithApp) -> Res<()> {
 
 // ---- undo support: put things back from the Recycle Bin ----------------------------------------------------------
 
-/// Finds the given items (by original folder and name) in the Recycle Bin and runs its "undelete" verb on them.
+/// Finds the given items (by original folder and name) in the Recycle Bin and runs its "undelete" verb on them. Of
+/// several with the same name from the same folder, only the one deleted last (older ones stay in the bin).
 pub fn restore_from_trash(paths: &[PathBuf]) -> Res<()> {
     use windows::Win32::UI::Shell::{
         Common::{ITEMIDLIST, SHELLDETAILS},
@@ -2085,7 +2116,18 @@ pub fn restore_from_trash(paths: &[PathBuf]) -> Res<()> {
             let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
             String::from_utf16_lossy(&buf[..n])
         };
-        let mut matched: Vec<*const ITEMIDLIST> = Vec::new();
+        // When it was deleted, and what kind of file it is (the name shown may leave the extension out).
+        let deleted_key = windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9B174B33_40FF_11D2_A27E_00C04FC30871), pid: 3 };
+        let deleted_at = |pidl: *const ITEMIDLIST| -> f64 { bin.GetDetailsEx(pidl, &deleted_key).ok().and_then(|v| f64::try_from(&v).ok()).unwrap_or(0.0) };
+        let extension = |pidl: *const ITEMIDLIST| -> Option<String> {
+            let mut strret = windows::Win32::UI::Shell::Common::STRRET::default();
+            bin.GetDisplayNameOf(pidl, windows::Win32::UI::Shell::SHGDN_FORPARSING, &mut strret).ok()?;
+            let mut buf = [0u16; 1024];
+            StrRetToBufW(&mut strret, Some(pidl), &mut buf).ok()?;
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            Path::new(&String::from_utf16_lossy(&buf[..n])).extension().map(|e| e.to_string_lossy().to_lowercase())
+        };
+        let mut best: Vec<Option<(f64, *const ITEMIDLIST)>> = vec![None; paths.len()];
         let mut owned: Vec<*mut ITEMIDLIST> = Vec::new();
         loop {
             let mut arr = [std::ptr::null_mut::<ITEMIDLIST>(); 1];
@@ -2097,16 +2139,21 @@ pub fn restore_from_trash(paths: &[PathBuf]) -> Res<()> {
             owned.push(pidl);
             let name = text(pidl, 0).to_lowercase();
             let loc = text(pidl, 1).trim_end_matches('\\').to_lowercase();
-            let hit = paths.iter().any(|p| {
+            for (p, best) in paths.iter().zip(best.iter_mut()) {
                 let parent = p.parent().map(|d| d.to_string_lossy().trim_end_matches('\\').to_lowercase()).unwrap_or_default();
                 let file = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                 let stem = p.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-                parent == loc && (name == file || name == stem)
-            });
-            if hit {
-                matched.push(pidl as *const ITEMIDLIST);
+                let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
+                if parent == loc && (name == file || (name == stem && extension(pidl) == ext)) {
+                    let when = deleted_at(pidl);
+                    if best.is_none_or(|(b, _)| when >= b) {
+                        *best = Some((when, pidl as *const ITEMIDLIST));
+                    }
+                }
             }
         }
+        let mut matched: Vec<*const ITEMIDLIST> = best.into_iter().flatten().map(|(_, p)| p).collect();
+        matched.dedup();
         let result = if matched.is_empty() {
             Err("Couldn't find those items in the Recycle Bin.".to_owned())
         } else {

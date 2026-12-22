@@ -46,7 +46,12 @@ fn run() {
         if stdin.read_exact(&mut len).is_err() {
             break;
         }
-        let mut msg = vec![0u8; u32::from_ne_bytes(len) as usize];
+        let len = u32::from_ne_bytes(len) as usize;
+        // Yarn's messages are a few KB: anything huge isn't one.
+        if len > 16 << 20 {
+            break;
+        }
+        let mut msg = vec![0u8; len];
         if stdin.read_exact(&mut msg).is_err() {
             break;
         }
@@ -150,9 +155,11 @@ fn show_in_yile(yile: &Path, path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn open(path: &Path) -> io::Result<()> {
-    // Explorer opens a file with whatever program it's associated with.
+    use std::os::windows::process::CommandExt;
+    // Explorer opens a file with whatever program it's associated with. Always in quotes: Explorer splits its command
+    // line at commas too, so "a,b.jpg" without them opens the Documents folder instead.
     let mut cmd = Command::new("explorer.exe");
-    cmd.arg(path);
+    cmd.raw_arg(format!("\"{}\"", path.display()));
     launch(cmd)
 }
 

@@ -204,8 +204,49 @@ struct Index {
     folders: BTreeMap<String, IndexEntry>,
 }
 
+/// For showing: an index that can't be read just means no icons for now.
 fn read_index(store: &Path) -> Index {
     std::fs::read_to_string(store.join(INDEX)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// The index file's name while it's being changed, shared by all Yile windows (separate programs).
+const INDEX_LOCK_FILE: &str = ".index.lock";
+
+/// Held while a store's index is read, changed and written: by this window's threads and, through a lock file the
+/// system lets go of by itself, by every other Yile window.
+struct IndexGuard {
+    _here: std::sync::MutexGuard<'static, ()>,
+    _files: Vec<std::fs::File>,
+}
+
+/// Locks the index of every store in `stores` that exists. (In order, so two windows never wait for each other.)
+fn lock_indexes(stores: &[&Path]) -> IndexGuard {
+    let here = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut stores = stores.to_vec();
+    stores.sort();
+    stores.dedup();
+    let open = |s: &&Path| std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(s.join(INDEX_LOCK_FILE)).ok();
+    let files = stores.iter().filter(|s| s.is_dir()).filter_map(open).filter(|f| f.lock().is_ok()).collect();
+    IndexGuard { _here: here, _files: files }
+}
+
+/// For changing the index. Err when it's there but can't be read: writing one back then would forget every folder's
+/// icon and delete the pictures. A damaged one is set aside, not written over.
+fn index_for_change(store: &Path) -> Result<Index, String> {
+    let path = store.join(INDEX);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Index::default()),
+        Err(e) => return Err(format!("Couldn't read the icon index in {}: {e}", store.display())),
+    };
+    match serde_json::from_str(&text) {
+        Ok(i) => Ok(i),
+        Err(e) => {
+            let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let _ = std::fs::rename(&path, store.join(format!("index.damaged-{secs}.json")));
+            Err(format!("The icon index in {} was damaged ({e}). It's set aside there; try again to start a new one.", store.display()))
+        }
+    }
 }
 
 /// Writes the index (next to it, then renamed) and deletes pictures no folder uses any more.
@@ -216,8 +257,13 @@ fn write_index(store: &Path, index: &Index) -> Result<(), String> {
         crate::platform::hide_path(&y);
     }
     let text = serde_json::to_string_pretty(&Index { version: 1, folders: index.folders.clone() }).map_err(|e| e.to_string())?;
-    let tmp = store.join(format!("{INDEX}.tmp"));
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, store.join(INDEX))).map_err(|e| format!("Couldn't save the icon index in {}: {e}", store.display()))?;
+    let tmp = store.join(format!("{INDEX}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).and_then(|_| crate::config::replace_file(&tmp, &store.join(INDEX))).map_err(|e| format!("Couldn't save the icon index in {}: {e}", store.display()))?;
+    // While a set-aside damaged index is around, unknown pictures may still be its: they stay.
+    let damaged = std::fs::read_dir(store).is_ok_and(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with("index.damaged-")));
+    if damaged {
+        return Ok(());
+    }
     let used: HashSet<&String> = index.folders.values().flat_map(|e| e.normal.iter().chain(e.loose.iter())).collect();
     if let Ok(rd) = std::fs::read_dir(store) {
         for item in rd.flatten() {
@@ -353,8 +399,8 @@ fn write_own(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), String>
 
 fn set_drive_entry(dir: &Path, want: &[Option<Arc<Vec<u8>>>; 2]) -> Result<(), String> {
     let (store, key, stored) = store_for(dir);
-    let _g = INDEX_LOCK.lock().unwrap();
-    let mut index = read_index(&store);
+    let _g = lock_indexes(&[&store]);
+    let mut index = index_for_change(&store)?;
     // The entry's name colour stays whatever happens to its pictures.
     let color = index.folders.get(&key).and_then(|e| e.color.clone());
     if want.iter().all(Option::is_none) {
@@ -434,8 +480,8 @@ fn write_own_text(dir: &Path, name: &str, text: Option<&str>) -> Result<(), Stri
 
 fn set_index_color(dir: &Path, color: Option<&str>) -> Result<(), String> {
     let (store, key, stored) = store_for(dir);
-    let _g = INDEX_LOCK.lock().unwrap();
-    let mut index = read_index(&store);
+    let _g = lock_indexes(&[&store]);
+    let mut index = index_for_change(&store)?;
     match color {
         Some(c) => {
             let entry = index.folders.entry(key).or_insert_with(|| IndexEntry { path: stored, ..Default::default() });
@@ -464,8 +510,8 @@ pub fn set_lib(dir: &Path, lib: &str, storage: Storage) -> Result<(), String> {
         Storage::Folder => write_own_text(dir, OWN_LIB, Some(lib))?,
         Storage::Drive => {
             let (store, key, _) = store_for(dir);
-            let _g = INDEX_LOCK.lock().unwrap();
-            let mut index = read_index(&store);
+            let _g = lock_indexes(&[&store]);
+            let mut index = index_for_change(&store)?;
             if let Some(entry) = index.folders.get_mut(&key) {
                 entry.lib = Some(lib.to_owned());
                 write_index(&store, &index)?;
@@ -487,8 +533,12 @@ fn own_lib(dir: &Path) -> Option<String> {
 pub fn follow_move(from: &Path, to: &Path) {
     let (s_from, k_from, _) = store_for(from);
     let (s_to, _, _) = store_for(to);
-    let _g = INDEX_LOCK.lock().unwrap();
-    let mut idx_from = read_index(&s_from);
+    // The usual case is that there's no index there at all: nothing to lock or read then.
+    if !s_from.join(INDEX).is_file() {
+        return;
+    }
+    let _g = lock_indexes(&[&s_from, &s_to]);
+    let Ok(mut idx_from) = index_for_change(&s_from) else { return };
     if idx_from.folders.is_empty() {
         return;
     }
@@ -498,16 +548,22 @@ pub fn follow_move(from: &Path, to: &Path) {
         return;
     }
     let same = s_from == s_to;
-    let mut idx_to = if same { Index::default() } else { read_index(&s_to) };
+    let mut idx_to = match index_for_change(&s_to) {
+        _ if same => Index::default(),
+        Ok(i) => i,
+        Err(_) => return,
+    };
     let mut changed: Vec<PathBuf> = Vec::new();
     for k in moving {
-        let Some(entry) = idx_from.folders.remove(&k) else { continue };
+        let Some(entry) = idx_from.folders.get(&k).cloned() else { continue };
         // The part below the moved folder, spelled as stored.
         let old_full = match store_root(&s_from) {
             Some(root) => root.join(&entry.path),
             None => PathBuf::from(&entry.path),
         };
-        let Ok(tail) = old_full.strip_prefix(from).map(Path::to_path_buf) else { continue };
+        // (Counted in parts, not compared: Windows' names may be spelled in another case here and there.)
+        let tail: PathBuf = old_full.components().skip(from.components().count()).collect();
+        idx_from.folders.remove(&k);
         let new_dir = if tail.as_os_str().is_empty() { to.to_path_buf() } else { to.join(&tail) };
         let (_, new_key, new_stored) = store_for(&new_dir);
         if !same {
@@ -542,10 +598,10 @@ pub fn follow_move(from: &Path, to: &Path) {
 pub fn clean_up(drive_roots: &[PathBuf]) -> usize {
     let mut stores = vec![local_store()];
     stores.extend(drive_roots.iter().map(|r| r.join(crate::ycore::NAME).join("icons")).filter(|s| s.join(INDEX).is_file()));
-    let _g = INDEX_LOCK.lock().unwrap();
+    let _g = lock_indexes(&stores.iter().map(PathBuf::as_path).collect::<Vec<_>>());
     let mut removed = 0;
     for store in stores {
-        let mut index = read_index(&store);
+        let Ok(mut index) = index_for_change(&store) else { continue };
         let root = store_root(&store);
         let before = index.folders.len();
         index.folders.retain(|_, e| {
@@ -978,6 +1034,13 @@ mod tests {
         // Its own Normal wins and the default loose picture isn't mixed in (it gets the paper badge instead).
         assert_eq!(resolve(&[own.clone(), None], &defaults), [own, None]);
         set_defaults(&Change::Clear, &Change::Clear).unwrap();
+        // The picture is read in the background; where a file in use only goes once it's closed, give that a moment.
+        for _ in 0..100 {
+            if default_files() == [None, None] {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(default_files(), [None, None]);
     }
 

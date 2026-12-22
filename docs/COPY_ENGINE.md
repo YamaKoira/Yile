@@ -68,6 +68,11 @@ rows sharing an edge both lit up); Page Up / Page Down go to the top / bottom.
 (`jobs_view::bar_readout`: "Copying 3 items to Pictures · 42%" with a thin progress line, pulsing when names already
 exist, ✔ when done), clicking opens the jobs window upwards; finished copies / moves become one note there
 (`app.status_note`, newest replaces the last, fades after 5 s) instead of stacked notifications; errors still pop up.
+**0.8.25** (file-safety pass): Replace copies the new file completely first and only then swaps it in (`swap_in`); if
+anything fails, the old one is still there. A folder is never replaced by something inside it. One name is given out
+once (`Part`, `LANDING`), and Windows' upper / lower case counts as the same name. Free space is checked before the
+copy starts; folders keep their dates and attributes; links are copied as links. Ctrl+Z only touches what really
+arrived (`landed`).
 
 ## Later (when the list is empty)
 

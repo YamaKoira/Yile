@@ -107,6 +107,20 @@ pub fn make_shortcut(url: &str, dir: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// Takes a free name for `name` in `dir` by making the (still empty) file: two pictures called "image.jpg" dropped one
+/// right after the other would otherwise both be downloaded into the same file.
+fn claim(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    for _ in 0..100 {
+        let p = unique_path(dir, name, false);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(_) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("couldn't find a free name for it".into())
+}
+
 /// Blocking; run it on a worker thread. `page` is where the link was dragged from (sent as the referrer).
 pub fn download(url: &str, dir: &Path, page: Option<&str>) -> Result<PathBuf, String> {
     download_with(url, dir, page, None)
@@ -119,7 +133,7 @@ pub fn download_with(url: &str, dir: &Path, page: Option<&str>, progress: Option
         return Err("Only http and https links can be downloaded.".into());
     }
     let name = file_name_from_url(url);
-    let target = unique_path(dir, &name, false);
+    let target = claim(dir, &name)?;
     // First as a browser coming from the page; if the site refuses (403), once more under Yile's own name: bot
     // protection often turns away a program claiming to be a browser but lets an honestly named one through.
     let referer = referer_for(url, page);
@@ -183,7 +197,8 @@ fn curl_program() -> std::path::PathBuf {
 /// One curl run into `target`. Ok = the Content-Type of what arrived; Err = curl's message.
 fn fetch(url: &str, target: &Path, agent: &str, referer: Option<&str>, progress: Option<&crate::progress::Progress>) -> Result<String, String> {
     let mut cmd = std::process::Command::new(curl_program());
-    cmd.args(["-L", "--fail", "-sS", "--max-redirs", "10", "--connect-timeout", "20", "-A", agent]);
+    // --globoff: [ ] and { } in a link are part of it, not curl's own "download 1 to 10" notation.
+    cmd.args(["-L", "--fail", "-sS", "--globoff", "--max-redirs", "10", "--connect-timeout", "20", "-A", agent]);
     if let Some(r) = referer {
         cmd.arg("-e").arg(r);
     }
@@ -326,6 +341,19 @@ mod tests {
         server.join().unwrap();
         assert_eq!(std::fs::read(&got).unwrap(), b"PNG!!");
         assert_eq!(p.done.load(std::sync::atomic::Ordering::Relaxed), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_downloads_of_one_name_get_two_files() {
+        let dir = std::env::temp_dir().join(format!("yile-urldrop-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (claim(&dir, "image.jpg").unwrap(), claim(&dir, "image.jpg").unwrap());
+        assert_eq!((a, b), (dir.join("image.jpg"), dir.join("image (2).jpg")));
+        // A failed one leaves nothing behind.
+        assert!(download("http://127.0.0.1:9/image[1].jpg", &dir, None).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

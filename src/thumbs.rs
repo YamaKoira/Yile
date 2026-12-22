@@ -196,7 +196,12 @@ impl Thumbs {
                     g.later.insert(req.path.clone(), Instant::now() + Duration::from_millis(1500));
                     continue;
                 }
-                let img = make(&req, on_drive).map(|i| (i.width() as usize, i.height() as usize, i.into_raw()));
+                // A picture that crashes its decoder costs that one thumbnail, not this worker (and the file would count
+                // as "being read" for good, holding up every move of it).
+                let img = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&req, on_drive)))
+                    .ok()
+                    .flatten()
+                    .map(|i| (i.width() as usize, i.height() as usize, i.into_raw()));
                 shared.0.lock().unwrap().running.remove(&req.path);
                 // A worker held back by the spinning-disk limit may go now.
                 shared.1.notify_all();
@@ -248,7 +253,9 @@ impl Thumbs {
             Err(_) => false,
         };
         if self.tex.len() > MAX_TEXTURES {
-            let mut order: Vec<(u64, PathBuf)> = self.tex.iter().map(|(k, v)| (v.last_used, k.clone())).collect();
+            // Never ones on screen right now, however many those are (tiny icons on a big screen): they'd be loaded
+            // again at once, over and over.
+            let mut order: Vec<(u64, PathBuf)> = self.tex.iter().filter(|(_, v)| v.last_used + 3 < self.frame).map(|(k, v)| (v.last_used, k.clone())).collect();
             order.sort();
             for (_, k) in order.into_iter().take(self.tex.len() - MAX_TEXTURES * 4 / 5) {
                 self.tex.remove(&k);

@@ -8,12 +8,14 @@
 //!    file under the real name. Errors are collected per file and the job carries on with the rest.
 //!
 //! Conflicts are handed to a resolver (the jobs window asks you; tests answer directly). Nothing is ever overwritten
-//! without a decision, and Replace sends the old file to Yile's trash first.
+//! without a decision. With Replace, the old file stays where it is until the new one is completely there; only then
+//! does it go to Yile's trash (or, with that turned off, is deleted), so a copy that fails or is cancelled costs nothing.
 
-use super::ops::{OpKind, OpRequest};
+use super::naming::{fold, same_dir};
+use super::ops::{is_inside, OpKind, OpRequest};
 use crate::progress::{phase, Progress};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Mutex},
@@ -254,7 +256,8 @@ struct Plan {
     files: u64,
     /// Move: source folders to remove (deepest first) once they're empty.
     src_dirs: Vec<PathBuf>,
-    /// Destinations already taken by this job (two sources with the same name from different folders).
+    /// Destinations already taken by this job (two sources with the same name from different folders), as [`fold`]ed
+    /// paths.
     reserved: HashSet<PathBuf>,
     errors: Vec<(PathBuf, String)>,
 }
@@ -266,14 +269,14 @@ fn exists(p: &Path) -> bool {
 /// `name`, or `name (2)`, `name (3)`... free on disk and not taken by this job.
 fn free_name(dir: &Path, name: &str, is_dir: bool, reserved: &HashSet<PathBuf>) -> PathBuf {
     let first = dir.join(name);
-    if !exists(&first) && !reserved.contains(&first) {
+    if !exists(&first) && !reserved.contains(&fold(&first)) {
         return first;
     }
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 && !is_dir => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
-    (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|c| !exists(c) && !reserved.contains(c)).unwrap()
+    (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|c| !exists(c) && !reserved.contains(&fold(c))).unwrap()
 }
 
 /// Whether a rename from `src` into `dest_dir` stays on one drive (so a move is instant).
@@ -341,7 +344,7 @@ impl Plan {
             p.items_total.store(self.files, Ordering::Relaxed);
             p.total.store(self.bytes, Ordering::Relaxed);
         }
-        self.reserved.insert(dst.to_path_buf());
+        self.reserved.insert(fold(dst));
         // Folder into folder = merge (no question); anything else that's already there is a conflict.
         let merging = is_dir && dst_md.as_ref().is_some_and(|m| m.is_dir());
         if let Some(dm) = &dst_md {
@@ -355,20 +358,28 @@ impl Plan {
         if moving {
             self.src_dirs.push(src.to_path_buf());
         }
-        // What's in the destination folder: nothing if this job makes it, one listing if it's already there.
-        let there: Option<std::collections::HashMap<std::ffi::OsString, fs::Metadata>> = if merging {
-            Some(fs::read_dir(dst).map(|rd| rd.flatten().filter_map(|e| Some((e.file_name(), e.metadata().ok()?))).collect()).unwrap_or_default())
+        // What's in the destination folder: nothing if this job makes it, one listing if it's already there. Names are
+        // looked up the way the disk does (Windows: "Photo.JPG" is there when "photo.jpg" is).
+        let there: Option<HashMap<PathBuf, fs::Metadata>> = if merging {
+            Some(fs::read_dir(dst).map(|rd| rd.flatten().filter_map(|e| Some((fold(Path::new(&e.file_name())), e.metadata().ok()?))).collect()).unwrap_or_default())
         } else {
             None
         };
         match fs::read_dir(src) {
             Ok(rd) => {
-                let mut kids: Vec<(std::ffi::OsString, Option<fs::Metadata>)> = rd.flatten().map(|e| (e.file_name(), e.metadata().ok())).collect();
+                let mut kids: Vec<(std::ffi::OsString, Option<fs::Metadata>)> = Vec::new();
+                for e in rd {
+                    match e {
+                        Ok(e) => kids.push((e.file_name(), e.metadata().ok())),
+                        // Something in there can't be read: say so, or the copy would quietly be incomplete.
+                        Err(e) => self.errors.push((src.to_path_buf(), format!("not everything in it could be listed: {e}"))),
+                    }
+                }
                 kids.sort_by(|a, b| a.0.cmp(&b.0));
                 for (name, kmd) in kids {
                     let (from, to) = (src.join(&name), dst.join(&name));
                     let known = match &there {
-                        Some(map) => Some(map.get(&name).cloned()),
+                        Some(map) => Some(map.get(&fold(Path::new(&name))).cloned()),
                         None => Some(None),
                     };
                     match kmd {
@@ -406,7 +417,7 @@ impl Plan {
             }
             Err(_) => self.steps.push(Step::Rename { src: src.into(), dst: dst.into(), replace: false }),
         }
-        self.reserved.insert(dst.to_path_buf());
+        self.reserved.insert(fold(dst));
         self.files += 1;
     }
 
@@ -414,6 +425,7 @@ impl Plan {
     /// step (and what's inside), Replace marks it.
     fn apply(&mut self, decisions: &[Resolution]) -> usize {
         let mut skipped = 0;
+        let mut kept_srcs: Vec<PathBuf> = Vec::new();
         let mut drop: Vec<bool> = vec![false; self.steps.len()];
         let conflicts = std::mem::take(&mut self.conflicts);
         for ((idx, c), r) in conflicts.iter().zip(decisions) {
@@ -421,6 +433,9 @@ impl Plan {
                 Resolution::Replace => self.steps[*idx].set_replace(),
                 Resolution::Skip => {
                     skipped += 1;
+                    if c.src_dir {
+                        kept_srcs.push(c.src.clone());
+                    }
                     let root = c.dst.clone();
                     for (i, s) in self.steps.iter().enumerate().skip(*idx) {
                         if s.dst().starts_with(&root) {
@@ -432,7 +447,7 @@ impl Plan {
                     let dir = c.dst.parent().unwrap_or(Path::new(""));
                     let name = c.dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let new = free_name(dir, &name, c.src_dir, &self.reserved);
-                    self.reserved.insert(new.clone());
+                    self.reserved.insert(fold(&new));
                     for s in self.steps.iter_mut().skip(*idx) {
                         if let Ok(rest) = s.dst().strip_prefix(&c.dst) {
                             let moved = if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) };
@@ -442,6 +457,8 @@ impl Plan {
                 }
             }
         }
+        // Move: a skipped folder stays whole, its empty subfolders included.
+        self.src_dirs.retain(|d| !kept_srcs.iter().any(|k| d.starts_with(k)));
         for (s, _) in self.steps.iter().zip(&drop).filter(|(_, d)| **d) {
             if let Step::File { size, .. } = s {
                 self.bytes -= size;
@@ -467,6 +484,7 @@ fn plan(req: &OpRequest, p: &Progress) -> Plan {
         return plan;
     };
     let moving = req.kind == OpKind::Move;
+    let mut last_parent: Option<(&Path, bool)> = None;
     for src in &req.sources {
         if crate::platform::is_network_path(src) || crate::platform::is_network_path(dest) {
             plan.errors.push((src.clone(), "network locations aren't supported".into()));
@@ -477,16 +495,26 @@ fn plan(req: &OpRequest, p: &Progress) -> Plan {
             continue;
         };
         let is_dir = fs::symlink_metadata(src).map(|m| m.is_dir()).unwrap_or(false);
-        if is_dir && dest.starts_with(src) {
+        if is_dir && is_inside(dest, src) {
             let verb = if moving { "moved" } else { "copied" };
             plan.errors.push((src.clone(), format!("a folder can't be {verb} into itself")));
             continue;
         }
-        let in_place = src.parent() == Some(dest);
+        // Compared as the folders they are, not as they're spelled ("h:\\pics" and "H:\\Pics"): moving a file onto itself
+        // would otherwise look like an identical file being there already, and send the only copy to the trash.
+        let in_place = match src.parent() {
+            Some(p) if last_parent.as_ref().is_some_and(|(q, _)| *q == p) => last_parent.as_ref().is_some_and(|(_, same)| *same),
+            Some(p) => {
+                let same = same_dir(p, dest);
+                last_parent = Some((p, same));
+                same
+            }
+            None => false,
+        };
         if in_place && moving {
             continue;
         }
-        let dst = if in_place || plan.reserved.contains(&dest.join(&name)) { free_name(dest, &name, is_dir, &plan.reserved) } else { dest.join(&name) };
+        let dst = if in_place || plan.reserved.contains(&fold(&dest.join(&name))) { free_name(dest, &name, is_dir, &plan.reserved) } else { dest.join(&name) };
         if moving && same_volume(src, dest) {
             plan.rename_walk(src, &dst);
         } else {
@@ -561,14 +589,35 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
         match answers {
             Some(d) if d.len() == ask.len() && !p.cancelled() => {
                 let mut d = d.into_iter();
-                let all: Vec<Resolution> = auto.iter().map(|a| if *a { Resolution::Skip } else { d.next().unwrap_or(Resolution::KeepBoth) }).collect();
-                out.skipped = plan.apply(&all).saturating_sub(out.identical);
+                let mut all: Vec<Resolution> = auto.iter().map(|a| if *a { Resolution::Skip } else { d.next().unwrap_or(Resolution::KeepBoth) }).collect();
+                // Replacing a folder that something of this very job still has to come out of ("yile\\yile" moved up onto
+                // "yile"): the source would go with the folder. Refused, everything stays.
+                let mut refused = 0;
+                for ((_, c), r) in plan.conflicts.iter().zip(all.iter_mut()).filter(|((_, c), r)| c.dst_dir && **r == Resolution::Replace) {
+                    if req.sources.iter().any(|s| is_inside(s, &c.dst)) {
+                        *r = Resolution::Skip;
+                        refused += 1;
+                        out.errors.push((c.src.clone(), "it's inside the folder it would replace (use Keep both, or rename one first)".into()));
+                    }
+                }
+                out.skipped = plan.apply(&all).saturating_sub(out.identical + refused);
             }
             _ => {
                 out.cancelled = true;
                 p.set_phase(phase::DONE);
                 return out;
             }
+        }
+    }
+    // Not enough room is better said before the drive is filled to the brim than after. (Copies within one Linux drive
+    // may take no room at all: btrfs and XFS share the data.)
+    if let Some(d) = req.dest.as_deref().filter(|_| plan.bytes > 0) {
+        let shares = cfg!(unix) && req.sources.iter().all(|s| same_volume(s, d));
+        if let Some(free) = crate::platform::free_space(d).filter(|f| !shares && *f < plan.bytes) {
+            let size = crate::ui::util::format_size;
+            out.errors.push((d.to_path_buf(), format!("not enough free space: {} needed, {} free. Nothing was {}.", size(plan.bytes), size(free), if req.kind == OpKind::Move { "moved" } else { "copied" })));
+            p.set_phase(phase::DONE);
+            return out;
         }
     }
     p.total.store(plan.bytes, Ordering::Relaxed);
@@ -578,14 +627,15 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
     let parallel = plan.steps.iter().any(|s| matches!(s, Step::File { .. })) && req.dest.as_deref().and_then(crate::platform::is_ssd).unwrap_or(false);
     let errors = Mutex::new(std::mem::take(&mut out.errors));
     let replaced = Mutex::new(Vec::new());
-    let moved_aside = Mutex::new(Vec::new());
-    let ctx = Ctx { p, moving, errors: &errors, replaced: &replaced, moved_aside: &moved_aside, replace_to_trash: opts.replace_to_trash };
+    let landed = Mutex::new(HashMap::new());
+    let made_dirs = Mutex::new(Vec::new());
+    let tops: HashSet<&Path> = req.sources.iter().map(PathBuf::as_path).collect();
+    let ctx = Ctx { p, moving, errors: &errors, replaced: &replaced, tops: &tops, landed: &landed, made_dirs: &made_dirs, replace_to_trash: opts.replace_to_trash };
     let steps = &plan.steps;
-    // Folders that were there before (merges), so they aren't reported as new arrivals.
-    let existed_before: HashSet<PathBuf> = steps.iter().filter(|s| matches!(s, Step::Dir { .. }) && req.sources.iter().any(|r| r == s.src())).map(|s| s.dst().to_path_buf()).filter(|d| d.is_dir()).collect();
     let mut i = 0;
     // Folders whose own step failed: nothing inside them is tried (it would fail the same way, once per file).
     let mut failed_dirs: Vec<PathBuf> = Vec::new();
+    let mut failed_srcs: Vec<PathBuf> = Vec::new();
     while i < steps.len() {
         if !p.wait_if_paused() {
             break;
@@ -609,6 +659,7 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
             }
             if matches!(steps[i], Step::Dir { .. }) {
                 failed_dirs.push(steps[i].dst().to_path_buf());
+                failed_srcs.push(steps[i].src().to_path_buf());
             }
             ctx.fail(steps[i].src(), &e);
         }
@@ -626,18 +677,25 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
             }
         }
         // Source folders that are empty now (everything inside moved): gone. Ones still holding something stay.
-        for d in &plan.src_dirs {
+        // (Nor does an empty one whose copy couldn't be made.)
+        for d in plan.src_dirs.iter().filter(|d| !failed_srcs.iter().any(|f| d.starts_with(f))) {
             let _ = fs::remove_dir(d);
         }
     }
-    // What arrived where (for Ctrl+Z): each source's own step, if it had one (merged folders don't).
-    for src in &req.sources {
-        if let Some(s) = steps.iter().find(|s| s.src() == src.as_path()) {
-            let aside = moved_aside.lock().unwrap().iter().find(|(planned, _)| planned == s.dst()).map(|(_, got)| got.clone());
-            let dst = aside.as_deref().unwrap_or(s.dst());
-            let new = !existed_before.contains(dst) && exists(dst);
-            if new && (!moving || !exists(src)) {
-                out.arrived.push((src.clone(), dst.to_path_buf()));
+    // Folders this made get the dates and attributes of the ones they came from, now that nothing goes into them any
+    // more (every file put into a folder changes its date). Inner ones first.
+    for (dst, md) in made_dirs.lock().unwrap().iter().rev() {
+        crate::platform::set_folder_like(dst, md);
+    }
+    // What arrived where (for Ctrl+Z): each source whose own step really went through. Folders merged into ones that
+    // were there don't count, and neither does something else that has the name now.
+    {
+        let landed = landed.lock().unwrap();
+        for src in &req.sources {
+            if let Some(dst) = landed.get(src) {
+                if exists(dst) && (!moving || !exists(src)) {
+                    out.arrived.push((src.clone(), dst.clone()));
+                }
             }
         }
     }
@@ -712,9 +770,44 @@ struct Ctx<'a> {
     moving: bool,
     errors: &'a Mutex<Vec<(PathBuf, String)>>,
     replaced: &'a Mutex<Vec<(PathBuf, PathBuf)>>,
-    /// (planned name, the free name it got instead)
-    moved_aside: &'a Mutex<Vec<(PathBuf, PathBuf)>>,
+    /// What was asked to be copied or moved (not what's inside it).
+    tops: &'a HashSet<&'a Path>,
+    /// Those of them that went through: where it came from, where it is now (so Ctrl+Z never touches anything else).
+    landed: &'a Mutex<HashMap<PathBuf, PathBuf>>,
+    /// Folders this job made, with what the original's metadata said before anything was taken out of it.
+    made_dirs: &'a Mutex<Vec<(PathBuf, fs::Metadata)>>,
     replace_to_trash: bool,
+}
+
+/// Held for the moment between "is this name free?" and taking it, so two of this Yile's copies never both find it
+/// free (a rename silently replaces what's there).
+static LANDING: Mutex<()> = Mutex::new(());
+
+/// Part files being written right now by this Yile ([`fold`]ed and lowercased): two copies never share one, not even
+/// "A.txt" and "a.txt" on a drive that takes those for the same name.
+static PARTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Part(PathBuf);
+
+impl Part {
+    fn claim(dst: &Path) -> Part {
+        let mut parts = PARTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = 1;
+        let mut path = part_path(dst);
+        while parts.contains(&path.to_string_lossy().to_lowercase()) {
+            n += 1;
+            path = part_path(&dst.with_file_name(format!("{}.{n}", dst.file_name().unwrap_or_default().to_string_lossy())));
+        }
+        parts.push(path.to_string_lossy().to_lowercase());
+        Part(path)
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let key = self.0.to_string_lossy().to_lowercase();
+        PARTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != key);
+    }
 }
 
 /// The rename failed only because source and destination are on different drives.
@@ -729,15 +822,24 @@ fn cancelled_err() -> io::Error {
 }
 
 impl Ctx<'_> {
-    /// [`settle`], remembering where things really went (so Ctrl+Z never touches the other file).
-    fn settle(&self, dst: &Path, is_dir: bool) -> PathBuf {
+    /// Puts something in place at `dst` with `put`, or beside it if the name was taken meanwhile ([`settle`]).
+    /// Returns where it went.
+    fn land(&self, dst: &Path, is_dir: bool, put: impl FnOnce(&Path) -> io::Result<()>) -> Result<PathBuf, (PathBuf, io::Error)> {
+        let _one_at_a_time = LANDING.lock().unwrap_or_else(|e| e.into_inner());
         let got = settle(dst, is_dir);
-        if got != dst {
-            if let Ok(mut m) = self.moved_aside.lock() {
-                m.push((dst.to_path_buf(), got.clone()));
-            }
+        match put(&got) {
+            Ok(()) => Ok(got),
+            Err(e) => Err((got, e)),
         }
-        got
+    }
+
+    fn arrived(&self, src: &Path, dst: PathBuf) {
+        if !self.tops.contains(src) {
+            return;
+        }
+        if let Ok(mut m) = self.landed.lock() {
+            m.insert(src.to_path_buf(), dst);
+        }
     }
 
     fn fail(&self, path: &Path, e: &io::Error) {
@@ -746,24 +848,42 @@ impl Ctx<'_> {
         }
     }
 
-    /// Replace: the old item goes to Yile's trash first, so a wrong Replace can be undone from there (or, with that
-    /// turned off in Settings, is deleted).
-    fn clear_for_replace(&self, dst: &Path) -> io::Result<()> {
+    /// Replace: the old item makes way (to Yile's trash, or with that turned off in Settings, aside), `put` places the
+    /// new one, and only then is the old one gone for good. If the new one can't be placed, the old one comes back.
+    fn swap_in(&self, dst: &Path, put: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
         if !exists(dst) {
-            return Ok(());
+            return put(dst);
         }
-        if !self.replace_to_trash {
-            return super::ops::remove_any(dst);
-        }
-        match crate::trash::move_to_trash(&[dst.to_path_buf()]) {
-            Ok(v) => {
-                if let (Ok(mut r), Some(stored)) = (self.replaced.lock(), v.into_iter().next()) {
-                    r.push((dst.to_path_buf(), stored));
+        if self.replace_to_trash {
+            let stored = match crate::trash::move_to_trash(&[dst.to_path_buf()]) {
+                Ok(v) => v,
+                Err(e) => return Err(io::Error::other(format!("the old one couldn't be moved to the trash ({e})"))),
+            };
+            return match put(dst) {
+                Ok(()) => {
+                    if let (Ok(mut r), Some(stored)) = (self.replaced.lock(), stored.into_iter().next()) {
+                        r.push((dst.to_path_buf(), stored));
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            Err(e) => Err(io::Error::other(format!("the old one couldn't be moved to the trash ({e})"))),
+                Err(e) => {
+                    crate::trash::restore(&stored);
+                    Err(e)
+                }
+            };
         }
+        let aside = (0..)
+            .map(|n| dst.with_file_name(format!(".yile-replaced-{}-{n}", std::process::id())))
+            .find(|p| !exists(p))
+            .unwrap_or_default();
+        fs::rename(dst, &aside)?;
+        if let Err(e) = put(dst) {
+            let _ = fs::rename(&aside, dst);
+            return Err(e);
+        }
+        super::ops::remove_any(&aside).map_err(|e| {
+            io::Error::other(format!("the new one is in place, but the old one couldn't be deleted ({e}); it's called {} now", aside.file_name().unwrap_or_default().to_string_lossy()))
+        })
     }
 
     fn step(&self, s: &Step) -> io::Result<()> {
@@ -775,40 +895,51 @@ impl Ctx<'_> {
         }
         match s {
             Step::Rename { src, dst, replace } => {
-                if *replace {
-                    self.clear_for_replace(dst)?;
-                }
-                let dst = &self.settle(dst, src.is_dir());
-                match fs::rename(src, dst) {
-                    Ok(()) => {
-                        if src.is_dir() || dst.is_dir() {
-                            crate::foldericons::follow_move(src, dst);
+                // Not one drive after all (a mounted folder...): copy it over and delete the original instead. Anything
+                // else (in use, no permission...) is an error for this item. Copying instead would leave a second copy
+                // behind when the original then can't be deleted either.
+                let over = |dst: &Path, r: io::Result<()>| match r {
+                    Err(e) if crosses_devices(&e) => self.rename_fallback(src, dst),
+                    r => r,
+                };
+                let got = if *replace {
+                    self.swap_in(dst, |d| over(d, fs::rename(src, d)))?;
+                    dst.clone()
+                } else {
+                    match self.land(dst, src.is_dir(), |d| fs::rename(src, d)) {
+                        Ok(got) => got,
+                        Err((got, e)) => {
+                            over(&got, Err(e))?;
+                            got
                         }
-                        self.p.items_done.fetch_add(1, Ordering::Relaxed);
+                    }
+                };
+                if got.is_dir() {
+                    crate::foldericons::follow_move(src, &got);
+                }
+                self.p.items_done.fetch_add(1, Ordering::Relaxed);
+                self.arrived(src, got);
+                Ok(())
+            }
+            Step::Dir { src, dst, replace } => {
+                // Before anything is taken out of it (that changes its date).
+                let md = fs::symlink_metadata(src);
+                let made = if *replace { self.swap_in(dst, |d| fs::create_dir(d)) } else { fs::create_dir(dst) };
+                match made {
+                    Ok(()) => {
+                        if let (Ok(md), Ok(mut v)) = (md, self.made_dirs.lock()) {
+                            v.push((dst.clone(), md));
+                        }
+                        self.arrived(src, dst.clone());
                         Ok(())
                     }
-                    // Not one drive after all (a mounted folder...): copy it over and delete the original instead.
-                    Err(e) if crosses_devices(&e) => self.rename_fallback(src, dst),
-                    // Anything else (in use, no permission...) is an error for this item. Copying instead would leave
-                    // a second copy behind when the original then can't be deleted either.
-                    Err(e) => Err(e),
-                }
-            }
-            Step::Dir { dst, replace, .. } => {
-                if *replace {
-                    self.clear_for_replace(dst)?;
-                }
-                match fs::create_dir(dst) {
-                    Ok(()) => Ok(()),
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dst.is_dir() => Ok(()),
                     Err(e) => Err(e),
                 }
             }
             Step::File { src, dst, size, replace } => {
-                if *replace {
-                    self.clear_for_replace(dst)?;
-                }
-                self.copy_file(src, dst, *size)?;
+                let got = self.copy_file(src, dst, *size, *replace)?;
+                self.arrived(src, got);
                 self.p.items_done.fetch_add(1, Ordering::Relaxed);
                 if self.moving {
                     remove_file_forced(src)?;
@@ -816,10 +947,13 @@ impl Ctx<'_> {
                 Ok(())
             }
             Step::Link { src, dst, replace } => {
-                if *replace {
-                    self.clear_for_replace(dst)?;
-                }
-                make_link(src, &self.settle(dst, false))?;
+                let got = if *replace {
+                    self.swap_in(dst, |d| make_link(src, d))?;
+                    dst.clone()
+                } else {
+                    self.land(dst, false, |d| make_link(src, d)).map_err(|(_, e)| e)?
+                };
+                self.arrived(src, got);
                 self.p.items_done.fetch_add(1, Ordering::Relaxed);
                 if self.moving {
                     fs::remove_file(src)?;
@@ -852,9 +986,11 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Copies into `dst.ycopy-part`, then renames it into place. A failed or cancelled copy leaves nothing behind.
-    fn copy_file(&self, src: &Path, dst: &Path, size: u64) -> io::Result<()> {
-        let part = part_path(dst);
+    /// Copies into `dst.ycopy-part`, then renames it into place (with `replace`: in the place of what's there). A failed
+    /// or cancelled copy leaves nothing behind, and what was to be replaced where it was. Returns where it went.
+    fn copy_file(&self, src: &Path, dst: &Path, size: u64, replace: bool) -> io::Result<PathBuf> {
+        let claimed = Part::claim(dst);
+        let part = claimed.0.clone();
         let _ = fs::remove_file(&part);
         let mut counted = 0u64;
         let slow: u64 = if cfg!(debug_assertions) { std::env::var("YILE_SLOW_COPY").ok().and_then(|v| v.parse().ok()).unwrap_or(0) } else { 0 };
@@ -882,12 +1018,16 @@ impl Ctx<'_> {
                     f.sync_all()?;
                 }
             }
-            let landed = self.settle(dst, false);
-            fs::rename(&part, &landed)?;
+            let landed = if replace {
+                self.swap_in(dst, |d| fs::rename(&part, d))?;
+                dst.to_path_buf()
+            } else {
+                self.land(dst, false, |d| fs::rename(&part, d)).map_err(|(_, e)| e)?
+            };
             if self.moving {
                 sync_dir(landed.parent());
             }
-            Ok(())
+            Ok(landed)
         });
         if result.is_err() {
             let _ = fs::remove_file(&part);
@@ -928,6 +1068,13 @@ fn sync_dir(dir: Option<&Path>) {
 pub fn part_path(dst: &Path) -> PathBuf {
     let mut name = dst.file_name().unwrap_or_default().to_os_string();
     name.push(PART_SUFFIX);
+    // A name close to the longest one allowed (long video titles) has no room for the ending: a short stand-in then.
+    if super::naming::too_long(&name.to_string_lossy()) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        name.hash(&mut h);
+        return dst.with_file_name(format!("{:016x}{PART_SUFFIX}", h.finish()));
+    }
     dst.with_file_name(name)
 }
 
@@ -1246,8 +1393,8 @@ mod tests {
         let errors = Mutex::new(Vec::new());
         let replaced = Mutex::new(Vec::new());
         let p = Progress::default();
-        let aside = Mutex::new(Vec::new());
-        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, moved_aside: &aside, replace_to_trash: true };
+        let (landed, made) = (Mutex::new(HashMap::new()), Mutex::new(Vec::new()));
+        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, tops: &HashSet::new(), landed: &landed, made_dirs: &made, replace_to_trash: true };
         let dir = plan.steps.remove(0);
         ctx.step(&dir).unwrap();
         run_parallel(&plan.steps, &ctx);
@@ -1333,14 +1480,148 @@ mod tests {
         let errors = Mutex::new(Vec::new());
         let replaced = Mutex::new(Vec::new());
         let p = Progress::default();
-        let aside = Mutex::new(Vec::new());
-        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, moved_aside: &aside, replace_to_trash: true };
+        let (landed, made) = (Mutex::new(HashMap::new()), Mutex::new(Vec::new()));
+        let ctx = Ctx { p: &p, moving: false, errors: &errors, replaced: &replaced, tops: &HashSet::new(), landed: &landed, made_dirs: &made, replace_to_trash: true };
         // Planned when d/f.txt didn't exist; then something else put one there.
         fs::write(root.join("d/f.txt"), b"theirs").unwrap();
         ctx.step(&Step::File { src: root.join("f.txt"), dst: root.join("d/f.txt"), size: 3, replace: false }).unwrap();
         assert_eq!(fs::read(root.join("d/f.txt")).unwrap(), b"theirs");
         assert_eq!(fs::read(root.join("d/f (2).txt")).unwrap(), b"new");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Replace never costs the old file when the new one can't be copied, whichever way Replace is set.
+    #[test]
+    fn a_replace_that_fails_leaves_the_old_file_alone() {
+        for to_trash in [true, false] {
+            let root = temp(&format!("safereplace-{to_trash}"));
+            fs::create_dir_all(root.join("d")).unwrap();
+            fs::write(root.join("f.txt"), b"new").unwrap();
+            fs::write(root.join("d/f.txt"), b"old").unwrap();
+            let gone = root.join("f.txt");
+            let out = run(&req(OpKind::Copy, vec![gone.clone()], &root.join("d")), &Progress::default(), Options { replace_to_trash: to_trash }, &mut |_: &[Conflict]| {
+                fs::remove_file(&gone).unwrap(); // the source vanishes between the question and the copy
+                Some(vec![Resolution::Replace])
+            });
+            assert_eq!(out.errors.len(), 1, "{out:?}");
+            assert_eq!(fs::read(root.join("d/f.txt")).unwrap(), b"old");
+            assert!(out.replaced.is_empty() && out.arrived.is_empty(), "Ctrl+Z must not take the old file away: {out:?}");
+            assert_eq!(fs::read_dir(root.join("d")).unwrap().count(), 1);
+            // And one that works.
+            fs::write(root.join("f.txt"), b"new").unwrap();
+            let out = run(&req(OpKind::Move, vec![gone.clone()], &root.join("d")), &Progress::default(), Options { replace_to_trash: to_trash }, &mut |_: &[Conflict]| Some(vec![Resolution::Replace]));
+            assert!(out.errors.is_empty(), "{out:?}");
+            assert_eq!(fs::read(root.join("d/f.txt")).unwrap(), b"new");
+            assert_eq!((out.replaced.len(), out.arrived.len()), (usize::from(to_trash), 1));
+            assert_eq!(fs::read_dir(root.join("d")).unwrap().count(), 1);
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_folder_is_not_replaced_by_something_inside_it() {
+        let root = temp("inside");
+        fs::create_dir_all(root.join("yile")).unwrap();
+        fs::write(root.join("yile/yile"), b"the program").unwrap();
+        fs::write(root.join("yile/readme"), b"r").unwrap();
+        let out = run(&req(OpKind::Move, vec![root.join("yile/yile")], &root), &Progress::default(), Options { replace_to_trash: false }, &mut |c: &[Conflict]| {
+            assert!(c[0].dst_dir);
+            Some(vec![Resolution::Replace])
+        });
+        assert_eq!((out.errors.len(), out.skipped), (1, 0), "{out:?}");
+        assert_eq!(fs::read(root.join("yile/yile")).unwrap(), b"the program");
+        assert!(root.join("yile/readme").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moving_into_the_same_folder_by_another_path_does_nothing() {
+        let root = temp("samedir");
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::write(root.join("real/only.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let out = run(&req(OpKind::Move, vec![root.join("real/only.txt")], &root.join("link")), &Progress::default(), Options::default(), &mut never);
+        assert_eq!((out.identical, out.originals_removed, out.errors.len()), (0, 0, 0), "{out:?}");
+        assert!(root.join("real/only.txt").exists());
+        // A folder into itself through the link.
+        let out = run(&req(OpKind::Copy, vec![root.join("real")], &root.join("link")), &Progress::default(), Options::default(), &mut never);
+        assert_eq!(out.errors.len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn names_in_another_case_are_the_same_names() {
+        let root = temp("case");
+        fs::create_dir_all(root.join("src/Sub")).unwrap();
+        fs::create_dir_all(root.join("dst/src/sub")).unwrap();
+        fs::write(root.join("src/Sub/A.txt"), b"new").unwrap();
+        fs::write(root.join("dst/src/sub/a.TXT"), b"older").unwrap();
+        let mut asked = 0;
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &Progress::default(), Options { replace_to_trash: false }, &mut |c: &[Conflict]| {
+            asked = c.len();
+            Some(vec![Resolution::Replace; c.len()])
+        });
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert_eq!(asked, 1);
+        assert_eq!(fs::read_dir(root.join("dst/src/sub")).unwrap().count(), 1);
+        // The same folder spelled differently: nothing to move.
+        let other = PathBuf::from(root.join("src/Sub").to_string_lossy().to_uppercase());
+        let out = run(&req(OpKind::Move, vec![root.join("src/Sub/A.txt")], &other), &Progress::default(), Options::default(), &mut never);
+        assert_eq!((out.identical, out.originals_removed), (0, 0));
+        assert!(root.join("src/Sub/A.txt").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_longest_names_can_be_copied() {
+        let root = temp("longname");
+        let name = format!("{}.txt", "n".repeat(251));
+        fs::write(root.join(&name), b"x").unwrap();
+        fs::create_dir(root.join("d")).unwrap();
+        let out = run(&req(OpKind::Copy, vec![root.join(&name)], &root.join("d")), &Progress::default(), Options::default(), &mut never);
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert!(root.join("d").join(&name).exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn folders_keep_their_date_and_a_skipped_folder_keeps_its_empty_subfolders() {
+        let root = temp("dirdate");
+        fs::create_dir_all(root.join("src/in")).unwrap();
+        fs::create_dir_all(root.join("dst")).unwrap();
+        fs::write(root.join("src/in/f"), b"f").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        for d in ["src/in", "src"] {
+            crate::platform::set_folder_time(&root.join(d), old).unwrap();
+        }
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &Progress::default(), Options::default(), &mut never);
+        assert!(out.errors.is_empty(), "{out:?}");
+        for d in ["dst/src", "dst/src/in"] {
+            assert_eq!(fs::metadata(root.join(d)).unwrap().modified().unwrap(), old, "{d}");
+        }
+        // Skip on a folder (a file has its name): its empty subfolders stay too.
+        fs::create_dir_all(root.join("m/thing/empty")).unwrap();
+        fs::create_dir_all(root.join("n")).unwrap();
+        fs::write(root.join("n/thing"), b"a file").unwrap();
+        let mut plan = Plan::default();
+        plan.walk(&root.join("m/thing"), &root.join("n/thing"), true, &Progress::default());
+        assert_eq!(plan.src_dirs.len(), 2);
+        plan.apply(&[Resolution::Skip]);
+        assert!(plan.src_dirs.is_empty() && plan.steps.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn two_copies_never_share_a_part_file() {
+        let d = std::env::temp_dir();
+        let a = Part::claim(&d.join("A.txt"));
+        let b = Part::claim(&d.join("a.txt"));
+        assert_ne!(a.0.to_string_lossy().to_lowercase(), b.0.to_string_lossy().to_lowercase());
+        let first = a.0.clone();
+        drop(a);
+        assert_eq!(Part::claim(&d.join("A.txt")).0, first);
     }
 
     #[test]
@@ -1394,8 +1675,8 @@ mod tests {
         let errors = Mutex::new(Vec::new());
         let replaced = Mutex::new(Vec::new());
         let p = Progress::default();
-        let aside = Mutex::new(Vec::new());
-        let ctx = Ctx { p: &p, moving: true, errors: &errors, replaced: &replaced, moved_aside: &aside, replace_to_trash: true };
+        let (landed, made) = (Mutex::new(HashMap::new()), Mutex::new(Vec::new()));
+        let ctx = Ctx { p: &p, moving: true, errors: &errors, replaced: &replaced, tops: &HashSet::new(), landed: &landed, made_dirs: &made, replace_to_trash: true };
         ctx.rename_fallback(&root.join("src"), &root.join("d/src")).unwrap();
         assert!(!root.join("src").exists());
         assert_eq!(fs::read(root.join("d/src/in/f")).unwrap(), b"f");

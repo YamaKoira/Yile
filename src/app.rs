@@ -2,7 +2,7 @@ use crate::{
     archive,
     cmd::{Cmd, DragState, DropTarget},
     files::{
-        naming::{unique_path, validate_name},
+        naming::{name_taken, same_entry, unique_path, validate_name},
         ops::{OpKind, OpRequest, OpResult},
         scan::{ScanEvent, Scanner, Wake},
         watch::DirWatcher,
@@ -802,8 +802,12 @@ impl YileApp {
             self.sidebar_checked = now;
             let stamp = sidebar_file_stamp();
             if stamp.is_some() && stamp != self.sidebar_stamp {
-                self.sidebar_stamp = stamp;
-                self.sidebar = SidebarCfg::load(&places::load_places(), &places::load_bookmarks());
+                // Only if it could be read: showing (and later saving) the default sidebar instead would wipe out yours.
+                // Being written this very moment: the next look, a second from now, gets it.
+                if let Some(cfg) = SidebarCfg::reload() {
+                    self.sidebar_stamp = stamp;
+                    self.sidebar = cfg;
+                }
             }
         }
         // Animated pictures were found: listings grouped by media type sort them into their own group.
@@ -859,7 +863,7 @@ impl YileApp {
                 self.shreds.retain(|p| !p.finished.load(std::sync::atomic::Ordering::Relaxed));
             }
             // Files that were staged out of 7-Zip / a browser drop: the staging folder is empty once moved.
-            if let Some(stage) = r.request.sources.first().and_then(|p| p.parent()).filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("yile-drop-"))) {
+            if let Some(stage) = r.request.sources.first().and_then(|p| p.parent()).filter(|d| is_staging(d)) {
                 let _ = std::fs::remove_dir_all(stage);
             }
             // Copies and moves you started (not Ctrl+Z putting things back), even if they stopped partway.
@@ -1798,9 +1802,14 @@ impl YileApp {
                 let paths = tab.pane().selected_paths();
                 self.exec(ctx, Cmd::DropOn { paths, dest, copy });
             }
-            Cmd::DropOn { paths, dest, copy: _ } if trash::is_all(&dest) => self.exec(ctx, Cmd::TrashPaths(paths)),
+            // Any trash folder, not just the combined one: dropped in like into a normal folder, nobody would know where
+            // things came from.
+            Cmd::DropOn { paths, dest, copy: _ } if trash::is_trash_dir(&dest) => {
+                let new: Vec<PathBuf> = paths.into_iter().filter(|p| !p.parent().is_some_and(trash::is_trash_dir)).collect();
+                self.exec(ctx, Cmd::TrashPaths(new));
+            }
             Cmd::DropOn { paths, dest, copy } => {
-                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
+                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).collect();
                 if paths.is_empty() {
                     return;
                 }
@@ -1856,9 +1865,11 @@ impl YileApp {
                     self.spawn_op(OpRequest { kind: OpKind::TrashRestore, sources: paths, dest: None, record: false });
                 }
             }
+            // What's listed is what gets deleted, so only ever when the trash is what's on screen.
+            Cmd::EmptyTrash if !trash::is_trash_dir(&self.ws.pane().dir) => self.toast("Open the trash first.", true),
             Cmd::EmptyTrash => {
                 let pane = self.ws.pane();
-                let sources: Vec<PathBuf> = pane.listing.raw.iter().filter(|e| !e.name.starts_with(".index")).map(|e| e.path.clone()).collect();
+                let sources: Vec<PathBuf> = pane.listing.raw.iter().map(|e| e.path.clone()).filter(|p| p.parent().is_some_and(trash::is_trash_dir)).collect();
                 if sources.is_empty() {
                     self.toast("The trash is already empty.", false);
                 } else {
@@ -2250,6 +2261,12 @@ impl YileApp {
 
     fn record_undo_inner(&mut self, r: &OpResult) {
         let req = &r.request;
+        // Dropped from 7-Zip or a browser: they came out of a temporary folder that's gone now, so there's nothing to
+        // move them back to. For Ctrl+Z they're simply new.
+        if req.kind == OpKind::Move && !r.created.is_empty() && req.sources.first().and_then(|p| p.parent()).is_some_and(is_staging) {
+            self.undo_push(&format!("Copy of {} item(s)", r.created.len()), Undo::Copied(r.created.clone(), r.replaced.clone()));
+            return;
+        }
         match (req.kind, &req.dest) {
             (OpKind::Copy, _) if !r.created.is_empty() => self.undo_push(&format!("Copy of {} item(s)", r.created.len()), Undo::Copied(r.created.clone(), r.replaced.clone())),
             (OpKind::Move, Some(_)) if r.moved.is_some() => {
@@ -2261,12 +2278,15 @@ impl YileApp {
                 }
             }
             (OpKind::Move, Some(d)) => {
+                // Windows' own move doesn't say what went where. Only what's gone from its old place and new in the
+                // destination is sure to be it: something that was there already (skipped, merged, kept beside the new
+                // one) must not be "moved back".
                 let pairs: Vec<(PathBuf, PathBuf)> = req
                     .sources
                     .iter()
                     .filter(|s| s.parent() != Some(d.as_path()))
                     .filter_map(|s| s.file_name().map(|n| (d.join(n), s.clone())))
-                    .filter(|(now, _)| now.exists())
+                    .filter(|(now, from)| r.created.contains(now) && !from.exists())
                     .collect();
                 if !pairs.is_empty() {
                     self.undo_push(&format!("Move of {} item(s)", pairs.len()), Undo::Moved(pairs, Vec::new(), Vec::new()));
@@ -2284,11 +2304,13 @@ impl YileApp {
             return;
         };
         let op = |kind, sources: Vec<PathBuf>, dest| OpRequest { kind, sources, dest, record: false };
+        // Copies and new items that are undone go where deleting would put them (Linux has no Recycle Bin at all).
+        let bin = if self.settings.use_yile_trash || cfg!(not(windows)) { OpKind::YileTrash } else { OpKind::Trash };
         match u {
             Undo::Rename { from, to } => {
                 if !to.exists() {
                     self.toast("Can't undo the rename: the file has changed since.", true);
-                } else if from.exists() && !from.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy()) {
+                } else if name_taken(&to, &from) {
                     self.toast("Can't undo the rename: the old name is taken now.", true);
                 } else if let Err(e) = {
                     let _hands_off = crate::thumbs::let_go(vec![to.clone()]);
@@ -2310,9 +2332,7 @@ impl YileApp {
             }
             Undo::Renamed(pairs) => {
                 let back: Vec<(PathBuf, PathBuf)> = pairs.iter().rev().filter(|(_, to)| to.exists()).map(|(from, to)| (to.clone(), from.clone())).collect();
-                let blocked = back.iter().any(|(_, from)| {
-                    from.exists() && !back.iter().any(|(t, _)| t.to_string_lossy().eq_ignore_ascii_case(&from.to_string_lossy()))
-                });
+                let blocked = back.iter().any(|(_, from)| from.exists() && !back.iter().any(|(t, _)| same_entry(t, from)));
                 if back.is_empty() {
                     self.toast("Can't undo the rename: the files have changed since.", true);
                 } else if blocked {
@@ -2342,7 +2362,7 @@ impl YileApp {
                 if existing.is_empty() {
                     self.toast("Nothing left to undo.", false);
                 } else {
-                    self.spawn_op(op(OpKind::Trash, existing, None));
+                    self.spawn_op(op(bin, existing, None));
                     self.toast(format!("Undid: {label}"), false);
                 }
             }
@@ -2353,7 +2373,7 @@ impl YileApp {
                     self.toast("Nothing left to undo.", false);
                 } else {
                     let back = covered(&restore, &existing);
-                    let req = op(OpKind::Trash, existing, None);
+                    let req = op(bin, existing, None);
                     if !back.is_empty() {
                         self.followups.push((req.sources.clone(), op(OpKind::TrashRestore, back, None)));
                     }
@@ -2447,7 +2467,7 @@ impl YileApp {
             Redo::Rename { from, to } => {
                 if !from.exists() {
                     self.toast("Can't redo the rename: the file has changed since.", true);
-                } else if to.exists() && !from.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy()) {
+                } else if name_taken(&from, &to) {
                     self.toast("Can't redo the rename: the name is taken now.", true);
                 } else if let Err(e) = {
                     let _hands_off = crate::thumbs::let_go(vec![from.clone()]);
@@ -2464,7 +2484,7 @@ impl YileApp {
             }
             Redo::Renamed(pairs) => {
                 let todo: Vec<(PathBuf, PathBuf)> = pairs.into_iter().filter(|(from, _)| from.exists()).collect();
-                let blocked = todo.iter().any(|(_, to)| to.exists() && !todo.iter().any(|(f, _)| f.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy())));
+                let blocked = todo.iter().any(|(_, to)| to.exists() && !todo.iter().any(|(f, _)| same_entry(f, to)));
                 if todo.is_empty() {
                     self.toast("Can't redo the rename: the files have changed since.", true);
                 } else if blocked {
@@ -2603,6 +2623,10 @@ impl YileApp {
     }
 
     fn paste_into(&mut self, dest: PathBuf) {
+        if trash::is_trash_dir(&dest) {
+            self.toast("The trash only takes what you delete. Paste somewhere else.", true);
+            return;
+        }
         let Some(clip) = platform::clipboard_get() else {
             self.toast("There's nothing to paste.", true);
             return;
@@ -2780,12 +2804,13 @@ impl YileApp {
             Some(rel) => rel.join(&new).to_string_lossy().into_owned(),
             None => new.clone(),
         };
-        if to.exists() && !r.original.eq_ignore_ascii_case(&new) && from.is_dir() && to.is_dir() {
+        let taken = name_taken(&from, &to);
+        if taken && from.is_dir() && to.is_dir() {
             // Renaming a folder onto an existing one merges them.
             self.spawn_op(OpRequest { kind: OpKind::Merge, sources: vec![from], dest: Some(to), record: false });
             return;
         }
-        let (to, new_id) = if to.exists() && !r.original.eq_ignore_ascii_case(&new) && !to.is_dir() && !from.is_dir() {
+        let (to, new_id) = if taken && !to.is_dir() && !from.is_dir() {
             // A file onto an existing name: it gets " (1)", " (2)"... instead.
             let (stem, ext) = crate::files::batch::split_name(&new, false);
             let free = (1..).map(|n| format!("{stem} ({n}){ext}")).find(|n| std::fs::symlink_metadata(dir.join(n)).is_err()).unwrap_or_default();
@@ -2797,7 +2822,7 @@ impl YileApp {
         } else {
             (to, new_id)
         };
-        if to.exists() && !r.original.eq_ignore_ascii_case(&new) {
+        if name_taken(&from, &to) {
             // Don't trap the user in the editor: leave it and point at the item that already has that name.
             self.toast(format!("\"{new}\" already exists here."), true);
             let p = self.ws.pane_mut();
@@ -3117,10 +3142,19 @@ impl eframe::App for YileApp {
             p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let until = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < until && running.iter().any(|p| p.phase() != crate::progress::phase::DONE) {
+        // Trashing, restoring, merging... in progress get the same moment to finish.
+        while Instant::now() < until && (self.ops_running > 0 || running.iter().any(|p| p.phase() != crate::progress::phase::DONE)) {
+            while self.op_rx.try_recv().is_ok() {
+                self.ops_running = self.ops_running.saturating_sub(1);
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// A temporary folder files dropped from 7-Zip or a browser were put in (platform: `stage`, `virtual_files`).
+fn is_staging(dir: &std::path::Path) -> bool {
+    dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("yile-drop-")) && dir.parent().is_some_and(|p| p == std::env::temp_dir())
 }
 
 /// When sidebar.json was last written (by any Yile window).

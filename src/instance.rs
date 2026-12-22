@@ -180,7 +180,20 @@ mod platform {
     }
 
     pub(super) fn send(bytes: &[u8]) -> std::io::Result<()> {
-        let mut pipe = std::fs::OpenOptions::new().write(true).open(pipe_name())?;
+        // For a moment after each path the listening Yile has no free pipe (two folders opened right after each other):
+        // looked for a few times, or the second one would open a window of its own. No Yile at all: found out in 60 ms.
+        const ERROR_PIPE_BUSY: i32 = 231;
+        let mut tries = 0;
+        let mut pipe = loop {
+            tries += 1;
+            match std::fs::OpenOptions::new().write(true).open(pipe_name()) {
+                Ok(p) => break p,
+                Err(e) if tries < 15 && e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {}
+                Err(e) if tries < 4 && e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         pipe.write_all(bytes)?;
         pipe.flush()
     }

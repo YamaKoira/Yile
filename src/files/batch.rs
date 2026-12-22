@@ -293,9 +293,15 @@ fn key(p: &Path) -> String {
 /// numbers that something outside the batch already has; an item alone in its folder (one item, or search results
 /// from different folders) gets "name.ext", or "name (1).ext" if that's taken.
 pub fn plan(items: &[Item], simple: Option<&str>, rules: &Rules, finder: &Finder, exists: &dyn Fn(&Path) -> bool) -> Vec<Row> {
-    let sources: HashSet<String> = items.iter().map(|i| key(&i.path)).collect();
     // Taken by something that isn't part of the batch (batch items move out of the way).
-    let taken_outside = |p: &Path| !sources.contains(&key(p)) && exists(p);
+    // On Linux "Photo.jpg" may be another file than the batch's "photo.jpg", so a name that only matches without case
+    // counts as the batch's own only if it's really the same file.
+    let sources: HashMap<String, Vec<&Path>> = items.iter().fold(HashMap::new(), |mut m, i| {
+        m.entry(key(&i.path)).or_insert_with(Vec::new).push(i.path.as_path());
+        m
+    });
+    let ours = |p: &Path| sources.get(&key(p)).is_some_and(|v| v.iter().any(|s| cfg!(windows) || *s == p || super::naming::same_entry(s, p)));
+    let taken_outside = |p: &Path| exists(p) && !ours(p);
     let target_of = |item: &Item, name: &str| item.path.parent().map(|d| d.join(name)).unwrap_or_else(|| PathBuf::from(name));
 
     let mut names: Vec<String> = Vec::with_capacity(items.len());
@@ -318,7 +324,7 @@ pub fn plan(items: &[Item], simple: Option<&str>, rules: &Rules, finder: &Finder
                     let it = &items[only];
                     let (_, ext) = split_name(&it.name, it.is_dir);
                     let mut name = format!("{base}{ext}");
-                    if !name.eq_ignore_ascii_case(&it.name) && taken_outside(&target_of(it, &name)) {
+                    if taken_outside(&target_of(it, &name)) {
                         let mut n = 1;
                         loop {
                             name = format!("{base} ({n}){ext}");
@@ -371,7 +377,7 @@ pub fn plan(items: &[Item], simple: Option<&str>, rules: &Rules, finder: &Finder
                 Some(Problem::Invalid(e))
             } else if counts.get(&key(&target)).copied().unwrap_or(0) > 1 {
                 Some(Problem::Twice)
-            } else if !new_name.eq_ignore_ascii_case(&it.name) && taken_outside(&target) {
+            } else if taken_outside(&target) {
                 Some(Problem::Taken)
             } else {
                 None
@@ -381,16 +387,38 @@ pub fn plan(items: &[Item], simple: Option<&str>, rules: &Rules, finder: &Finder
         .collect()
 }
 
-/// Renames `pairs` (from -> to), each through a temporary name first so swaps and chains (a -> b, b -> c) and case-only
-/// changes work. If the first step fails, everything done so far is put back and nothing changes. Returns the pairs
-/// that were renamed and the errors.
+/// Puts an item that was moved aside back under its name. If something else has that name by now, it goes beside it
+/// ("name (2)"): a rename would silently replace the other one. Returns where it ended up if that isn't its old name.
+fn put_back(tmp: &Path, from: &Path) -> Option<PathBuf> {
+    let dir = from.parent().unwrap_or(Path::new(""));
+    let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let free = if std::fs::symlink_metadata(from).is_err() { from.to_path_buf() } else { super::naming::unique_path(dir, &name, tmp.is_dir()) };
+    match std::fs::rename(tmp, &free) {
+        Ok(()) => (free != from).then_some(free),
+        Err(_) => Some(tmp.to_path_buf()),
+    }
+}
+
+/// Renames `pairs` (from -> to). Items whose current name another one is about to take (swaps, chains like a -> b,
+/// b -> c, and changes of case only) are moved aside under a temporary name first; everything else is renamed
+/// directly. If moving aside fails, what was moved is put back and nothing changes. Returns the pairs that were renamed
+/// and the errors.
 pub fn run(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
     // Thumbnails let go of these first: a video being read for its picture can't be renamed meanwhile.
     let _hands_off = crate::thumbs::let_go(pairs.iter().map(|(from, _)| from.clone()).collect());
     let mut errors = Vec::new();
-    let mut parked: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new(); // (from, tmp, to)
+    let targets: HashSet<String> = pairs.iter().map(|(_, to)| key(to)).collect();
+    // (from, where it is meanwhile, to)
+    let mut parked: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
     let stamp = std::process::id();
-    for (i, (from, to)) in pairs.iter().enumerate() {
+    // Deepest first: a folder renamed before something inside it would take that thing's path away.
+    let mut order: Vec<&(PathBuf, PathBuf)> = pairs.iter().collect();
+    order.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+    for (i, (from, to)) in order.into_iter().enumerate() {
+        if !targets.contains(&key(from)) {
+            parked.push((from.clone(), from.clone(), to.clone()));
+            continue;
+        }
         let dir = from.parent().unwrap_or(Path::new(""));
         let mut n = 0;
         let tmp = loop {
@@ -403,8 +431,8 @@ pub fn run(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String
         if let Err(e) = std::fs::rename(from, &tmp) {
             errors.push(format!("{}: {e}", from.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
             // Put back what was already moved aside.
-            for (f, t, _) in parked.drain(..).rev() {
-                let _ = std::fs::rename(&t, &f);
+            for (f, t, _) in parked.drain(..).rev().filter(|(f, t, _)| f != t) {
+                put_back(&t, &f);
             }
             return (Vec::new(), errors);
         }
@@ -412,14 +440,23 @@ pub fn run(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String
     }
     let mut done = Vec::new();
     for (from, tmp, to) in parked {
-        let ok = std::fs::symlink_metadata(&to).is_err() && std::fs::rename(&tmp, &to).is_ok();
-        if ok {
-            done.push((from, to));
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let why = if std::fs::symlink_metadata(&to).is_ok() {
+            "that name is taken".to_owned()
         } else {
-            let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            errors.push(format!("{name}: couldn't take this name"));
-            let _ = std::fs::rename(&tmp, &from);
-        }
+            match std::fs::rename(&tmp, &to) {
+                Ok(()) => {
+                    done.push((from, to));
+                    continue;
+                }
+                Err(e) => e.to_string(),
+            }
+        };
+        let kept = (tmp != from).then(|| put_back(&tmp, &from)).flatten();
+        errors.push(match kept {
+            Some(p) => format!("{} couldn't be renamed to {} ({why}); it's called {} now", name(&from), name(&to), name(&p)),
+            None => format!("{} couldn't be renamed to {} ({why})", name(&from), name(&to)),
+        });
     }
     (done, errors)
 }
@@ -542,7 +579,7 @@ mod tests {
         let r = Rules { case: Case::Upper, ..Default::default() };
         let f = Finder::new(&r).unwrap();
         let rows = plan(&items(&["a.txt"]), None, &r, &f, &|p| p == Path::new("/d/A.txt"));
-        assert!(rows[0].problem.is_none());
+        assert_eq!(rows[0].problem.is_none(), cfg!(windows), "where case matters it's another file, and taken");
     }
 
     #[test]
@@ -565,6 +602,19 @@ mod tests {
         assert_eq!(done.len(), 2);
         assert_eq!(std::fs::read_to_string(dir.join("a")).unwrap(), "B");
         assert_eq!(std::fs::read_to_string(dir.join("b")).unwrap(), "A");
+        // Case only, and a plain rename that needs no detour.
+        let (done, errs) = run(&[(dir.join("a"), dir.join("A")), (dir.join("b"), dir.join("c"))]);
+        assert!(errs.is_empty() && done.len() == 2, "{errs:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("A")).unwrap(), "B");
+        // A chain whose last link fails (its name is taken): x is y by then, so y must not be put back over it.
+        std::fs::write(dir.join("x"), "X").unwrap();
+        std::fs::write(dir.join("y"), "Y").unwrap();
+        std::fs::write(dir.join("z"), "Z").unwrap();
+        let (done, errs) = run(&[(dir.join("x"), dir.join("y")), (dir.join("y"), dir.join("z"))]);
+        assert_eq!((done.len(), errs.len()), (1, 1));
+        assert_eq!(std::fs::read_to_string(dir.join("y")).unwrap(), "X");
+        assert_eq!(std::fs::read_to_string(dir.join("z")).unwrap(), "Z");
+        assert_eq!(std::fs::read_to_string(dir.join("y (2)")).unwrap(), "Y");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

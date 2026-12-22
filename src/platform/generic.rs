@@ -348,6 +348,23 @@ pub fn pick_picture(title: &str, start_dir: Option<&Path>) -> Result<Option<Path
 /// Windows only: tells egui the left button came up after a drag out (see windows_impl.rs).
 pub fn release_stuck_left_button(_hwnd: isize, _x: i32, _y: i32) {}
 
+/// Free space on the drive holding `path`.
+pub fn free_space(path: &Path) -> Option<u64> {
+    super::linux::space(path).map(|(_, free)| free)
+}
+
+/// Copy engine: gives a folder it made the permissions and date of the one it came from.
+pub fn set_folder_like(dir: &Path, md: &std::fs::Metadata) {
+    if let Ok(t) = md.modified() {
+        let _ = set_folder_time(dir, t);
+    }
+    let _ = std::fs::set_permissions(dir, md.permissions());
+}
+
+pub fn set_folder_time(dir: &Path, t: std::time::SystemTime) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.set_times(std::fs::FileTimes::new().set_modified(t))
+}
+
 /// Whether the drive holding `path` is an SSD: the kernel's `rotational` flag of the disk behind it
 /// (/sys/dev/block/MAJOR:MINOR, or its parent disk for a partition). None when it can't tell (btrfs, LVM...).
 pub fn is_ssd(path: &Path) -> Option<bool> {

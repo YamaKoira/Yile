@@ -115,7 +115,17 @@ impl SidebarCfg {
     }
 
     pub fn load(places: &[Place], bookmarks: &[Bookmark]) -> Self {
-        let mut cfg: SidebarCfg = config::read_json("sidebar.json").filter(|c: &SidebarCfg| !c.sections.is_empty()).unwrap_or_else(|| Self::defaults(places, bookmarks));
+        Self::reload().unwrap_or_else(|| Self::defaults(places, bookmarks).complete())
+    }
+
+    /// The saved sidebar, or None when there isn't one that can be read right now.
+    pub fn reload() -> Option<Self> {
+        config::read_json("sidebar.json").filter(|c: &SidebarCfg| !c.sections.is_empty()).map(Self::complete)
+    }
+
+    /// Adds what every sidebar has (the drives; once, the trash).
+    fn complete(self) -> Self {
+        let mut cfg = self;
         if !cfg.sections.iter().any(|s| s.kind == SectionKind::Drives) {
             cfg.sections.push(Section { id: cfg.next_id.max(100), title: "Drives".into(), kind: SectionKind::Drives, collapsed: false, items: Vec::new(), color: None });
             cfg.next_id = cfg.next_id.max(100) + 1;

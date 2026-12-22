@@ -1,4 +1,4 @@
-use super::naming::unique_path;
+use super::naming::{fold, same_dir, unique_path};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -86,8 +86,13 @@ pub struct OpResult {
     pub trashed_originals: Vec<PathBuf>,
 }
 
-fn is_inside(dir: &Path, folder: &Path) -> bool {
-    dir.starts_with(folder)
+/// `dir` is `folder` or somewhere below it.
+pub fn is_inside(dir: &Path, folder: &Path) -> bool {
+    if fold(dir).starts_with(fold(folder)) {
+        return true;
+    }
+    // The same place spelled another way (a link in the path).
+    matches!((fs::canonicalize(dir), fs::canonicalize(folder)), (Ok(d), Ok(f)) if d.starts_with(&f))
 }
 
 pub fn copy_item(src: &Path, dest_dir: &Path) -> io::Result<PathBuf> {
@@ -102,6 +107,11 @@ pub fn copy_item(src: &Path, dest_dir: &Path) -> io::Result<PathBuf> {
 }
 
 fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    // Links are copied as links: following them would copy what they point to, endlessly if that's a folder above.
+    #[cfg(unix)]
+    if fs::symlink_metadata(src)?.file_type().is_symlink() {
+        return std::os::unix::fs::symlink(fs::read_link(src)?, dst);
+    }
     if src.is_dir() {
         fs::create_dir(dst)?;
         for entry in fs::read_dir(src)? {
@@ -115,7 +125,7 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 pub fn move_item(src: &Path, dest_dir: &Path) -> io::Result<PathBuf> {
-    if src.parent() == Some(dest_dir) {
+    if src.parent().is_some_and(|p| same_dir(p, dest_dir)) {
         return Ok(src.to_path_buf());
     }
     let name = src.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "item has no name"))?;
@@ -135,13 +145,20 @@ pub fn move_item(src: &Path, dest_dir: &Path) -> io::Result<PathBuf> {
 /// Moves everything from `src` into `dst` and removes `src`. Where both have a folder of the same name the folders are
 /// merged too; where both have a file of the same name the incoming one is kept under a free name ("name (2)").
 pub fn merge_dirs(src: &Path, dst: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
+    // A folder merged into itself ("Photos" and "photos" are one folder on Windows) would only rename everything in it.
+    if same_dir(src, dst) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "That's the same folder."));
+    }
+    // A link to a folder is moved as the link it is, never emptied into the other folder.
+    let real_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+    // Listed first, moved after: entries that appear under a new name meanwhile aren't gone through again.
+    let entries: Vec<_> = fs::read_dir(src)?.collect::<io::Result<_>>()?;
+    for entry in entries {
         let from = entry.path();
         let to = dst.join(entry.file_name());
-        if !to.exists() {
+        if fs::symlink_metadata(&to).is_err() {
             fs::rename(&from, &to)?;
-        } else if from.is_dir() && to.is_dir() {
+        } else if real_dir(&from) && real_dir(&to) {
             merge_dirs(&from, &to)?;
         } else {
             let alt = unique_path(dst, &entry.file_name().to_string_lossy(), from.is_dir());
@@ -236,6 +253,32 @@ mod tests {
         assert_eq!(fs::read(root.join("b/same.txt")).unwrap(), b"from b");
         assert_eq!(fs::read(root.join("b/same (2).txt")).unwrap(), b"from a");
         assert!(root.join("b/only_a.txt").exists() && root.join("b/sub/deep.txt").exists() && root.join("b/sub/other.txt").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_followed() {
+        use std::os::unix::fs::symlink;
+        let root = temp("links");
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b/link")).unwrap();
+        fs::create_dir_all(root.join("elsewhere")).unwrap();
+        fs::write(root.join("elsewhere/precious.txt"), b"p").unwrap();
+        // Merging: b already has a folder where a has a link to somewhere else. The somewhere else stays as it is.
+        symlink(root.join("elsewhere"), root.join("a/link")).unwrap();
+        merge_dirs(&root.join("a"), &root.join("b")).unwrap();
+        assert!(root.join("elsewhere/precious.txt").exists());
+        assert!(fs::symlink_metadata(root.join("b/link (2)")).unwrap().file_type().is_symlink());
+        // Merging a folder into itself changes nothing.
+        fs::write(root.join("b/x.txt"), b"x").unwrap();
+        assert!(merge_dirs(&root.join("b"), &root.join("b")).is_err());
+        assert!(root.join("b/x.txt").exists() && !root.join("b/x (2).txt").exists());
+        // Copying a folder with a link to itself inside ends.
+        fs::create_dir_all(root.join("loop")).unwrap();
+        symlink(root.join("loop"), root.join("loop/self")).unwrap();
+        let copy = copy_item(&root.join("loop"), &root.join("b")).unwrap();
+        assert!(fs::symlink_metadata(copy.join("self")).unwrap().file_type().is_symlink());
         fs::remove_dir_all(&root).unwrap();
     }
 

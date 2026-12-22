@@ -243,6 +243,6 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        config::read_json("settings.json").unwrap_or_default()
+        config::read_json_lenient("settings.json").unwrap_or_default()
     }
 }
