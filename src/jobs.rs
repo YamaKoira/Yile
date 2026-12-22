@@ -21,8 +21,6 @@ pub const SHOW_AFTER: Duration = Duration::from_millis(1500);
 const CHECK_FOR: Duration = Duration::from_secs(2);
 /// ...and the button stays this long, so what just finished can still be looked at.
 const LINGER: Duration = Duration::from_secs(60);
-/// Finished jobs kept in the window (this session only).
-const KEEP_FINISHED: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum JobKind {
@@ -159,8 +157,8 @@ impl Job {
     /// The title in three parts: before the name, the name (or "3 items"), after it. Only the name gets shortened
     /// when the window is too narrow.
     pub fn title_parts(&self) -> (String, String, String) {
-        // A cancelled one keeps its "-ing" title (the line under it says it was cancelled).
-        let going = self.running() || self.end.as_ref().is_some_and(|e| e.cancelled);
+        // A cancelled one, or one with problems, keeps its "-ing" title ("Copied" would promise too much).
+        let going = self.running() || self.failed() || self.end.as_ref().is_some_and(|e| e.cancelled);
         let verb = match (self.kind, going) {
             (JobKind::Copy, true) => "Copying",
             (JobKind::Copy, false) => "Copied",
@@ -260,9 +258,20 @@ pub struct Jobs {
     popped: HashSet<u64>,
     /// The window opened by itself (for conflicts): it closes again once they're answered.
     auto_opened: bool,
+    /// Finished jobs kept in the window (this session only): Settings > File operations.
+    keep: usize,
 }
 
 impl Jobs {
+    /// (Once per frame.) Fewer than before: the oldest finished ones go.
+    pub fn set_keep(&mut self, n: usize) {
+        let n = n.clamp(*crate::settings::Settings::JOBS_KEEP.start(), *crate::settings::Settings::JOBS_KEEP.end());
+        if n != self.keep {
+            self.keep = n;
+            self.trim();
+        }
+    }
+
     pub fn add(&mut self, kind: JobKind, progress: Arc<Progress>, ask: Arc<Ask>, sources: &[PathBuf], dest: Option<PathBuf>) -> u64 {
         self.next_id += 1;
         let what = match sources {
@@ -299,7 +308,7 @@ impl Jobs {
     /// Running jobs plus the last few finished ones.
     fn trim(&mut self) {
         let finished = self.list.iter().filter(|j| !j.running()).count();
-        let mut drop = finished.saturating_sub(KEEP_FINISHED);
+        let mut drop = finished.saturating_sub(self.keep.max(*crate::settings::Settings::JOBS_KEEP.start()));
         self.list.retain(|j| {
             if drop > 0 && !j.running() {
                 drop -= 1;
@@ -334,7 +343,11 @@ impl Jobs {
     /// For the bottom bar: the last one that ended ("Copied 3 items to Pictures").
     pub fn last_finished_title(&self) -> Option<String> {
         self.list.iter().filter(|j| !j.running()).max_by_key(|j| j.ended).map(|j| {
-            if j.end.as_ref().is_some_and(|e| e.cancelled) { format!("{} (cancelled)", j.title()) } else { j.title() }
+            match &j.end {
+                Some(e) if e.cancelled => format!("{} (cancelled)", j.title()),
+                Some(e) if !e.errors.is_empty() => format!("{} (with problems)", j.title()),
+                _ => j.title(),
+            }
         })
     }
 
@@ -634,13 +647,18 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_last_five_finished() {
+    fn keeps_as_many_finished_ones_as_asked() {
         let mut jobs = Jobs::default();
+        jobs.set_keep(6);
         let running = jobs.add(JobKind::Copy, Arc::new(Progress::default()), Arc::default(), &[], None);
-        for _ in 0..8 {
+        for _ in 0..9 {
             let id = jobs.add(JobKind::Copy, Arc::new(Progress::default()), Arc::default(), &[], None);
             jobs.finish(id, JobEnd { text: String::new(), cancelled: false, errors: vec![] });
         }
+        assert_eq!(jobs.list.len(), 7);
+        assert!(jobs.list.iter().any(|j| j.id == running && j.running()));
+        // Turned down: the oldest finished ones go at once, the running one stays; never fewer than the setting allows.
+        jobs.set_keep(1);
         assert_eq!(jobs.list.len(), 6);
         assert!(jobs.list.iter().any(|j| j.id == running && j.running()));
         assert_eq!(format_secs(83.0), "1 min 23 s");

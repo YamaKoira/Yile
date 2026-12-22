@@ -37,11 +37,13 @@ What it is:
   and can open in a view of their own.
 - A Home folder of your own choosing (mine isn't the Windows user folder).
 - The window comes back at its last size and place on screen, or centered if you prefer.
+- Settings slide in beside your files, so you see what each one does. Ctrl+F finds one by name, and resting the pointer on
+  one explains it.
 
 **Files**
 - Copy, move, rename and delete go through Windows' own file operations: the same progress window, conflict prompts
   and long-path handling as Explorer.
-- Experimental (Settings → Experimental): Yile's own copy engine. Same-drive moves are instant renames, files arrive
+- Experimental (Settings > File operations): Yile's own copy engine. Same-drive moves are instant renames, files arrive
   as `name.ycopy-part` and only get their real name when complete, copies to one drive take turns, and a jobs button
   (Nautilus style) shows progress, speed and time left with Pause and Cancel. Names that already exist are asked
   about in the jobs window, both files side by side (Keep both / Replace / Skip); identical files are skipped by

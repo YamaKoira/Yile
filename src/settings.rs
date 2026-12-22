@@ -184,6 +184,8 @@ pub struct Settings {
     pub replace_to_trash: bool,
     /// Copy engine: the jobs button is always in the toolbar (otherwise only while something runs or just ran).
     pub jobs_always_show: bool,
+    /// Copy engine: how many finished file operations the jobs window keeps.
+    pub jobs_keep: usize,
     /// Copy engine, "minimal": file operations show in the bottom bar (text + thin progress line) instead of a
     /// toolbar button, and finished copies / moves are noted there instead of as notifications.
     pub jobs_in_status_bar: bool,
@@ -236,12 +238,16 @@ impl Default for Settings {
             jobs_auto_show: true,
             replace_to_trash: true,
             jobs_always_show: false,
+            jobs_keep: 15,
             jobs_in_status_bar: false,
         }
     }
 }
 
 impl Settings {
+    /// What `jobs_keep` can be.
+    pub const JOBS_KEEP: std::ops::RangeInclusive<usize> = 5..=50;
+
     pub fn load() -> Self {
         config::read_json_lenient("settings.json").unwrap_or_default()
     }

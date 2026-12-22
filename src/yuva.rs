@@ -15,7 +15,7 @@ pub fn is_audio(path: &Path) -> bool {
         .is_some_and(|e| AUDIO_EXTENSIONS.iter().any(|a| a.eq_ignore_ascii_case(e)))
 }
 
-/// Settings > Yuva (blank: where install.bat puts it, then PATH).
+/// Settings > Programs > Yuva (blank: where install.bat puts it, then PATH).
 pub fn find(setting: &str) -> Option<PathBuf> {
     let setting = setting.trim().trim_matches('"');
     if !setting.is_empty() {
@@ -43,7 +43,7 @@ pub fn find(setting: &str) -> Option<PathBuf> {
 /// Start Yuva with the songs (or folders of songs): play them now, or add them to the end of the queue.
 pub fn send(setting: &str, paths: &[PathBuf], queue: bool) -> Result<(), String> {
     let Some(exe) = find(setting) else {
-        return Err("Yuva wasn't found. Set where yuva.exe is in Settings > Yuva.".into());
+        return Err("Yuva wasn't found. Set where yuva.exe is in Settings > Programs.".into());
     };
     let mut command = std::process::Command::new(&exe);
     // Music mode whatever the paths are: folders mean the songs in them (Yuva looks inside).

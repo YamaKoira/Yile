@@ -23,6 +23,7 @@ pub struct BarState<'a> {
     pub split: bool,
     pub templates: &'a [(String, std::path::PathBuf)],
     pub in_trash: bool,
+    pub settings_open: bool,
     /// Split view: the other pane (its path gets its own bar) and which pane is active (0 = left).
     pub other: Option<&'a Pane>,
     pub active_index: usize,
@@ -171,7 +172,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         } else if icon_button_id(ui, egui::Id::new("yile_tb_split"), Glyph::Split, "Split view (F3)", true, st.split).clicked() {
             cmds.push(Cmd::ToggleSplit);
         }
-        if icon_button_id(ui, egui::Id::new("yile_tb_gear"), Glyph::Gear, "Settings", true, false).clicked() {
+        if icon_button_id(ui, egui::Id::new("yile_tb_gear"), Glyph::Gear, "Settings", true, st.settings_open).clicked() {
             cmds.push(Cmd::OpenSettings);
         }
     });

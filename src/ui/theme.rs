@@ -33,6 +33,9 @@ pub fn border(v: &Visuals) -> Color32 {
 
 pub fn apply(ctx: &Context, theme: Theme) {
     let dark = theme == Theme::Dark;
+    // egui follows Windows' light / dark setting by itself, and what's set below only counts for the theme that's on:
+    // with Windows on light, Yile came up in egui's own light look whatever its settings said.
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     let mut v = if dark { Visuals::dark() } else { Visuals::light() };
     let rgb = Color32::from_rgb;
     let (bg, panel, panel2, line) = if dark {

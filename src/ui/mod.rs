@@ -8,6 +8,7 @@ pub mod menus;
 pub mod pane_view;
 pub mod pathcomplete;
 pub mod rename_dlg;
+pub mod settings_panel;
 pub mod sidebar;
 pub mod status;
 pub mod tabs;
@@ -50,6 +51,7 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         });
     }
 
+    app.jobs.set_keep(app.settings.jobs_keep);
     let jobs_state = app.jobs.tick(app.settings.jobs_always_show && app.settings.copy_engine);
     if jobs_state != crate::jobs::ButtonState::Hidden && app.jobs.any_running() || matches!(jobs_state, crate::jobs::ButtonState::Done) {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -60,7 +62,7 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
     // "Minimal": the jobs live in the bottom bar, not the toolbar.
     let jobs_in_bar = app.settings.copy_engine && app.settings.jobs_in_status_bar;
     let toolbar_jobs_t = if jobs_in_bar { 0.0 } else { jobs_t };
-    egui::Panel::top("toolbar").exact_size(46.0).show(root, |ui| {
+    let toolbar = egui::Panel::top("toolbar").exact_size(46.0).show(root, |ui| {
         let split = app.ws.tab().panes.len() > 1;
         let in_trash = crate::trash::is_trash_dir(&app.ws.pane().dir);
         let divider_x = (app.pane_rects.len() == 2).then(|| (app.pane_rects[0].right() + app.pane_rects[1].left()) / 2.0);
@@ -72,11 +74,11 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             (true, _) => (&mut right[0], left.first()),
             _ => (&mut left[0], None),
         };
-        let st = toolbar::BarState { drives: &drive_points, path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, other, active_index, divider_x, jobs: jobs_state, jobs_open, jobs_t: toolbar_jobs_t, jobs_done_for };
+        let st = toolbar::BarState { drives: &drive_points, path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, settings_open: app.show_settings, other, active_index, divider_x, jobs: jobs_state, jobs_open, jobs_t: toolbar_jobs_t, jobs_done_for };
         toolbar::show(ui, pane, st, cmds, &mut app.drag);
     });
 
-    egui::Panel::bottom("status").exact_size(26.0).show(root, |ui| {
+    let status = egui::Panel::bottom("status").exact_size(26.0).show(root, |ui| {
         let engine_jobs = app.jobs.list.iter().filter(|j| j.running()).count();
         let now = ctx.input(|i| i.time);
         let readout = jobs_in_bar.then(|| jobs_view::BarReadout {
@@ -89,6 +91,7 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         });
         status::show(ui, app.ws.pane(), &app.drives, app.ops_running.saturating_sub(engine_jobs), &app.shreds, readout, cmds);
     });
+    app.between_bars = Rect::from_min_max(toolbar.response.rect.left_bottom(), status.response.rect.right_top());
 
     let side = egui::Panel::left("sidebar").resizable(true).default_size(app.sidebar_width).size_range(160.0..=420.0).frame(Frame::NONE.fill(v.panel_fill)).show(root, |ui| {
         let current = app.ws.pane().dir.clone();

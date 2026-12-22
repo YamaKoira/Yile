@@ -33,7 +33,7 @@ pub fn is_text(path: &Path) -> bool {
         .is_some_and(|e| TEXT_EXTENSIONS.iter().any(|t| t.eq_ignore_ascii_case(e)))
 }
 
-/// Settings > Text editor (blank: Notepad on Windows; on Linux $VISUAL, else the default app).
+/// Settings > Programs > Text editor (blank: Notepad on Windows; on Linux $VISUAL, else the default app).
 pub fn editor(setting: &str) -> PathBuf {
     let setting = setting.trim().trim_matches('"');
     if !setting.is_empty() {
@@ -55,7 +55,7 @@ pub fn open(setting: &str, paths: &[PathBuf]) -> Result<(), String> {
         let mut child = std::process::Command::new(&exe)
             .arg(path)
             .spawn()
-            .map_err(|e| format!("Couldn't start the text editor ({}): {e}. Set one in Settings > Text editor.", exe.display()))?;
+            .map_err(|e| format!("Couldn't start the text editor ({}): {e}. Set one in Settings > Programs.", exe.display()))?;
         // Reap it when it closes, so nothing is left behind.
         std::thread::spawn(move || {
             let _ = child.wait();

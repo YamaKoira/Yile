@@ -5,7 +5,11 @@ use crate::{
     files::engine::Resolution,
     jobs::{format_secs, ButtonState, Job, JobKind, Jobs},
     progress::phase,
-    ui::{glyphs::Glyph, theme, util::format_size, widgets::icon_button_id},
+    ui::{
+        glyphs::{self, Glyph},
+        theme,
+        util::format_size,
+    },
 };
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Order, Rect, RichText, Sense, Shape, Stroke, Ui};
 use std::{f32::consts::TAU, sync::atomic::Ordering};
@@ -115,7 +119,7 @@ pub fn button(ui: &mut Ui, state: ButtonState, t: f32, done_for: f32, open: bool
     }
 }
 
-/// What the bottom bar needs for its file-operations readout ("minimal" jobs, Settings → Experimental).
+/// What the bottom bar needs for its file-operations readout ("minimal" jobs, Settings > File operations).
 pub struct BarReadout<'a> {
     pub jobs: &'a Jobs,
     pub state: ButtonState,
@@ -148,7 +152,7 @@ pub fn bar_readout(ui: &mut Ui, r: BarReadout, cmds: &mut Vec<Cmd>) {
                 } else {
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(NOTE_FOR - age));
                 }
-                (note.to_owned(), v.weak_text_color(), None, false, (1.0 - (age - NOTE_FOR).max(0.0) / NOTE_FADE).clamp(0.0, 1.0))
+                (note.to_owned(), v.weak_text_color(), None, true, (1.0 - (age - NOTE_FOR).max(0.0) / NOTE_FADE).clamp(0.0, 1.0))
             }
             _ => return,
         },
@@ -230,7 +234,8 @@ fn arc(p: &egui::Painter, c: egui::Pos2, r: f32, a0: f32, a1: f32, stroke: Strok
     p.add(Shape::line(pts, stroke));
 }
 
-/// The jobs window under the button: running jobs, then the last few finished ones.
+/// The jobs window under the button (or over the bottom bar): running jobs and the last finished ones, one line each,
+/// newest first. How many finished ones it keeps is a setting.
 pub fn window(ctx: &egui::Context, jobs: &mut Jobs, mut thumbs: Option<&mut crate::thumbs::Thumbs>, cmds: &mut Vec<Cmd>) {
     // Drops down and fades in when it opens; fades back up when it closes.
     let t = ctx.animate_bool_with_time(egui::Id::new("yile_jobs_window_anim"), jobs.open, 0.16);
@@ -245,9 +250,9 @@ pub fn window(ctx: &egui::Context, jobs: &mut Jobs, mut thumbs: Option<&mut crat
         return;
     };
     let eased = 1.0 - (1.0 - t).powi(3);
-    const W: f32 = 400.0;
     let screen = ctx.content_rect();
-    let x = (anchor.right() - W).clamp(screen.left() + 8.0, (screen.right() - W - 8.0).max(screen.left() + 8.0));
+    let w = 460.0_f32.min(screen.width() - 16.0);
+    let x = (anchor.right() - w).clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0));
     // From the bottom bar ("minimal" jobs) it comes up from below instead of dropping down.
     let up = anchor.center().y > screen.center().y;
     let room = if up { anchor.top() - screen.top() } else { screen.bottom() - anchor.bottom() };
@@ -261,35 +266,31 @@ pub fn window(ctx: &egui::Context, jobs: &mut Jobs, mut thumbs: Option<&mut crat
         .interactable(jobs.open)
         .show(ctx, |ui| {
         ui.multiply_opacity(eased);
-        Frame::popup(ui.style()).inner_margin(10.0).show(ui, |ui| {
-            ui.set_width(W - 20.0);
-            ui.set_max_height((room - 40.0).max(200.0));
+        Frame::popup(ui.style()).inner_margin(6.0).show(ui, |ui| {
+            ui.set_width(w - 12.0);
+            ui.set_max_height((room - 24.0).max(160.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // The top line: what this is, and the brush.
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+            let weak = ui.visuals().weak_text_color();
+            let title = if jobs.list.is_empty() { "No file operations in this window yet" } else { "File operations" };
+            ui.painter().text(pos2(head.left() + 6.0, head.center().y), Align2::LEFT_CENTER, title, FontId::proportional(12.0), weak);
+            if jobs.list.iter().any(|j| !j.running()) && small_button(ui, button_at(head, 0), egui::Id::new("jobs_clear"), Glyph::Brush, "Clear finished").clicked() {
+                clear = true;
+            }
             if jobs.list.is_empty() {
-                ui.label(RichText::new("No file operations in this window yet.").weak());
                 return;
             }
-            egui::ScrollArea::vertical().max_height((room - 90.0).max(160.0)).show(ui, |ui| {
-                let n = jobs.list.len();
+            egui::ScrollArea::vertical().max_height((room - ROW_H - 32.0).max(120.0)).show(ui, |ui| {
                 // Newest first.
-                for (i, job) in jobs.list.iter().rev().enumerate() {
+                for job in jobs.list.iter().rev() {
                     ui.push_id(job.id, |ui| {
                         if let Some(id) = job_row(ui, job, &mut thumbs, cmds) {
                             remove = Some(id);
                         }
                     });
-                    if i + 1 < n {
-                        ui.separator();
-                    }
                 }
             });
-            if jobs.list.iter().any(|j| !j.running()) {
-                ui.add_space(4.0);
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button_id(ui, egui::Id::new("jobs_clear"), Glyph::Brush, "Clear finished", true, false).clicked() {
-                        clear = true;
-                    }
-                });
-            }
         });
     });
     if let Some(id) = remove {
@@ -308,144 +309,243 @@ pub fn window(ctx: &egui::Context, jobs: &mut Jobs, mut thumbs: Option<&mut crat
     }
 }
 
-/// One job. Returns its id when its ✕ (remove from the list) was clicked.
-fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumbs>, cmds: &mut Vec<Cmd>) -> Option<u64> {
+/// One line of the list.
+const ROW_H: f32 = 23.0;
+/// Its text size.
+const TITLE: f32 = 13.5;
+/// A small button in it.
+const SMALL: f32 = 22.0;
+
+/// Where the `n`th small button from the right goes in a line.
+fn button_at(row: Rect, n: usize) -> Rect {
+    Rect::from_center_size(pos2(row.right() - 2.0 - SMALL * (n as f32 + 0.5), row.center().y), vec2(SMALL, SMALL))
+}
+
+fn small_button(ui: &Ui, rect: Rect, id: egui::Id, g: Glyph, tip: &str) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, theme::hover_fill(ui.visuals()));
+    }
+    glyphs::paint(ui.painter(), rect.shrink(3.5), g, ui.visuals().text_color());
+    resp.on_hover_text(tip)
+}
+
+/// What a running job says at the end of its line, how far its progress line is (None: can't tell), and the colour.
+fn running_state(ui: &Ui, job: &Job) -> (String, Option<f32>, Option<Color32>) {
     let p = &job.progress;
-    let mut removed = None;
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if job.running() {
-                if icon_button_id(ui, egui::Id::new(("job_cancel", job.id)), Glyph::Close, "Cancel (what's already done stays)", !p.cancelled(), false).clicked() {
-                    p.cancel.store(true, Ordering::Relaxed);
-                    p.paused.store(false, Ordering::Relaxed);
-                }
-                let paused = p.paused.load(Ordering::Relaxed);
-                if p.phase() == phase::RUNNING && !p.cancelled() && job.kind.pausable() {
-                    let (g, tip) = if paused { (Glyph::Play, "Resume") } else { (Glyph::Pause, "Pause") };
-                    if icon_button_id(ui, egui::Id::new(("job_pause", job.id)), g, tip, true, false).clicked() {
-                        p.paused.store(!paused, Ordering::Relaxed);
-                    }
-                }
-            } else {
-                if icon_button_id(ui, egui::Id::new(("job_remove", job.id)), Glyph::Close, "Remove from the list", true, false).clicked() {
-                    removed = Some(job.id);
-                }
-                if let Some(d) = &job.dest {
-                    if icon_button_id(ui, egui::Id::new(("job_open", job.id)), Glyph::Folder, "Open folder", true, false).clicked() {
-                        cmds.push(Cmd::Navigate(d.clone()));
-                        cmds.push(Cmd::ToggleJobs);
-                    }
-                }
-            }
-            // The title gets what's left of the row (the buttons come first, so a long name never runs under them).
-            let (verb, name, tail) = job.title_parts();
-            let w = ui.available_width();
-            let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-            title_text(ui, rect, &verb, &name, &tail);
-            resp.on_hover_text(format!("{verb}{name}{tail}\n{}", job.dest.as_deref().map(|d| d.display().to_string()).unwrap_or_default()));
-        });
-    });
-    if job.remote.is_some() {
-        let text = if job.running() { "From a closed Yile window, finishing in the background" } else { "From a closed Yile window" };
-        ui.label(RichText::new(text).small().weak());
+    let (done, total) = (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
+    let f = p.fraction();
+    let speed = || job.speed().map(|sp| format!("  ·  {}/s", format_size(sp as u64))).unwrap_or_default();
+    let left = || job.seconds_left().map(|s| format!("  ·  {}", format_secs(s))).unwrap_or_default();
+    match p.phase() {
+        _ if p.cancelled() => ("Cancelling…".into(), Some(f), None),
+        phase::PLANNING => match p.items_total.load(Ordering::Relaxed) {
+            0 => ("Looking…".into(), None, None),
+            n => (format!("Looking…  {n} files, {}", format_size(total)), None, None),
+        },
+        phase::COMPARING => (format!("Checking what's there  ·  {:.0}%", f * 100.0), Some(f), None),
+        phase::QUEUED => ("Waiting for the drive".into(), None, None),
+        phase::CONFLICTS => ("Waiting for you".into(), Some(1.0), Some(attention_color())),
+        // (A download's size isn't known beforehand.)
+        _ if job.kind == JobKind::Download => (format!("{}{}", format_size(done), speed()), None, None),
+        _ if p.paused.load(Ordering::Relaxed) => (format!("Paused  ·  {:.0}%", f * 100.0), Some(f), Some(ui.visuals().weak_text_color())),
+        _ if job.kind == JobKind::Shred => (format!("{:.0}%{}", f * 100.0, left()), Some(f), None),
+        _ => (format!("{:.0}%{}{}", f * 100.0, speed(), left()), Some(f), None),
+    }
+}
+
+/// Everything about a job that its line has no room for.
+fn details(job: &Job) -> String {
+    let p = &job.progress;
+    let mut out = job.title();
+    if let Some(d) = &job.dest {
+        out.push_str(&format!("\n{}", d.display()));
     }
     if job.running() {
-        let (done, total) = (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
-        let f = p.fraction();
-        let paused = p.paused.load(Ordering::Relaxed);
-        let (line, bar) = match p.phase() {
-            phase::PLANNING => {
-                let n = p.items_total.load(Ordering::Relaxed);
-                (if n == 0 { "Looking at the files…".to_owned() } else { format!("Looking at the files… {n} so far ({})", format_size(total)) }, None)
-            }
-            phase::COMPARING => (format!("Checking files that are already there: {:.0}%", f * 100.0), Some(f)),
-            phase::QUEUED => ("Waiting for another copy to the same drive to finish".to_owned(), None),
-            phase::CONFLICTS => {
-                let n = job.ask.inner.lock().map(|g| g.conflicts.len()).unwrap_or(0);
-                (if n == 1 { "Waiting for you: 1 name already exists".to_owned() } else { format!("Waiting for you: {n} names already exist") }, None)
-            }
-            _ if p.cancelled() => ("Cancelling…".to_owned(), Some(f)),
-            _ if job.kind == JobKind::Download => {
-                // The size isn't known beforehand: bytes so far and the speed.
-                let mut line = format!("{} so far", format_size(done));
-                if let Some(sp) = job.speed() {
-                    line.push_str(&format!("  ·  {}/s", format_size(sp as u64)));
-                }
-                (line, None)
-            }
-            _ if job.kind == JobKind::Shred => {
-                let mut line = format!("{:.0}%", f * 100.0);
-                if let Some(left) = job.seconds_left() {
-                    line.push_str(&format!("  ·  {} left", format_secs(left)));
-                }
-                (line, Some(f))
-            }
-            _ => {
-                let items = format!("{} of {} files", p.items_done.load(Ordering::Relaxed), p.items_total.load(Ordering::Relaxed));
-                let mut line = format!("{} of {}  ·  {items}", format_size(done), format_size(total));
-                if paused {
-                    line.push_str("  ·  Paused");
-                } else if let Some(sp) = job.speed() {
-                    line.push_str(&format!("  ·  {}/s", format_size(sp as u64)));
-                    if let Some(left) = job.seconds_left() {
-                        line.push_str(&format!("  ·  {} left", format_secs(left)));
-                    }
-                }
-                (line, Some(f))
-            }
-        };
-        match bar {
-            Some(f) => {
-                let mut pb = egui::ProgressBar::new(f).desired_height(6.0);
-                if paused {
-                    pb = pb.fill(ui.visuals().weak_text_color());
-                }
-                ui.add(pb);
-            }
-            None => {
-                ui.add(egui::ProgressBar::new(0.0).desired_height(6.0).animate(p.phase() != phase::CONFLICTS));
-            }
-        }
-        let col = if p.phase() == phase::CONFLICTS { attention_color() } else { ui.visuals().weak_text_color() };
-        ui.label(RichText::new(line).small().color(col));
-        if p.phase() == phase::CONFLICTS {
-            conflict_card(ui, job, thumbs);
+        if job.kind.pausable() && p.total.load(Ordering::Relaxed) > 0 {
+            out.push_str(&format!(
+                "\n{} of {}  ·  {} of {} files",
+                format_size(p.done.load(Ordering::Relaxed)),
+                format_size(p.total.load(Ordering::Relaxed)),
+                p.items_done.load(Ordering::Relaxed),
+                p.items_total.load(Ordering::Relaxed)
+            ));
         }
         let current = p.current.lock().map(|c| c.clone()).unwrap_or_default();
-        if !current.is_empty() && p.phase() == phase::RUNNING && job.kind.pausable() {
-            let weak = ui.visuals().weak_text_color();
-            name_line(ui, &current, FontId::proportional(11.5), weak);
+        if !current.is_empty() && p.phase() == phase::RUNNING {
+            out.push_str(&format!("\n{current}"));
         }
     } else if let Some(end) = &job.end {
-        let col = if !end.errors.is_empty() {
-            fail_color()
-        } else if end.cancelled {
-            attention_color()
-        } else {
-            ui.visuals().weak_text_color()
-        };
         let took = job.ended.map(|e| e.duration_since(job.started).as_secs_f64()).unwrap_or(0.0);
-        let mut line = end.text.clone();
-        if end.errors.is_empty() && !end.cancelled {
-            // "Copied 3 item(s)  ·  1 skipped" -> "Done in 12 s  ·  1 skipped" (the title already says what).
-            let rest = line.split_once("  ·  ").map(|(_, r)| format!("  ·  {r}")).unwrap_or_default();
-            line = if took >= 1.0 { format!("Done in {}{rest}", format_secs(took)) } else { format!("Done{rest}") };
-        }
-        ui.label(RichText::new(line).small().color(col));
-        if !end.errors.is_empty() {
-            egui::CollapsingHeader::new(RichText::new(format!("{} problem(s)", end.errors.len())).small()).id_salt("errors").show(ui, |ui| {
-                for (path, why) in end.errors.iter().take(200) {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-                    let line = if name.is_empty() { why.clone() } else { format!("{name}: {why}") };
-                    ui.label(RichText::new(line).small()).on_hover_text(path.display().to_string());
-                }
-                if end.errors.len() > 200 {
-                    ui.label(RichText::new(format!("…and {} more", end.errors.len() - 200)).small().weak());
-                }
-            });
+        if end.cancelled || !end.errors.is_empty() {
+            out.push_str(&format!("\n{}", end.text));
+        } else {
+            if let Some((_, rest)) = end.text.split_once("  ·  ") {
+                out.push_str(&format!("\n{rest}"));
+            }
+            if took >= 1.0 {
+                out.push_str(&format!("\nDone in {}", format_secs(took)));
+            }
         }
     }
+    if job.remote.is_some() {
+        out.push_str(if job.running() { "\nFrom a closed Yile window, finishing in the background" } else { "\nFrom a closed Yile window" });
+    }
+    out
+}
+
+/// One job: a mark, its title, and at the end how it's going or how it went. The buttons of a finished one take that
+/// place while the pointer is on its line. Returns its id when its ✕ (remove from the list) was clicked.
+fn job_row(ui: &mut Ui, job: &Job, thumbs: &mut Option<&mut crate::thumbs::Thumbs>, cmds: &mut Vec<Cmd>) -> Option<u64> {
+    let p = &job.progress;
+    let v = ui.visuals().clone();
+    let accent = theme::accent(v.dark_mode);
+    let mut removed = None;
+    let running = job.running();
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if running { ROW_H + 5.0 } else { ROW_H }), Sense::hover());
+    let line = Rect::from_min_size(row.min, vec2(row.width(), ROW_H));
+    let over = ui.rect_contains_pointer(row);
+    if over {
+        ui.painter().rect_filled(row, 4.0, theme::hover_fill(&v));
+    }
+    let errors = job.end.as_ref().map(|e| e.errors.as_slice()).unwrap_or_default();
+    let cancelled = job.end.as_ref().is_some_and(|e| e.cancelled);
+    let open_id = egui::Id::new(("job_problems", job.id));
+    let mut problems_open = !errors.is_empty() && ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+
+    // The end of the line: text, and its buttons.
+    let (text, col, bar) = if running {
+        let (text, f, col) = running_state(ui, job);
+        (text, col.unwrap_or(v.weak_text_color()), Some((f, col.unwrap_or(accent))))
+    } else if !errors.is_empty() {
+        (if errors.len() == 1 { "1 problem".to_owned() } else { format!("{} problems", errors.len()) }, fail_color(), None)
+    } else if cancelled {
+        ("cancelled".to_owned(), attention_color(), None)
+    } else {
+        // "Copied 3 item(s)  ·  1 skipped" -> "1 skipped" (the title already says what); else how long it took.
+        let rest = job.end.as_ref().and_then(|e| e.text.split_once("  ·  ").map(|(_, r)| r.to_owned()));
+        let took = job.ended.map(|e| e.duration_since(job.started).as_secs_f64()).unwrap_or(0.0);
+        (rest.unwrap_or_else(|| if took >= 1.0 { format_secs(took) } else { String::new() }), v.weak_text_color(), None)
+    };
+    let small = FontId::proportional(12.0);
+    let (verb, name, tail) = job.title_parts();
+    let title_w = ui.painter().layout_no_wrap(format!("{verb}{name}{tail}"), FontId::proportional(TITLE), col).size().x;
+    // A long remark ("1 was already there (identical)") doesn't cut the title short: it gets what's left, and the
+    // tooltip has all of it.
+    let mut text_w = ui.painter().layout_no_wrap(text.clone(), small.clone(), col).size().x;
+    if !running {
+        text_w = text_w.min((line.width() - 24.0 - 10.0 - 6.0 - title_w).max(80.0));
+    }
+    let mut buttons = 0;
+    if running {
+        if !p.cancelled() {
+            if small_button(ui, button_at(line, 0), egui::Id::new(("job_cancel", job.id)), Glyph::Close, "Cancel (what's already done stays)").clicked() {
+                p.cancel.store(true, Ordering::Relaxed);
+                p.paused.store(false, Ordering::Relaxed);
+            }
+            buttons = 1;
+            if p.phase() == phase::RUNNING && job.kind.pausable() {
+                let paused = p.paused.load(Ordering::Relaxed);
+                let (g, tip) = if paused { (Glyph::Play, "Resume") } else { (Glyph::Pause, "Pause") };
+                if small_button(ui, button_at(line, 1), egui::Id::new(("job_pause", job.id)), g, tip).clicked() {
+                    p.paused.store(!paused, Ordering::Relaxed);
+                }
+                buttons = 2;
+            }
+        }
+    } else if over {
+        if small_button(ui, button_at(line, 0), egui::Id::new(("job_remove", job.id)), Glyph::Close, "Remove from the list").clicked() {
+            removed = Some(job.id);
+        }
+        buttons = 1;
+        if let Some(d) = &job.dest {
+            if small_button(ui, button_at(line, 1), egui::Id::new(("job_open", job.id)), Glyph::Folder, "Open folder").clicked() {
+                cmds.push(Cmd::Navigate(d.clone()));
+                cmds.push(Cmd::ToggleJobs);
+            }
+            buttons = 2;
+        }
+    }
+    let end_x = line.right() - 6.0;
+    let buttons_w = buttons as f32 * SMALL;
+    // A finished line's text gives way to its buttons; the title doesn't move.
+    let title_right = if running {
+        let x = end_x - buttons_w - if buttons > 0 { 4.0 } else { 0.0 };
+        ui.painter().text(pos2(x, line.center().y), Align2::RIGHT_CENTER, &text, small, col);
+        x - text_w
+    } else {
+        if !over {
+            crate::ui::util::text_elided(ui.painter(), pos2(end_x - text_w, line.center().y), text_w + 1.0, &text, small, col);
+        }
+        end_x - text_w.max(2.0 * SMALL)
+    };
+
+    // The mark: done, failed, cancelled, or a dot while it runs.
+    let c = pos2(line.left() + 12.0, line.center().y);
+    let painter = ui.painter();
+    if running {
+        painter.circle_filled(c, 3.0, bar.map(|(_, col)| col).unwrap_or(accent));
+    } else if !errors.is_empty() {
+        painter.text(c, Align2::CENTER_CENTER, "!", FontId::proportional(14.0), fail_color());
+    } else if cancelled {
+        painter.line_segment([pos2(c.x - 3.5, c.y), pos2(c.x + 3.5, c.y)], Stroke::new(1.6, attention_color()));
+    } else {
+        painter.add(Shape::line(vec![pos2(c.x - 4.0, c.y + 0.5), pos2(c.x - 1.0, c.y + 3.5), pos2(c.x + 4.5, c.y - 3.0)], Stroke::new(1.6, accent.gamma_multiply(0.8))));
+    }
+    let title = Rect::from_min_max(pos2(line.left() + 24.0, line.top()), pos2(title_right - 10.0, line.bottom()));
+    title_text(ui, title, &verb, &name, &tail);
+    let resp = ui.interact(title, egui::Id::new(("job_title", job.id)), if errors.is_empty() { Sense::hover() } else { Sense::click() });
+    if resp.clicked() {
+        problems_open = !problems_open;
+        ui.data_mut(|d| d.insert_temp(open_id, problems_open));
+    }
+    let more = if errors.is_empty() { "" } else if problems_open { "\n(click: hide the problems)" } else { "\n(click: show the problems)" };
+    resp.on_hover_text(format!("{}{more}", details(job)));
+
+    // The thin progress line under a running one.
+    if let Some((f, col)) = bar {
+        let track = Rect::from_min_max(pos2(line.left() + 24.0, line.bottom()), pos2(line.right() - 6.0, line.bottom() + 2.0));
+        painter_line(ui, track, f, col);
+    }
+    if running && p.phase() == phase::CONFLICTS {
+        ui.add_space(2.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            conflict_card(ui, job, thumbs);
+        });
+        ui.add_space(4.0);
+    }
+    if problems_open {
+        ui.indent("problems", |ui| {
+            for (path, why) in errors.iter().take(200) {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+                let line = if name.is_empty() { why.clone() } else { format!("{name}: {why}") };
+                ui.label(RichText::new(line).small()).on_hover_text(path.display().to_string());
+            }
+            if errors.len() > 200 {
+                ui.label(RichText::new(format!("…and {} more", errors.len() - 200)).small().weak());
+            }
+        });
+        ui.add_space(4.0);
+    }
     removed
+}
+
+/// `f` of the way along `track`; without a known end, a piece of it runs back and forth.
+fn painter_line(ui: &Ui, track: Rect, f: Option<f32>, col: Color32) {
+    let p = ui.painter();
+    p.rect_filled(track, 1.0, ui.visuals().weak_text_color().gamma_multiply(0.25));
+    let (a, b) = match f {
+        Some(f) => (0.0, f.clamp(0.0, 1.0)),
+        None => {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            let t = ui.input(|i| i.time) as f32;
+            let k = 0.5 - 0.5 * (t * 2.2).cos();
+            (k * 0.75, k * 0.75 + 0.25)
+        }
+    };
+    let x = |k: f32| track.left() + track.width() * k;
+    p.rect_filled(Rect::from_min_max(pos2(x(a), track.top()), pos2(x(b), track.bottom())), 1.0, col);
 }
 
 /// The conflict being decided: both files side by side, then Keep both / Replace / Skip.
@@ -547,8 +647,8 @@ fn side(ui: &mut Ui, label: &str, path: &std::path::Path, is_dir: bool, size: u6
 /// "Copying " + name + " to dst" in `rect`: the name is cut (at the end or in the middle, as in Settings) so the
 /// rest stays readable.
 fn title_text(ui: &Ui, rect: Rect, verb: &str, name: &str, tail: &str) {
-    let font = FontId::proportional(14.0);
-    let col = ui.visuals().strong_text_color();
+    let font = FontId::proportional(TITLE);
+    let col = ui.visuals().text_color();
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let width = |t: &str| p.layout_no_wrap(t.to_owned(), font.clone(), col).size().x;
     let (vw, tw) = (width(verb), width(tail));

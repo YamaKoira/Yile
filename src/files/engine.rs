@@ -1,4 +1,4 @@
-//! Yile's own copy engine (Settings → Experimental → "Use Yile's own copy engine").
+//! Yile's own copy engine (Settings > File operations > Copy with).
 //!
 //! A job runs in two steps:
 //! 1. **Plan**: walk what's being copied or moved, add up bytes and files, and find names that already exist in the

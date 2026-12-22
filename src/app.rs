@@ -245,6 +245,9 @@ pub struct YileApp {
     /// The drag just left the window: one frame without the in-window label, then Windows takes over the drag.
     drag_out_armed: bool,
     pub show_settings: bool,
+    pub settings_panel: ui::settings_panel::SettingsPanel,
+    /// The window between the toolbar and the bottom bar (the Settings panel slides in there).
+    pub between_bars: Rect,
     pub ops_running: usize,
     pub pane_rects: Vec<Rect>,
     pub sidebar_width: f32,
@@ -405,6 +408,8 @@ impl YileApp {
             crumb_menu: None,
             drag_out_armed: false,
             show_settings: false,
+            settings_panel: Default::default(),
+            between_bars: Rect::NOTHING,
             ops_running: 0,
             pane_rects: Vec::new(),
             sidebar_width,
@@ -662,7 +667,7 @@ impl YileApp {
     }
 
     /// Settings, folder views and tile shapes another Yile window saved: taken over here (about once a second).
-    /// Settings wait while this window's own Settings dialog is open, so they never change under your hands.
+    /// Settings wait while this window's own Settings panel is open, so they never change under your hands.
     fn pull_shared(&mut self, ctx: &Context, now: Instant) {
         if now.duration_since(self.synced_checked) < Duration::from_secs(1) {
             return;
@@ -685,7 +690,7 @@ impl YileApp {
         }
     }
 
-    /// Puts the current settings into effect (theme, fonts, paths...): after the Settings dialog, or when another
+    /// Puts the current settings into effect (theme, fonts, paths...): after a change in the Settings panel, or when another
     /// window changed them.
     fn apply_settings(&mut self, ctx: &Context) {
         ui::theme::apply(ctx, self.settings.theme);
@@ -1060,7 +1065,15 @@ impl YileApp {
             self.discard_fresh_item(r.map(|r| r.original));
             return;
         }
+        if self.show_settings && self.confirm.is_none() && !self.jobs.open {
+            ui::settings_panel::keys(ctx, &mut self.show_settings, &mut self.settings_panel);
+            return;
+        }
         if self.confirm.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        // Settings is open: Delete, Ctrl+V and the like must not reach the files behind it.
+        if self.show_settings {
             return;
         }
         let now = Instant::now();
@@ -1366,6 +1379,10 @@ impl YileApp {
         let ppp = ctx.pixels_per_point().max(0.5);
         let parent_of = |paths: &[PathBuf]| paths.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
         for ev in platform::ext_drag_take() {
+            // Files coming in from another program: Settings makes way, so you see where they'd land.
+            if !matches!(ev, ExtEvent::Left) {
+                self.show_settings = false;
+            }
             match ev {
                 ExtEvent::Hover(info) => {
                     let pos = egui::pos2(info.client_px.0 / ppp, info.client_px.1 / ppp);
@@ -1529,6 +1546,7 @@ impl YileApp {
         let idx = ptr.and_then(|p| self.pane_rects.iter().position(|r| r.contains(p))).unwrap_or(self.ws.tab().active);
         let dest = self.ws.tab().panes.get(idx).map(|p| p.dir.clone());
         if hovering {
+            self.show_settings = false;
             if let Some(d) = &dest {
                 if let Some(r) = self.pane_rects.get(idx) {
                     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("yile_drop_overlay")));
@@ -2435,6 +2453,7 @@ impl YileApp {
         if paths.is_empty() {
             return;
         }
+        self.show_settings = false;
         for raw in paths {
             let p = crate::workspace::pane::clean_path_text(&raw.to_string_lossy());
             let (dir, select) = if p.is_file() {
@@ -2902,6 +2921,7 @@ impl eframe::App for YileApp {
         if ctx.input(|i| i.viewport().close_requested()) && self.jobs.local_running().next().is_some() && !self.quit_ok {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.quit_ask = true;
+            self.show_settings = false;
         }
         if self.quit_ask {
             self.quit_dialog(ctx);
@@ -2954,8 +2974,8 @@ impl eframe::App for YileApp {
             }
         }
 
-        if self.show_settings {
-            let mut open = true;
+        if self.show_settings || self.settings_panel.visible {
+            let mut open = self.show_settings;
             let cur = self.ws.pane().dir.clone();
             let titles: Vec<String> = self.sidebar.sections.iter().filter(|s| s.kind == crate::sidebar_cfg::SectionKind::Normal).map(|s| s.title.clone()).collect();
             let drives: Vec<(String, PathBuf)> = self
@@ -2968,7 +2988,8 @@ impl eframe::App for YileApp {
                     (label, d.path.clone())
                 })
                 .collect();
-            let out = dialogs::settings_window(ctx, &mut open, &mut self.settings, &cur, &titles, &self.templates, &drives);
+            let around = ui::settings_panel::Around { current_dir: &cur, sections: &titles, templates: &self.templates, drives: &drives };
+            let out = ui::settings_panel::show(ctx, &mut open, self.between_bars, &mut self.settings_panel, &mut self.settings, &around);
             if out.changed {
                 self.apply_settings(ctx);
                 self.save_settings();

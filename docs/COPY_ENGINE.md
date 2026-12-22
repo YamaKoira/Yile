@@ -73,6 +73,9 @@ anything fails, the old one is still there. A folder is never replaced by someth
 once (`Part`, `LANDING`), and Windows' upper / lower case counts as the same name. Free space is checked before the
 copy starts; folders keep their dates and attributes; links are copied as links. Ctrl+Z only touches what really
 arrived (`landed`).
+**0.8.27**: the jobs window has one line per job (a running one with a thin progress line under it; the details are in
+the tooltip, problems unfold with a click) and keeps the last 15 finished ones, or 5 to 50 (`Settings::jobs_keep`).
+Settings is a panel now (`src/ui/settings_panel.rs`); the copy engine's part of it is under File operations.
 
 ## Later (when the list is empty)
 
@@ -81,7 +84,7 @@ arrived (`landed`).
   then write) so the head doesn't jump back and forth; needs its own copy path on Windows (attributes, times, ADS).
 
 Next: real use, then out of Experimental, then Versions.
-Planned before that (Dec 2026). Lives behind **Settings → Experimental → "Use Yile's own copy engine"** (off by default).
+Planned before that (Dec 2026). Lives behind **Settings > File operations > Copy with: Yile** (off by default).
 Off = exactly today's behaviour (Windows' IFileOperation on Windows, `files::ops::run_portable` elsewhere).
 
 ## Where it plugs in (as of 0.7.66, when you start, bump to 0.8.0)
