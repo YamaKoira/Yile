@@ -12,7 +12,7 @@
 //! does it go to Yile's trash (or, with that turned off, is deleted), so a copy that fails or is cancelled costs nothing.
 
 use super::naming::{fold, same_dir};
-use super::ops::{is_inside, OpKind, OpRequest};
+use super::ops::{crosses_devices, is_inside, OpKind, OpRequest};
 use crate::progress::{phase, Progress};
 use std::{
     collections::{HashMap, HashSet},
@@ -319,6 +319,9 @@ impl Plan {
         let ft = md.file_type();
         let is_dir = ft.is_dir() && !ft.is_symlink();
         let idx = self.steps.len();
+        if super::ops::is_special(&ft) {
+            return self.errors.push((src.to_path_buf(), "it isn't a normal file (a pipe, socket or device)".into()));
+        }
         if ft.is_symlink() {
             if cfg!(windows) && fs::metadata(src).map(|m| m.is_dir()).unwrap_or(false) {
                 return self.errors.push((src.to_path_buf(), "folder links (junctions) aren't copied".into()));
@@ -403,12 +406,22 @@ impl Plan {
             Ok(dm) if is_dir && dm.is_dir() => {
                 // Merge: everything inside moves over, then the emptied folder goes.
                 self.src_dirs.push(src.to_path_buf());
-                if let Ok(rd) = fs::read_dir(src) {
-                    let mut kids: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
-                    kids.sort();
-                    for name in kids {
-                        self.rename_walk(&src.join(&name), &dst.join(&name));
+                match fs::read_dir(src) {
+                    Ok(rd) => {
+                        let mut kids = Vec::new();
+                        for e in rd {
+                            match e {
+                                Ok(e) => kids.push(e.file_name()),
+                                Err(e) => self.errors.push((src.to_path_buf(), format!("not everything in it could be listed: {e}"))),
+                            }
+                        }
+                        kids.sort();
+                        for name in kids {
+                            self.rename_walk(&src.join(&name), &dst.join(&name));
+                        }
                     }
+                    // Said, not passed over: it used to look like the move went fine with everything still there.
+                    Err(e) => self.errors.push((src.to_path_buf(), e.to_string())),
                 }
             }
             Ok(dm) => {
@@ -810,13 +823,6 @@ impl Drop for Part {
     }
 }
 
-/// The rename failed only because source and destination are on different drives.
-fn crosses_devices(e: &io::Error) -> bool {
-    const EXDEV: i32 = 18; // Linux
-    const ERROR_NOT_SAME_DEVICE: i32 = 17; // Windows
-    e.kind() == io::ErrorKind::CrossesDevices || e.raw_os_error() == Some(if cfg!(windows) { ERROR_NOT_SAME_DEVICE } else { EXDEV })
-}
-
 fn cancelled_err() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
 }
@@ -1081,8 +1087,8 @@ pub fn part_path(dst: &Path) -> PathBuf {
 fn remove_file_forced(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
-        // Windows refuses to delete read-only files.
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+        // Windows refuses to delete read-only files. (Linux doesn't care: there it's the folder that says no.)
+        Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {
             let mut perm = fs::metadata(path)?.permissions();
             if !perm.readonly() {
                 return Err(e);
@@ -1132,12 +1138,17 @@ fn copy_contents(src: &Path, dst: &Path, _size: u64, on_bytes: &mut dyn FnMut(u6
     use std::io::{Read, Write};
     let mut from = fs::File::open(src)?;
     let md = from.metadata()?;
-    let mut to = fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
+    let mut to = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        // Never more open than the original, not even while it's being copied.
+        fs::OpenOptions::new().write(true).create_new(true).mode(md.mode() & 0o777).open(dst)?
+    };
     let mut kernel = cfg!(target_os = "linux");
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
         // copy_file_range: the kernel copies (and clones on btrfs/XFS) without the bytes passing through Yile.
+        let mut any = false;
         loop {
             let n = unsafe { copy_file_range(from.as_raw_fd(), std::ptr::null_mut(), to.as_raw_fd(), std::ptr::null_mut(), 8 << 20, 0) };
             if n < 0 {
@@ -1150,8 +1161,12 @@ fn copy_contents(src: &Path, dst: &Path, _size: u64, on_bytes: &mut dyn FnMut(u6
                 break;
             }
             if n == 0 {
+                // Nothing at all: an empty file, or one the kernel can't copy this way without saying so (some FUSE
+                // drives, /proc). Reading it tells which.
+                kernel = any;
                 break;
             }
+            any = true;
             if !on_bytes(n as u64) {
                 return Err(cancelled_err());
             }
@@ -1172,7 +1187,8 @@ fn copy_contents(src: &Path, dst: &Path, _size: u64, on_bytes: &mut dyn FnMut(u6
             }
         }
     }
-    to.set_permissions(md.permissions())?;
+    // Drives without Linux permissions (some FAT, NTFS and FUSE mounts) refuse this: the copy itself is fine.
+    let _ = to.set_permissions(md.permissions());
     if let Ok(t) = md.modified() {
         let _ = to.set_times(fs::FileTimes::new().set_modified(t));
     }
@@ -1236,6 +1252,25 @@ mod tests {
             out.push(p);
         }
         out
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pipes_dont_hang_and_locked_folders_are_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("special");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("dst")).unwrap();
+        fs::write(root.join("src/ok.txt"), b"ok").unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(root.join("src/pipe")).status().unwrap().success());
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &Progress::default(), Options::default(), &mut never);
+        assert_eq!(out.errors.len(), 1, "{out:?}");
+        assert_eq!(fs::read(root.join("dst/src/ok.txt")).unwrap(), b"ok");
+        // Read-only taken off is only for the owner.
+        fs::set_permissions(root.join("src/ok.txt"), fs::Permissions::from_mode(0o444)).unwrap();
+        crate::files::ops::make_writable(&root.join("src/ok.txt")).unwrap();
+        assert_eq!(fs::metadata(root.join("src/ok.txt")).unwrap().permissions().mode() & 0o777, 0o644);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

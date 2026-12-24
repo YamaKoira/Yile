@@ -99,7 +99,7 @@ pub fn user_templates_dir() -> PathBuf {
 static DRIVES_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Watches the drive-letter mask (free to ask for, no drive is touched) once a second and wakes the UI the moment a
-/// drive comes or goes. On Linux the mask is always 0, so this never fires and the regular refresh does the work.
+/// drive comes or goes. (Linux: the kernel's lists of partitions and mounts instead of a mask.)
 fn spawn_drive_watch(wake: Wake) {
     let _ = std::thread::Builder::new().name("yile-drives".into()).spawn(move || {
         let mut last = platform::drive_mask();
@@ -292,6 +292,7 @@ impl YileApp {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, session: Option<Session>, start_arg: Option<PathBuf>) -> Self {
         ui::util::set_ellipsis(settings.ellipsis);
         ui::menus::set_new_default(&settings.new_file_template);
+        ui::menus::set_own_trash(settings.use_yile_trash);
         places::set_home(&settings.home_path);
         crate::specialfolders::refresh(settings.special_folder_icons);
         ui::fileicon::set_tint(settings.tint_folder_icons);
@@ -696,6 +697,7 @@ impl YileApp {
         ui::theme::apply(ctx, self.settings.theme);
         ui::util::set_ellipsis(self.settings.ellipsis);
         ui::menus::set_new_default(&self.settings.new_file_template);
+        ui::menus::set_own_trash(self.settings.use_yile_trash);
         archive::configure(&self.settings.sevenzip_path);
         self.thumbs.set_on_drive(self.settings.thumb_cache_on_drive);
         places::set_home(&self.settings.home_path);
@@ -778,7 +780,13 @@ impl YileApp {
         let ops = std::mem::replace(&mut self.op_rx, no_ops);
         let (_, no_jobs) = channel();
         let others = std::mem::replace(&mut self.job_rx, no_jobs);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Wayland can't hide a window: there it closes for good, and main() waits for the jobs instead of quitting.
+        if cfg!(windows) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            self.quit_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         let _ = std::thread::Builder::new().name("yile-background".into()).spawn(move || crate::jobs_bg::run_background(seeds, ops, others));
     }
 
@@ -1299,13 +1307,14 @@ impl YileApp {
                 }
                 self.drag_out_armed = false;
                 let label = dialogs::drag_items_label(d);
+                let flipped = d.flipped;
                 let accent = ui::theme::accent(ctx.global_style().visuals.dark_mode);
                 let paths = d.paths.clone();
                 self.drag = None;
                 platform::set_drag_toggle(self.settings.drag_toggle.mode());
                 // Where the drag started (on the file, inside the window), in client pixels.
                 let (inside_pos, ppp) = ctx.input(|i| (i.pointer.press_origin().unwrap_or(i.content_rect().center()), i.pixels_per_point()));
-                let outcome = platform::native_drag(self.hwnd, &paths, &label, [accent.r(), accent.g(), accent.b()]);
+                let outcome = platform::native_drag(self.hwnd, &paths, &label, [accent.r(), accent.g(), accent.b()], flipped);
                 // Windows' drag loop ate the button release: tell egui, or the next drag needs a click first.
                 platform::release_stuck_left_button(self.hwnd, (inside_pos.x * ppp) as i32, (inside_pos.y * ppp) as i32);
                 ctx.request_repaint();
@@ -1587,9 +1596,11 @@ impl YileApp {
             Cmd::Unmount(device) => {
                 // Step out of the drive first, or it's busy.
                 if let Some(drive) = self.drives.iter().find(|d| d.device == device).map(|d| d.path.clone()) {
-                    if self.ws.tab().panes.iter().any(|p| p.dir.starts_with(&drive)) {
-                        self.nav(crate::places::home_dir());
+                    for p in self.ws.tab_mut().panes.iter_mut().filter(|p| p.dir.starts_with(&drive)) {
+                        let _ = p.go(crate::places::home_dir(), &self.scanner, true);
                     }
+                    let wanted: HashSet<PathBuf> = self.ws.tab().panes.iter().map(|p| p.dir.clone()).collect();
+                    self.watcher.sync(&wanted);
                 }
                 platform::unmount_drive(&device, self.wake.clone());
             }
@@ -2039,6 +2050,10 @@ impl YileApp {
                 let r = platform::open_with_app(&p, &app);
                 self.check(r);
             }
+            Cmd::SetDefaultApp(p, app) => match platform::set_default_app(&p, &app) {
+                Ok(()) => self.toast(format!("These files open in {} from now on", app.name), false),
+                Err(e) => self.toast(e, true),
+            },
             Cmd::Edit(paths) => {
                 let r = crate::edit::open(&self.settings.text_editor, &paths);
                 self.check(r);
@@ -2225,7 +2240,8 @@ impl YileApp {
             OpKind::TrashPurge
         } else if permanent {
             OpKind::Delete
-        } else if self.settings.use_yile_trash {
+        } else if self.settings.use_yile_trash || cfg!(not(windows)) {
+            // (Linux: Yile only has its own.)
             OpKind::YileTrash
         } else {
             OpKind::Trash
@@ -2470,6 +2486,7 @@ impl YileApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            platform::raise_window();
         }
         #[cfg(windows)]
         let _ = ctx;
@@ -3155,6 +3172,10 @@ impl eframe::App for YileApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // The jobs go on without the window (go_background): everything is saved, and nothing gets cancelled.
+        if crate::instance::in_background() {
+            return;
+        }
         self.save_all();
         // Copies still running when the window closes: cancelled, so the file being copied doesn't stay behind as a
         // .ycopy-part (finished files stay). Waits a moment for them to clean up.

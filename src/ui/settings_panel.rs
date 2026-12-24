@@ -352,11 +352,11 @@ fn general(r: &mut Rows, s: &mut Settings, around: &Around, out: &mut SettingsOu
             path_field(ui, &mut s.start_path, "C:\\Users\\you\\Downloads", Some(around.current_dir));
         });
     }
-    r.row("Home folder", "Where the Home button and the sidebar's Home go. Empty = your Windows user folder.", "path", |ui| {
+    r.row("Home folder", "Where the Home button and the sidebar's Home go. Empty = your user folder.", "path", |ui| {
         let profile = crate::places::profile_dir().to_string_lossy().into_owned();
         path_field(ui, &mut s.home_path, &profile, Some(around.current_dir));
         if !s.home_path.trim().is_empty() && !Path::new(s.home_path.trim()).is_dir() {
-            ui.colored_label(Color32::LIGHT_RED, RichText::new("doesn't exist").small()).on_hover_text("Home stays your Windows user folder");
+            ui.colored_label(Color32::LIGHT_RED, RichText::new("doesn't exist").small()).on_hover_text("Home stays your user folder");
         }
     });
     r.row("Window", "Where Yile's window opens", "where it was centered tile new ones position size remember snap", |ui| {
@@ -397,7 +397,7 @@ fn looks(r: &mut Rows, s: &mut Settings) {
         ui.selectable_value(&mut s.theme, Theme::Light, "Light");
     });
     r.row("Spacing", "The room between files", "minimal small medium large", |ui| {
-        ui.selectable_value(&mut s.spacing, Spacing::Minimal, "Minimal").on_hover_text("Icons view: names sit on a dark strip over the thumbnail");
+        ui.selectable_value(&mut s.spacing, Spacing::Minimal, "Minimal").on_hover_text("Icons view: tiles as tight as they get. Names sit on a strip over pictures (it unfolds when you point at one), and right under other files' icons");
         ui.selectable_value(&mut s.spacing, Spacing::Small, "Small");
         ui.selectable_value(&mut s.spacing, Spacing::Medium, "Medium");
         ui.selectable_value(&mut s.spacing, Spacing::Large, "Large");
@@ -517,10 +517,13 @@ fn folder_icons(r: &mut Rows, s: &mut Settings, around: &Around, out: &mut Setti
 }
 
 fn files(r: &mut Rows, s: &mut Settings, around: &Around) {
-    let system = if cfg!(windows) { "Recycle Bin" } else { "System trash" };
     r.row("Delete puts it in", "", "yile's trash recycle bin system trash ask first confirm ycore", |ui| {
-        ui.selectable_value(&mut s.use_yile_trash, true, "Yile's trash").on_hover_text("In .ycore on each drive");
-        ui.selectable_value(&mut s.use_yile_trash, false, system);
+        if cfg!(windows) {
+            ui.selectable_value(&mut s.use_yile_trash, true, "Yile's trash").on_hover_text("In .ycore on each drive");
+            ui.selectable_value(&mut s.use_yile_trash, false, "Recycle Bin");
+        } else {
+            ui.label("Yile's trash").on_hover_text("In .ycore on each drive, or in ~/.local/share/yile. Not the desktop's own trash.");
+        }
         ui.checkbox(&mut s.confirm_trash, "Ask first");
     });
     r.row("Dropping files", "What dropping files on a folder does. Shift always moves, Ctrl always copies.", "windows' way always moves ask me drag", |ui| {
@@ -528,17 +531,27 @@ fn files(r: &mut Rows, s: &mut Settings, around: &Around) {
         ui.selectable_value(&mut s.drop_default, DropDefault::Move, "Always moves").on_hover_text("Also to another drive, and for files dropped in from other programs");
         ui.checkbox(&mut s.ask_on_drop, "Ask me").on_hover_text("A little Move / Copy menu after every drop");
     });
+    if !cfg!(windows) {
+        let tip = "Switches between move and copy while dragging inside Yile. Right-click before leaving the window and it goes along: it's copied where you drop it, though Dolphin still asks with its own menu. (Once outside, Wayland only lets Ctrl and Shift through.)";
+        r.row("Right-click in a drag", tip, "off toggle move copy wayland", |ui| {
+            let mut on = s.drag_toggle != DragToggle::Off;
+            if ui.checkbox(&mut on, "Switches move and copy").changed() {
+                s.drag_toggle = if on { DragToggle::ThreadState } else { DragToggle::Off };
+            }
+        });
+    } else {
     r.row("Right-click in a drag", "Switches between move and copy while dragging. If it does nothing in another program, try Key injection.", "off thread state toggle", |ui| {
         ui.selectable_value(&mut s.drag_toggle, DragToggle::Off, "Off");
         ui.selectable_value(&mut s.drag_toggle, DragToggle::ThreadState, "Thread state");
         ui.selectable_value(&mut s.drag_toggle, DragToggle::KeyInjection, "Key injection");
     });
+    }
     r.row("Dragging", "", "out to other programs onto programs scripts start launch exe bat", |ui| {
         ui.checkbox(&mut s.native_drag_out, "Out to other programs");
         ui.checkbox(&mut s.drop_on_programs, "Onto programs").on_hover_text("Dropping files onto a program or script (.exe, .bat, .cmd, .ps1, .sh, .lua, .py) starts it with those files");
     });
     r.row("Web links", "", "download when dropped url browser curl network", |ui| {
-        ui.checkbox(&mut s.allow_url_drops, "Download when dropped").on_hover_text("A link dragged in from a browser. Ctrl keeps it as a shortcut instead. Uses Windows' curl.exe; it's the only thing Yile uses the network for.");
+        ui.checkbox(&mut s.allow_url_drops, "Download when dropped").on_hover_text("A link dragged in from a browser. Ctrl keeps it as a shortcut instead. Uses curl; it's the only thing Yile uses the network for.");
     });
     r.row("Ctrl+N makes", "Choices come from the Templates folders (New > Open Templates folder)", "new file text document template", |ui| {
         let gone = !s.new_file_template.is_empty() && !around.templates.iter().any(|(n, _)| *n == s.new_file_template);

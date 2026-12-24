@@ -751,6 +751,21 @@ pub fn copy_file_progress(src: &Path, dst: &Path, size: u64, on_bytes: &mut dyn 
     })
 }
 
+/// How many names (hard links) a file has.
+pub fn hard_links(path: &Path) -> u64 {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION}};
+    let Ok(f) = std::fs::File::open(path) else { return 1 };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: an open file's handle and a buffer of the right type.
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle() as _), &mut info) }.map(|()| info.nNumberOfLinks as u64).unwrap_or(1)
+}
+
+/// Linux only (Windows asks with its own window, `change_default_app`).
+pub fn set_default_app(_path: &Path, _app: &OpenWithApp) -> Res<()> {
+    Err("Use Properties > Change… to set the default app.".into())
+}
+
 /// Free space (for this user) on the drive holding `path`.
 pub fn free_space(path: &Path) -> Option<u64> {
     let mut free = 0u64;
@@ -1347,8 +1362,12 @@ mod toggle {
     static INJECTED: AtomicU32 = AtomicU32::new(0);
     static EDITED: AtomicBool = AtomicBool::new(false);
 
-    /// Reset before a drag starts; `end` after it finished.
-    pub(super) fn begin() {
+    /// Right-clicked inside Yile already: flips as soon as a target says what it would do on its own.
+    static FLIP_FIRST: AtomicBool = AtomicBool::new(false);
+
+    /// Reset before a drag starts; `end` after it finished. `flipped`: a right-click inside the window goes along.
+    pub(super) fn begin(flipped: bool) {
+        FLIP_FIRST.store(flipped, Relaxed);
         RBUTTON_WAS_DOWN.store(false, Relaxed);
         LAST_EFFECT.store(0, Relaxed);
         FORCE.store(0, Relaxed);
@@ -1377,7 +1396,8 @@ mod toggle {
         }
         let down = keys & MK_RBUTTON_BIT != 0;
         let was_down = RBUTTON_WAS_DOWN.swap(down, Relaxed);
-        if down && !was_down {
+        let first = LAST_EFFECT.load(Relaxed) != 0 && FLIP_FIRST.swap(false, Relaxed);
+        if (down && !was_down) != first {
             let next = if FORCE.load(Relaxed) != 0 {
                 0
             } else if LAST_EFFECT.load(Relaxed) == EFFECT_COPY {
@@ -1475,7 +1495,7 @@ mod toggle {
 }
 
 /// Starts a real OLE drag of `paths` (Explorer, browsers, chat apps... can accept the drop). Blocks until it ends.
-pub fn native_drag(_hwnd: isize, paths: &[PathBuf], label: &str, accent: [u8; 3]) -> Res<DragOutcome> {
+pub fn native_drag(_hwnd: isize, paths: &[PathBuf], label: &str, accent: [u8; 3], flipped: bool) -> Res<DragOutcome> {
     unsafe {
         let _ = OleInitialize(None);
         let pidls = parse_pidls(paths)?;
@@ -1503,7 +1523,7 @@ pub fn native_drag(_hwnd: isize, paths: &[PathBuf], label: &str, accent: [u8; 3]
         }
         let mut effect = DROPEFFECT(0);
         OWN_DRAG.store(true, Ordering::Relaxed);
-        toggle::begin();
+        toggle::begin(flipped);
         let hr = DoDragDrop(&data, &source, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &mut effect);
         OWN_DRAG.store(false, Ordering::Relaxed);
         toggle::end();
@@ -2248,4 +2268,5 @@ pub fn all_apps() -> Vec<super::OpenWithApp> {
 }
 
 /// Linux only (Wayland positions).
+#[allow(dead_code)]
 pub fn set_native_ppp(_ppp: f32) {}

@@ -96,13 +96,13 @@ pub fn wallpaper_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, picture: &std::path::Pat
             }
         });
         crate::ui::widgets::menu_button(ui, "Fit…", |ui| {
-            for fit in crate::wallpaper::Fit::ALL {
+            for fit in crate::wallpaper::Fit::offered() {
                 if ui.radio(info.fit == Some(fit), fit.label()).clicked() {
                     cmds.push(Cmd::SetWallpaperFit(fit));
                     ui.close();
                 }
             }
-            ui.label(egui::RichText::new("Windows uses one fit for every monitor.").weak().small());
+            ui.label(egui::RichText::new(if cfg!(windows) { "Windows uses one fit for every monitor." } else { "For every monitor at once." }).weak().small());
         });
     });
 }
@@ -163,19 +163,23 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
                 }
             } else {
                 // Linux has no system app chooser to call: every app that opens files, by name.
-                crate::ui::widgets::menu_button(ui, "All apps", |ui| {
+                let mut every_app = |ui: &mut Ui, then: &dyn Fn(crate::platform::OpenWithApp) -> Cmd| {
                     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                         for app in crate::platform::all_apps() {
                             if ui.button(&app.name).clicked() {
-                                cmds.push(Cmd::OpenWithApp(first.clone(), app.clone()));
+                                cmds.push(then(app));
                                 ui.close();
                             }
                         }
                     });
-                });
+                };
+                crate::ui::widgets::menu_button(ui, "All apps", |ui| every_app(ui, &|app| Cmd::OpenWithApp(first.clone(), app)));
+                if let Some(ext) = first.extension().map(|e| e.to_string_lossy().to_lowercase()) {
+                    crate::ui::widgets::menu_button(ui, format!("Always open .{ext} with"), |ui| every_app(ui, &|app| Cmd::SetDefaultApp(first.clone(), app)));
+                }
             }
         });
-        if cfg!(windows) && !m.in_trash && crate::wallpaper::is_picture(&first) {
+        if crate::wallpaper::available() && !m.in_trash && crate::wallpaper::is_picture(&first) {
             wallpaper_menu(ui, cmds, &first);
         }
     }
@@ -241,7 +245,7 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     if item(ui, "Batch rename…", "Shift+F2") {
         cmds.push(Cmd::BatchRename);
     }
-    if item(ui, "Move to Recycle Bin", "Del") {
+    if item(ui, if OWN_TRASH.load(std::sync::atomic::Ordering::Relaxed) { "Move to trash" } else { "Move to Recycle Bin" }, "Del") {
         cmds.push(Cmd::Trash);
     }
     if item(ui, "Delete permanently", "Shift+Del") {
@@ -395,6 +399,13 @@ pub fn view_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, split: Opti
 static NEW_DEFAULT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Which New item Ctrl+N makes (a template's name, blank = Text document), so the menu can show the shortcut there.
+/// Delete goes to Yile's own trash, so the menu says that and not "Recycle Bin".
+static OWN_TRASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_own_trash(own: bool) {
+    OWN_TRASH.store(own || cfg!(not(windows)), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn set_new_default(name: &str) {
     if let Ok(mut d) = NEW_DEFAULT.lock() {
         if *d != name {

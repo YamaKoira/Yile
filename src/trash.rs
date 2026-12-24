@@ -297,16 +297,23 @@ pub fn move_into(trash: &Path, paths: &[PathBuf]) -> (Vec<PathBuf>, Option<Strin
     let mut first_err: Option<String> = None;
     let mut failed: Vec<String> = Vec::new();
     for (p, target) in plan {
-        match fs::rename(p, &target) {
+        // (Linux: a place without a trash of its own, like /tmp or a drive only root may write to the top of, uses
+        // the one in your home folder. That can be another drive: copied over then.)
+        match crate::files::ops::rename_or_copy(p, &target) {
             Ok(()) => stored.push(target),
+            // Copied, but the original can't be deleted: the copy goes again, everything is as it was.
             Err(e) => {
+                if fs::symlink_metadata(p).is_ok() && fs::symlink_metadata(&target).is_ok() && p.is_file() {
+                    let _ = fs::remove_file(&target);
+                }
                 failed.push(target.file_name().unwrap_or_default().to_string_lossy().into_owned());
                 first_err.get_or_insert(format!("{}: {e}", p.display()));
             }
         }
     }
     if !failed.is_empty() {
-        items.retain(|i| !failed.contains(&i.stored));
+        // (A folder that could only be removed in part keeps its complete copy here, and its place in the list.)
+        items.retain(|i| !failed.contains(&i.stored) || fs::symlink_metadata(trash.join(&i.stored)).is_ok());
         let _ = save(trash, &items);
     }
     (stored, first_err)
@@ -399,7 +406,7 @@ fn restore_one(s: &Path, items: &mut Vec<TrashItem>, restored: &mut Vec<PathBuf>
     let parent = orig.parent().ok_or("The original folder is unknown.")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let target = if fs::symlink_metadata(&orig).is_ok() { unique_path(parent, &orig.file_name().unwrap_or_default().to_string_lossy(), items[pos].is_dir) } else { orig };
-    fs::rename(s, &target).map_err(|e| format!("{}: {e}", s.display()))?;
+    crate::files::ops::rename_or_copy(s, &target).map_err(|e| format!("{}: {e}", s.display()))?;
     restored.push(target);
     items.remove(pos);
     Ok(())

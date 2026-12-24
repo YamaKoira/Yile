@@ -233,6 +233,31 @@ pub fn look_galley(p: &Painter, text: &str, font: FontId, look: &NameLook, max_w
     p.layout_job(look_job(p, text, font, look, max_w, false))
 }
 
+/// A name in its look over up to `rows` lines, centred (paint it at the middle of its top edge). It breaks after spaces,
+/// dashes and dots where it can; what still doesn't fit is cut as chosen in Settings.
+pub fn look_lines(p: &Painter, text: &str, font: FontId, look: &NameLook, max_w: f32, rows: usize) -> std::sync::Arc<eframe::egui::Galley> {
+    let lay = |mut job: LayoutJob| {
+        job.wrap.max_width = max_w;
+        job.wrap.max_rows = rows;
+        // One line is filled to its edge; more of them break between words.
+        job.wrap.break_anywhere = rows == 1;
+        job.halign = eframe::egui::Align::Center;
+        p.layout_job(job)
+    };
+    let whole = lay(look_job(p, text, font.clone(), look, max_w, false));
+    if !whole.elided || !middle_ellipsis() {
+        return whole;
+    }
+    // Cut the middle: as little as lets the rest fit (breaking between words leaves some of each line empty).
+    for share in [1.0, 0.92, 0.84, 0.76, 0.68] {
+        let galley = lay(look_job(p, text, font.clone(), look, max_w * rows as f32 * share, true));
+        if !galley.elided {
+            return galley;
+        }
+    }
+    whole
+}
+
 /// A name in its look, centred on `top_center`, elided as chosen in Settings.
 pub fn look_elided_centered(p: &Painter, top_center: Pos2, max_w: f32, text: &str, font: FontId, look: &NameLook) {
     if look.style.is_none() {

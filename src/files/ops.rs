@@ -112,16 +112,47 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     if fs::symlink_metadata(src)?.file_type().is_symlink() {
         return std::os::unix::fs::symlink(fs::read_link(src)?, dst);
     }
-    if src.is_dir() {
+    let md = fs::metadata(src)?;
+    if md.is_dir() {
         fs::create_dir(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
             copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
         }
+        crate::platform::set_folder_like(dst, &md);
         Ok(())
+    } else if is_special(&md.file_type()) {
+        Err(io::Error::other(format!("{} isn't a normal file (a pipe, socket or device)", src.display())))
     } else {
-        fs::copy(src, dst).map(|_| ())
+        fs::copy(src, dst)?;
+        // (Windows' own copy keeps the date; Linux' doesn't.)
+        #[cfg(unix)]
+        if let (Ok(t), Ok(f)) = (md.modified(), fs::File::open(dst)) {
+            let _ = f.set_times(fs::FileTimes::new().set_modified(t));
+        }
+        Ok(())
     }
+}
+
+/// The rename failed only because source and destination are on different drives.
+pub fn crosses_devices(e: &io::Error) -> bool {
+    const EXDEV: i32 = 18; // Linux
+    const ERROR_NOT_SAME_DEVICE: i32 = 17; // Windows
+    e.kind() == io::ErrorKind::CrossesDevices || e.raw_os_error() == Some(if cfg!(windows) { ERROR_NOT_SAME_DEVICE } else { EXDEV })
+}
+
+/// A rename that also works between drives: everything is copied first, and the original only goes once the copy is
+/// complete. A copy that fails leaves nothing behind.
+pub fn rename_or_copy(src: &Path, dst: &Path) -> io::Result<()> {
+    match fs::rename(src, dst) {
+        Err(e) if crosses_devices(&e) => {}
+        r => return r,
+    }
+    if let Err(e) = copy_recursive(src, dst) {
+        let _ = remove_any(dst);
+        return Err(e);
+    }
+    remove_any(src).map_err(|e| io::Error::new(e.kind(), format!("it was copied, but the original couldn't be removed ({e})")))
 }
 
 pub fn move_item(src: &Path, dest_dir: &Path) -> io::Result<PathBuf> {
@@ -134,11 +165,8 @@ pub fn move_item(src: &Path, dest_dir: &Path) -> io::Result<PathBuf> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "A folder can't be moved into itself."));
     }
     let target = unique_path(dest_dir, &name.to_string_lossy(), is_dir);
-    if fs::rename(src, &target).is_ok() {
-        return Ok(target);
-    }
-    copy_recursive(src, &target)?;
-    remove_any(src)?;
+    // Only another drive is a reason to copy: anything else (in use, no permission) would leave two of it.
+    rename_or_copy(src, &target)?;
     Ok(target)
 }
 
@@ -166,6 +194,33 @@ pub fn merge_dirs(src: &Path, dst: &Path) -> io::Result<()> {
         }
     }
     fs::remove_dir(src)
+}
+
+/// Takes "read-only" off. On Linux only for the owner: the standard library's way would let everyone write to it.
+pub fn make_writable(path: &Path) -> io::Result<()> {
+    let mut p = fs::metadata(path)?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if p.mode() & 0o200 != 0 {
+            return Ok(());
+        }
+        p.set_mode(p.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    {
+        if !p.readonly() {
+            return Ok(());
+        }
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+    }
+    fs::set_permissions(path, p)
+}
+
+/// Linux: pipes, sockets and devices. They hold no data to copy, and just opening a pipe waits forever.
+pub fn is_special(ft: &fs::FileType) -> bool {
+    !ft.is_file() && !ft.is_dir() && !ft.is_symlink()
 }
 
 pub fn remove_any(path: &Path) -> io::Result<()> {

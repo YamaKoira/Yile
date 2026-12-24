@@ -109,6 +109,19 @@ impl Metrics {
 
 const COL_GAP: f32 = 6.0;
 
+/// Icons view, Minimal spacing: the height of one line of a name.
+const TILE_NAME_ROW: f32 = 15.0;
+
+/// Icons view, Minimal spacing: lines for the name under a type icon, by the height of the tile's picture box. 0: too
+/// small for that, the name goes over the icon.
+fn tile_name_rows(box_h: f32) -> usize {
+    match box_h {
+        h if h >= 70.0 => 2,
+        h if h >= 44.0 => 1,
+        _ => 0,
+    }
+}
+
 /// The picture box of an Icons tile: the icon size on the long side, the folder's tile shape (width / height; 0 = not
 /// decided, square).
 pub fn tile_box(icon_size: f32, tile: f32) -> egui::Vec2 {
@@ -667,18 +680,41 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 let top = if m.minimal { 5.0 } else { 8.0 };
                 // Tiles take the folder's shape (wide for screenshots, tall for portraits).
                 let bsz = tile_box(isz, tile_shown);
-                let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + top + bsz.y / 2.0), bsz);
+                let mut icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + top + bsz.y / 2.0), bsz);
+                // Minimal: a type icon says little, so it makes room under it for a name you can read. A picture (also
+                // one that's still on its way) keeps the whole tile, with the name on a strip over it.
+                let picture = env.thumbs.is_some() && !e.is_dir && crate::thumbs::Thumbs::wants_thumb(&e.ext);
+                let name_rows = if !m.minimal || picture { 0 } else { tile_name_rows(bsz.y) };
+                if name_rows > 0 {
+                    icon_rect.max.y = rect.bottom() - 3.0 - name_rows as f32 * TILE_NAME_ROW;
+                }
                 let (drawn, thumb_size) = paint_icon_or_thumb(ui, env, e, icon_rect, kind, dimmed, true);
                 if let Some(t) = thumb_size {
                     if pane.wants_tile_samples() {
                         tile_notes.push((e.path.clone(), t));
                     }
                 }
-                if m.minimal && !renaming {
+                let mut name_area = None;
+                if name_rows > 0 && !renaming {
+                    let galley = util::look_lines(ui.painter(), name, FontId::proportional(12.0), &look, rect.width() - 6.0, name_rows);
+                    let at = pos2(rect.center().x, icon_rect.bottom() + 1.0);
+                    name_area = Some(galley.rect.translate(at.to_vec2()));
+                    ui.painter().galley(at, galley, look.base);
+                } else if m.minimal && !renaming {
                     // Name on a dark strip over the lower edge of the picture.
                     // Square corners like the picture under it: rounded ones let tiny slivers of the picture show at
                     // the bottom corners.
-                    let strip = Rect::from_min_max(pos2(drawn.left(), drawn.bottom() - 19.0), drawn.right_bottom());
+                    // Pointed at, selected or under the keyboard cursor, it unfolds to the whole name. As wide as the
+                    // picture, or up to the whole tile when the name needs it (tall pictures are narrow).
+                    let strip_look = util::NameLook::new(folder_color.unwrap_or(Color32::WHITE), Color32::WHITE, name_style.clone());
+                    let most = drawn.width().max(rect.width() - 4.0);
+                    let rows = if hovered || selected || is_cursor { (((rect.bottom() - drawn.top()) / TILE_NAME_ROW) as usize).clamp(1, 5) } else { 1 };
+                    let galley = util::look_lines(ui.painter(), name, FontId::proportional(12.0), &strip_look, most - 6.0, rows);
+                    let w = (galley.size().x + 8.0).clamp(drawn.width(), most);
+                    let h = (galley.size().y + 4.0).max(19.0);
+                    // It unfolds downwards first, into the empty room a wide picture leaves in its tile.
+                    let down = (h - 19.0).min(rect.bottom() - 3.0 - drawn.bottom()).max(0.0);
+                    let strip = Rect::from_min_size(pos2(drawn.center().x - w / 2.0, drawn.bottom() + down - h), vec2(w, h));
                     // Its lower corners follow the thumbnail's rounding, or dark slivers would stick out past them.
                     let corners = match thumb_size {
                         Some(_) => {
@@ -688,11 +724,13 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         None => CornerRadius::ZERO,
                     };
                     ui.painter().rect_filled(strip, corners, Color32::from_black_alpha(185));
-                    let strip_look = util::NameLook::new(folder_color.unwrap_or(Color32::WHITE), Color32::WHITE, name_style.clone());
-                    util::look_elided_centered(&ui.painter().with_clip_rect(strip), pos2(strip.center().x, strip.top() + 2.0), strip.width() - 6.0, name, FontId::proportional(12.0), &strip_look);
+                    ui.painter().with_clip_rect(strip).galley(pos2(strip.center().x, strip.top() + 2.0), galley, strip_look.base);
                 } else if renaming {
                     if let Some(r) = pane.rename.as_mut() {
-                        if m.minimal {
+                        if name_rows > 0 {
+                            let area = Rect::from_min_max(pos2(rect.left() + 3.0, icon_rect.bottom()), pos2(rect.right() - 3.0, rect.bottom() - 1.0));
+                            rename_editor(ui, base, area, true, FontId::proportional(12.0), r, e.is_dir, &mut evs);
+                        } else if m.minimal {
                             // Where the name strip was, over the bottom of the picture (under it there's no room: the
                             // next row or group header starts right there).
                             // The tile's width, not the picture's: a folder icon in a wide tile is narrow.
@@ -708,7 +746,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 }
                 if right_clicked || drag_starting {
                     hit = if m.minimal {
-                        drawn.expand(2.0)
+                        name_area.map_or(drawn, |name| drawn.union(name)).expand(2.0)
                     } else {
                         let tw = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(m.tile_font()), text_color).size().x.min(rect.width() - 10.0);
                         let label = Rect::from_center_size(pos2(rect.center().x, icon_rect.bottom() + 4.0 + m.tile_font() * 0.7), vec2(tw + 8.0, m.tile_font() + 7.0));

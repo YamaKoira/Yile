@@ -137,12 +137,16 @@ You need [Rust](https://rustup.rs) (stable, with the MSVC toolchain on Windows).
 
 ### Linux
 
+> **Largely untested for now.** Yile is made and used on Windows. The Linux side builds, passes its tests and has been
+> tried in a virtual Plasma session, but nobody uses it every day yet. Expect rough edges, and keep backups of what you
+> move around with it.
+
 Yile runs on Linux too (made for Arch and KDE Plasma on Wayland). You need Rust and a C linker
 (`sudo pacman -S rust base-devel`). Then:
 
 ```sh
-./build.sh            # target/release/yile and yarn-host
-scripts/install.sh    # for your user; asks whether Yile should open folders
+bash build.sh               # target/release/yile and yarn-host
+bash scripts/install.sh     # for your user; asks whether Yile should open folders
 ```
 
 `install.sh` puts the programs in `~/.local/share/yile/app`, links `~/.local/bin/yile`, adds a menu entry, registers
@@ -154,10 +158,17 @@ On Linux:
 
 - Drag and drop and the clipboard work with other apps on Wayland (`src/wl_dnd.rs`; `vendor/egui-winit` is eframe's
   window layer with one small change that makes it possible). Copy / cut in Yile, paste in Dolphin, and back.
+- A right-click while dragging switches between move and copy, like on Windows, as long as the mouse is still inside
+  Yile; it stays a copy when you then leave the window. Outside, Wayland only lets Ctrl and Shift through. Dolphin always
+  asks with its own menu.
+- Files on a place without a trash of its own (`/tmp`, a drive whose top folder only root can write to) are copied to the
+  trash in `~/.local/share/yile`, which can take a moment for big ones.
 - Drives come from lsblk: `/` is "Root", other drives show by name with their free space; drives that aren't mounted
   are listed under "Not mounted" and mount with a click (udisksctl). A drop onto another drive copies, like on Windows.
-- The archive entries use Ark. "Open with" lists the apps from your .desktop files.
-- Plasma: "Start centered" and tiling use a KWin script.
+- The archive entries use Ark. "Open with" lists the apps from your .desktop files, and "Always open with" sets the
+  default (`~/.config/mimeapps.list`).
+- Plasma: "Start centered", tiling and coming to the front when Yarn, Reynard or Niffler open a folder use small KWin
+  scripts. "Set as wallpaper" uses Plasma's own scripting.
 
 ## Installing
 

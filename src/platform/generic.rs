@@ -7,9 +7,6 @@ use std::{
 
 static CLIPBOARD: Mutex<Option<ClipFiles>> = Mutex::new(None);
 
-/// Linux: the drives (partitions) lsblk knows: mounted ones where they're mounted ("/" is "Root"), and ones that
-/// aren't mounted yet (`mounted: false`; Yile can mount them with udisksctl). System mounts (/boot, swap...) are left
-/// out.
 /// Windows only: the taskbar Jump List.
 #[allow(dead_code)]
 pub fn set_jump_list(_items: Vec<(String, PathBuf, bool)>) {}
@@ -18,13 +15,23 @@ pub fn set_jump_list(_items: Vec<(String, PathBuf, bool)>) {}
 #[allow(dead_code)]
 pub fn eject_drive(_root: &Path) {}
 
-/// Linux has no cheap drive mask; drives are found by the regular refresh (and mount results) instead.
+/// Changes when a drive is plugged in, removed, mounted or unmounted: the kernel's own lists of partitions and mounts,
+/// boiled down to a number. No drive is touched and no program is started for it.
 pub fn drive_mask() -> u64 {
-    0
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    for list in ["/proc/partitions", "/proc/self/mountinfo"] {
+        std::fs::read(list).unwrap_or_default().hash(&mut h);
+    }
+    h.finish()
 }
 
-pub const DRIVES_REFRESH: std::time::Duration = std::time::Duration::from_secs(6);
+/// (Free space and labels; drives coming and going are noticed through `drive_mask`.)
+pub const DRIVES_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Linux: the drives (partitions) lsblk knows: mounted ones where they're mounted ("/" is "Root"), and ones that
+/// aren't mounted yet (`mounted: false`; Yile can mount them with udisksctl). System mounts (/boot, swap...) are left
+/// out.
 pub fn list_drives() -> Vec<DriveInfo> {
     let mut out = super::linux::drives();
     if !out.iter().any(|d| d.mounted && d.path == Path::new("/")) {
@@ -60,12 +67,17 @@ pub fn is_network_path(_path: &Path) -> bool {
 }
 
 pub fn open_path(path: &Path) -> Result<(), String> {
-    std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    super::linux::spawn_detached(std::process::Command::new("xdg-open").arg(path)).map_err(|e| format!("Couldn't run xdg-open ({e}). Install xdg-utils."))
 }
 
 /// Windows only: errors from the Open with windows, which run on their own threads there.
 pub fn take_background_error() -> Option<String> {
     None
+}
+
+/// Opens files like `path` with `app` from now on (~/.config/mimeapps.list, which every desktop reads).
+pub fn set_default_app(path: &Path, app: &OpenWithApp) -> Result<(), String> {
+    super::linux::set_default_app(path, app)
 }
 
 /// Linux has no system "choose an app" dialog to call: the menu lists every app instead (`all_apps`).
@@ -79,7 +91,7 @@ pub fn all_apps() -> Vec<OpenWithApp> {
 }
 
 pub fn change_default_app(_path: &Path) -> Result<(), String> {
-    Err("Changing the default app is only available on Windows.".into())
+    Err("Right-click the file and pick Open with > Always open with.".into())
 }
 
 pub fn default_app_name(ext: &str) -> Option<String> {
@@ -134,15 +146,16 @@ pub fn native_menu(_hwnd: isize, _paths: &[PathBuf], _extended: bool) -> Result<
 
 /// Wayland: starts a real drag of `paths` (Dolphin, browsers, chat apps... can take the drop) and returns at once;
 /// the file watcher shows whatever the drop changed. (`Cancelled` here only means "nothing to do now".)
-pub fn native_drag(_hwnd: isize, paths: &[PathBuf], _label: &str, accent: [u8; 3]) -> Result<DragOutcome, String> {
+/// `flipped`: you right-clicked on the way out, so it's a copy wherever it lands (see `wl_dnd::start_drag`).
+pub fn native_drag(_hwnd: isize, paths: &[PathBuf], _label: &str, accent: [u8; 3], flipped: bool) -> Result<DragOutcome, String> {
     #[cfg(target_os = "linux")]
     {
-        let icon = crate::wl_dnd::file_card_icon(paths.len(), accent);
-        crate::wl_dnd::start_drag(paths, Some(&icon)).map(|_| DragOutcome::Cancelled)
+        let icon = crate::wl_dnd::file_card_icon(paths.len(), accent, flipped);
+        crate::wl_dnd::start_drag(paths, Some(&icon), flipped).map(|_| DragOutcome::Cancelled)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (paths, accent);
+        let _ = (paths, accent, flipped);
         Err("Dragging out of the window isn't available here.".into())
     }
 }
@@ -266,8 +279,12 @@ pub fn ext_drag_set_effect(copy: bool) {
 
 pub fn ext_drag_set_launch(_on: bool) {}
 
-/// Linux: egui's own Focus command does this (see app.rs, take_handed_over).
-pub fn raise_window() {}
+/// Wayland: a window can't bring itself to the front, so on Plasma KWin is asked to. (Elsewhere egui's own Focus
+/// command does what the desktop allows.)
+pub fn raise_window() {
+    #[cfg(target_os = "linux")]
+    crate::tile::kwin_raise("yile");
+}
 
 /// Windows shortcuts only; a symlink to a folder is already a folder here.
 pub fn shortcut_folder(_path: &Path) -> Option<PathBuf> {
@@ -308,7 +325,7 @@ pub fn launch_with(target: &Path, args: &[String]) -> Result<(), String> {
     if let Some(dir) = target.parent() {
         command.current_dir(dir);
     }
-    command.args(args).spawn().map(|_| ()).map_err(|e| format!("Couldn't start {}: {e}", target.display()))
+    super::linux::spawn_detached(command.args(args)).map_err(|e| format!("Couldn't start {}: {e}", target.display()))
 }
 
 pub fn file_attrs(path: &Path) -> (bool, bool) {
@@ -317,12 +334,21 @@ pub fn file_attrs(path: &Path) -> (bool, bool) {
 }
 
 pub fn set_file_attrs(path: &Path, readonly: Option<bool>, _hidden: Option<bool>) -> Result<(), String> {
-    if let Some(ro) = readonly {
-        let mut p = std::fs::metadata(path).map_err(|e| e.to_string())?.permissions();
-        p.set_readonly(ro);
-        std::fs::set_permissions(path, p).map_err(|e| e.to_string())?;
+    match readonly {
+        Some(true) => {
+            let mut p = std::fs::metadata(path).map_err(|e| e.to_string())?.permissions();
+            p.set_readonly(true);
+            std::fs::set_permissions(path, p).map_err(|e| e.to_string())
+        }
+        Some(false) => crate::files::ops::make_writable(path).map_err(|e| e.to_string()),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// How many names (hard links) a file has.
+pub fn hard_links(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).map(|m| m.nlink()).unwrap_or(1)
 }
 
 /// Development builds on Linux: asks zenity or kdialog, if one is installed. `Ok(None)` = cancelled.

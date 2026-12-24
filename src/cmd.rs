@@ -78,6 +78,8 @@ pub enum Cmd {
     NativeProperties(Vec<PathBuf>),
     OpenInNewWindow(PathBuf),
     DetachTab(usize),
+    /// Linux: files of this kind open in that app from now on.
+    SetDefaultApp(PathBuf, crate::platform::OpenWithApp),
     /// Make a picture the wallpaper: of every monitor (None) or of one (Windows' monitor id).
     SetWallpaper(PathBuf, Option<String>),
     /// How wallpapers fill the screen (Windows uses one fit for all monitors).

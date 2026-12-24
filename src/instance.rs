@@ -58,6 +58,10 @@ pub fn go_background() {
     BACKGROUND.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+pub fn in_background() -> bool {
+    BACKGROUND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn deliver(bytes: &[u8], tx: &Sender<PathBuf>) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim();

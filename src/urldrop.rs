@@ -194,6 +194,10 @@ fn curl_program() -> std::path::PathBuf {
     "curl".into()
 }
 
+fn no_curl(e: std::io::Error) -> String {
+    if cfg!(windows) { format!("Couldn't run curl.exe (needs Windows 10 or newer): {e}") } else { format!("Couldn't run curl ({e}). Install it.") }
+}
+
 /// One curl run into `target`. Ok = the Content-Type of what arrived; Err = curl's message.
 fn fetch(url: &str, target: &Path, agent: &str, referer: Option<&str>, progress: Option<&crate::progress::Progress>) -> Result<String, String> {
     let mut cmd = std::process::Command::new(curl_program());
@@ -211,11 +215,11 @@ fn fetch(url: &str, target: &Path, agent: &str, referer: Option<&str>, progress:
         cmd.creation_flags(0x0800_0000);
     }
     let out = match progress {
-        None => cmd.output().map_err(|e| format!("Couldn't run curl.exe (needs Windows 10 or newer): {e}"))?,
+        None => cmd.output().map_err(|e| no_curl(e))?,
         Some(p) => {
             // Watched: the growing file's size is the progress; Cancel stops curl.
             cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-            let mut child = cmd.spawn().map_err(|e| format!("Couldn't run curl.exe (needs Windows 10 or newer): {e}"))?;
+            let mut child = cmd.spawn().map_err(|e| no_curl(e))?;
             loop {
                 if p.cancelled() {
                     let _ = child.kill();

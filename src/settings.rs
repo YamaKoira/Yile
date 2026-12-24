@@ -30,7 +30,8 @@ pub enum Startup {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Spacing {
-    /// Icons view: names sit on the thumbnail's lower edge (dark strip) and cells are as tight as they get.
+    /// Icons view: cells are as tight as they get. Names sit on a picture's lower edge (dark strip), or under a smaller
+    /// type icon.
     Minimal,
     Small,
     #[default]
@@ -234,7 +235,9 @@ impl Default for Settings {
             text_in_editor: false,
             new_file_template: String::new(),
             default_view: ViewSettings::default(),
-            copy_engine: false,
+            // Linux has no copy dialog of its own to fall back on: without the engine there's no progress, no pause and
+            // no question about names that are taken.
+            copy_engine: cfg!(not(windows)),
             jobs_auto_show: true,
             replace_to_trash: true,
             jobs_always_show: false,

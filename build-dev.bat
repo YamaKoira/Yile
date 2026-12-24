@@ -15,4 +15,4 @@ if "%BUILD_EXIT%"=="0" (
 
 echo.
 pause
-exit /b %BUILD_EXIT%
+exit /b %BUILD_EXIT%

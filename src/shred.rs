@@ -41,20 +41,18 @@ impl Rng {
     }
 }
 
-fn make_writable(path: &Path) {
-    if let Ok(md) = fs::metadata(path) {
-        let mut p = md.permissions();
-        if p.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            p.set_readonly(false);
-            let _ = fs::set_permissions(path, p);
-        }
+fn cancelled(progress: Option<&Progress>) -> io::Result<()> {
+    if progress.is_some_and(|p| p.cancelled()) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
+    Ok(())
 }
 
 /// Overwrites the contents in place (the file keeps its size until the last step).
 pub fn overwrite_file(path: &Path, rng: &mut Rng, progress: Option<&Progress>) -> io::Result<()> {
-    make_writable(path);
+    // Before a single byte is touched: a file shredding hasn't reached yet stays as it is.
+    cancelled(progress)?;
+    let _ = crate::files::ops::make_writable(path);
     let len = fs::metadata(path)?.len();
     let mut f = OpenOptions::new().write(true).open(path)?;
     let mut buf = vec![0u8; CHUNK.min(len.max(1) as usize)];
@@ -106,16 +104,30 @@ fn shred_one(path: &Path, rng: &mut Rng, files: &mut usize, progress: Option<&Pr
         let mut first_err: Option<io::Error> = None;
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            if let Err(e) = shred_one(&entry.path(), rng, files, progress) {
-                first_err.get_or_insert(e);
+            match shred_one(&entry.path(), rng, files, progress) {
+                // Cancelled: nothing after this one is touched.
+                Err(e) if e.kind() == io::ErrorKind::Interrupted && cancelled(progress).is_err() => return Err(e),
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+                Ok(()) => {}
             }
         }
         if let Some(e) = first_err {
             return Err(e);
         }
-        make_writable(path);
+        let _ = crate::files::ops::make_writable(path);
         let renamed = scrub_name(path, rng);
         return fs::remove_dir(&renamed);
+    }
+    if !md.is_file() {
+        // Linux: a pipe, a socket or a device has no contents of its own (opening a pipe would wait forever).
+        return fs::remove_file(path);
+    }
+    // Another name of the same file somewhere else (a hard link) would lose its contents too, without a word.
+    let names = crate::platform::hard_links(path);
+    if names > 1 {
+        return Err(io::Error::other(format!("it has {} other name(s) elsewhere (hard links), and shredding it would destroy those too. Delete it normally instead", names - 1)));
     }
     overwrite_file(path, rng, progress)?;
     if let Some(p) = progress {
@@ -150,7 +162,7 @@ pub fn shred_all(paths: &[PathBuf], progress: Option<&Progress>) -> Result<usize
             return Err("Shredding was cancelled.".into());
         }
         if let Err(e) = shred_one(p, &mut rng, &mut files, progress) {
-            if e.kind() == io::ErrorKind::Interrupted {
+            if e.kind() == io::ErrorKind::Interrupted && cancelled(progress).is_err() {
                 return Err("Shredding was cancelled.".into());
             }
             failed += 1;
@@ -213,6 +225,35 @@ mod tests {
         assert!(!d.join("a").exists() && !d.join("loose.txt").exists());
         assert!(d.join("keep.txt").exists());
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1); // no randomly named leftovers
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Cancelling used to stop only the file being overwritten: every file after it in the folder still lost its
+    /// first megabyte.
+    #[test]
+    fn cancelling_leaves_the_rest_alone() {
+        let d = temp("cancel");
+        fs::create_dir_all(d.join("a/sub")).unwrap();
+        for f in ["a/1.txt", "a/2.txt", "a/sub/3.txt", "a/sub/4.txt"] {
+            fs::write(d.join(f), b"still here").unwrap();
+        }
+        let p = Progress::new("Shredding");
+        p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut n = 0;
+        assert!(shred_one(&d.join("a"), &mut Rng::new(), &mut n, Some(&p)).is_err());
+        for f in ["a/1.txt", "a/2.txt", "a/sub/3.txt", "a/sub/4.txt"] {
+            assert_eq!(fs::read(d.join(f)).unwrap(), b"still here", "{f}");
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_another_name_elsewhere_is_refused() {
+        let d = temp("links");
+        fs::write(d.join("one"), b"shared").unwrap();
+        fs::hard_link(d.join("one"), d.join("two")).unwrap();
+        assert!(shred_all(&[d.join("one")], None).is_err());
+        assert_eq!(fs::read(d.join("two")).unwrap(), b"shared");
         fs::remove_dir_all(&d).unwrap();
     }
 

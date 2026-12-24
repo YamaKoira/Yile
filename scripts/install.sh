@@ -64,6 +64,15 @@ for templates in "$FROM/Templates" "$HERE/../Templates"; do
     fi
 done
 
+# The folder icon library (right-click a folder > Folder icon). Your own ones are in ~/.config/yile/Icons.
+for icons in "$FROM/Icons" "$HERE/../Icons"; do
+    if [ -d "$icons" ]; then
+        mkdir -p "$APP/Icons"
+        cp -r "$icons/." "$APP/Icons/"
+        break
+    fi
+done
+
 # The icon: beside this script (a release folder) or in the source tree. It's kept beside the program and the
 # menu entry names it by its full path, so no icon theme lookup (or stale icon cache) can lose it.
 ICON=""
@@ -123,13 +132,13 @@ HOST
 fi
 
 case "$DEFAULT" in
-    yes) "$HERE/make-default.sh" ;;
+    yes) bash "$HERE/make-default.sh" ;;
     ask)
         if [ -t 0 ]; then
             echo
             read -r -p "Make Yile the default file manager (other apps open folders in it)? [y/N] " answer || true
             case "$answer" in
-                y|Y|yes|Yes) "$HERE/make-default.sh" ;;
+                y|Y|yes|Yes) bash "$HERE/make-default.sh" ;;
             esac
         fi
         ;;

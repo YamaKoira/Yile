@@ -57,7 +57,7 @@ cream tray for dark toolbars and a slate one for light toolbars. The add-on pick
 
 ## Test copy (no signing needed)
 
-`yarn-dev.bat` (Linux: `./yarn-dev.sh`) builds a test copy into `dist-dev\`, beside the installed Yarn:
+`yarn-dev.bat` (Linux: `bash yarn-dev.sh`) builds a test copy into `dist-dev\`, beside the installed Yarn:
 
 - `dist-dev\yarn-host.exe`, which answers only to the test add-on, registered with Firefox as `yarn_host_dev`
   (one HKCU registry key, no admin rights).

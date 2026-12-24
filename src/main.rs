@@ -67,7 +67,22 @@ fn start_arg() -> Option<std::ffi::OsString> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next()?;
     let path = if first == "--tab" { args.next()? } else { first };
-    (!path.is_empty() && path != "--pos" && path != "--tile").then_some(path)
+    if path.is_empty() || path == "--pos" || path == "--tile" {
+        return None;
+    }
+    // "yile ." or "yile Pictures" in a terminal: worked out now, before leave_start_folder.
+    static START: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+    Some(START.get_or_init(|| if std::path::Path::new(&path).exists() { std::path::absolute(&path).map(Into::into).unwrap_or(path) } else { path }).clone())
+}
+
+/// Whatever started Yile did so *in* some folder (the one that was opened, often), and as long as Yile runs, that
+/// folder is in use: a USB stick couldn't be removed until Yile was closed.
+fn leave_start_folder() {
+    let _ = start_arg();
+    let to = if cfg!(windows) { std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) } else { Some("/".into()) };
+    if let Some(dir) = to {
+        let _ = std::env::set_current_dir(dir);
+    }
 }
 
 /// `yile --version`. Yile has no console window of its own, so on Windows it borrows the one it was started from.
@@ -105,6 +120,7 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
+    leave_start_folder();
     let settings = settings::Settings::load();
     let session = session::Session::load();
     let mut vp = egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_min_inner_size([720.0, 460.0]).with_title("Yile").with_drag_and_drop(true);
@@ -153,5 +169,10 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "linux")]
     egui_winit::set_clipboard_hooks(wl_dnd::clipboard_hooks());
     let options = eframe::NativeOptions { viewport: vp, centered: centered && dropped_at.is_none() && !tiled, ..Default::default() };
-    eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, start_arg().map(std::path::PathBuf::from))))))
+    let result = eframe::run_native("Yile", options, Box::new(move |cc| Ok(Box::new(app::YileApp::new(cc, settings, session, start_arg().map(std::path::PathBuf::from))))));
+    // "Finish in background" (Linux): the window is gone, the jobs aren't done. jobs_bg ends the program when they are.
+    while instance::in_background() {
+        std::thread::park();
+    }
+    result
 }

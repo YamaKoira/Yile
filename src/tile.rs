@@ -263,36 +263,57 @@ pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option
         .replace("%MIRROR%", if mirror { "true" } else { "false" })
         .replace("%TILE%", if tile { "true" } else { "false" })
         .replace("%CENTER%", &center_share.map(|s| s.to_string()).unwrap_or_else(|| "0".into()));
-    let app_id = app_id.to_owned();
-    let _ = std::thread::Builder::new().name("kwin-arrange".into()).spawn(move || {
+    // The script waits for our window if KWin hasn't mapped it yet; it gets some time before it's cleaned up.
+    run_kwin_script(format!("{app_id}-arrange-{pid}"), script, std::time::Duration::from_secs(4));
+}
+
+/// Brings our window to the front, on Plasma: Wayland has no way for a window to do that by itself, so a folder opened
+/// from the browser would change a Yile that stays hidden behind it.
+#[cfg(target_os = "linux")]
+pub fn kwin_raise(app_id: &str) {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() || !std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_uppercase().contains("KDE") {
+        return;
+    }
+    let pid = std::process::id();
+    // (KWin 6 first; the names KWin 5 used after the "||".)
+    let script = format!(
+        "for (const w of (workspace.windowList || workspace.clientList).call(workspace)) {{
+    if (w.pid === {pid} && w.normalWindow && !w.transient) {{
+        w.minimized = false;
+        if (workspace.activeWindow !== undefined) workspace.activeWindow = w; else workspace.activeClient = w;
+    }}
+}}"
+    );
+    run_kwin_script(format!("{app_id}-raise-{pid}"), script, std::time::Duration::from_millis(300));
+}
+
+/// Runs a script inside KWin (on a thread of its own) and takes it out again after `keep`.
+#[cfg(target_os = "linux")]
+fn run_kwin_script(name: String, script: String, keep: std::time::Duration) {
+    let _ = std::thread::Builder::new().name("kwin-script".into()).spawn(move || {
+        // One at a time: two with the same name would take each other out.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let name = format!("{app_id}-arrange-{pid}");
         let file = dir.join(format!("{name}.js"));
         if std::fs::write(&file, script).is_err() {
             return;
         }
         let dbus = |args: &[&str]| -> Option<String> {
-            let out = std::process::Command::new("dbus-send")
-                .args(["--session", "--print-reply", "--dest=org.kde.KWin"])
-                .args(args)
-                .output()
-                .ok()?;
+            let out = std::process::Command::new("dbus-send").args(["--session", "--print-reply", "--dest=org.kde.KWin"]).args(args).output().ok()?;
             out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
         };
         let unload = || dbus(&["/Scripting", "org.kde.kwin.Scripting.unloadScript", &format!("string:{name}")]);
         unload();
-        let loaded = dbus(&[
-            "/Scripting",
-            "org.kde.kwin.Scripting.loadScript",
-            &format!("string:{}", file.display()),
-            &format!("string:{name}"),
-        ]);
+        let loaded = dbus(&["/Scripting", "org.kde.kwin.Scripting.loadScript", &format!("string:{}", file.display()), &format!("string:{name}")]);
         // The reply ends with "int32 <id>".
         let id = loaded.and_then(|r| r.split_whitespace().last().and_then(|n| n.parse::<i32>().ok()));
         if let Some(id) = id.filter(|id| *id >= 0) {
-            dbus(&[&format!("/Scripting/Script{id}"), "org.kde.kwin.Script.run"]);
-            // The script waits for our window if KWin hasn't mapped it yet; give it time, then clean up.
-            std::thread::sleep(std::time::Duration::from_secs(4));
+            // (KWin 6's path, then KWin 5's.)
+            if dbus(&[&format!("/Scripting/Script{id}"), "org.kde.kwin.Script.run"]).is_none() {
+                dbus(&[&format!("/{id}"), "org.kde.kwin.Script.run"]);
+            }
+            std::thread::sleep(keep);
             unload();
         }
         let _ = std::fs::remove_file(&file);
@@ -300,6 +321,7 @@ pub fn kwin_arrange(app_id: &str, mirror: bool, tile: bool, center_share: Option
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
 pub fn kwin_arrange(_app_id: &str, _mirror: bool, _tile: bool, _center_share: Option<f32>) {}
 
 /// Run inside KWin (KWin 6 scripting API).

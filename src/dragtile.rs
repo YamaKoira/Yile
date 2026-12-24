@@ -91,7 +91,7 @@ impl DragTile {
     fn drag(&mut self, ctx: &egui::Context) {
         let accent = theme::accent(true);
         let accent = [accent.r(), accent.g(), accent.b()];
-        let outcome = platform::native_drag(self.hwnd, &self.paths, &self.label, accent);
+        let outcome = platform::native_drag(self.hwnd, &self.paths, &self.label, accent, false);
         // Windows' drag loop ate the button release: tell egui, or the next drag needs a click first.
         let ppp = ctx.pixels_per_point();
         platform::release_stuck_left_button(self.hwnd, (SIZE[0] / 2.0 * ppp) as i32, (SIZE[1] / 2.0 * ppp) as i32);

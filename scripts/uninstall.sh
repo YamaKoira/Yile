@@ -13,7 +13,7 @@ fi
 # Folders go back to Dolphin if Yile had them.
 LIST="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list"
 if [ -f "$LIST" ] && grep -q '^inode/directory=yile.desktop' "$LIST"; then
-    "$(dirname "$(readlink -f "$0")")/restore-default.sh" || true
+    bash "$(dirname "$(readlink -f "$0")")/restore-default.sh" || true
 fi
 
 rm -f "$HOME/.local/bin/yile" \

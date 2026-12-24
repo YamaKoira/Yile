@@ -309,6 +309,8 @@ pub fn drag_ghost(ctx: &Context, d: &DragState, copy: bool) {
         Some(DropTarget::Section(_)) => "Add to sidebar".to_owned(),
         Some(DropTarget::Trash) => "Move to trash".to_owned(),
         Some(DropTarget::Launch(t)) => format!("Open with {}", t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        // Right-clicked over nothing in particular: say that it took. (On Linux it goes along out of the window.)
+        None if d.flipped => if cfg!(windows) { "Right-click: move / copy switched" } else { "Copy" }.to_owned(),
         None => String::new(),
     };
     egui::Area::new(egui::Id::new("yile_drag_ghost")).fixed_pos(p + egui::vec2(16.0, 16.0)).order(Order::Tooltip).interactable(false).show(ctx, |ui| {
@@ -373,7 +375,8 @@ pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: 
                 ui.label(RichText::new("Opens with").weak());
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(app).truncate());
-                    if ui.small_button("Change…").on_hover_text("Pick the app that opens this type of file").clicked() {
+                    // (Linux: Open with > Always open with.)
+                    if cfg!(windows) && ui.small_button("Change…").on_hover_text("Pick the app that opens this type of file").clicked() {
                         out.change_app = true;
                     }
                 });
@@ -422,7 +425,7 @@ pub fn properties_window(ctx: &Context, w: &mut crate::props::PropsWin, drives: 
             if ui.add_enabled(w.changed(), egui::Button::new("Apply")).clicked() {
                 out.apply = true;
             }
-            if ui.button("Windows properties…").on_hover_text("The native dialog: Security, Details, Previous versions").clicked() {
+            if cfg!(windows) && ui.button("Windows properties…").on_hover_text("The native dialog: Security, Details, Previous versions").clicked() {
                 out.native = true;
             }
         });

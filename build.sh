@@ -28,4 +28,4 @@ fi
 echo
 echo "BUILD SUCCESSFUL"
 echo "Output: $PWD/target/release/yile (and yarn-host)"
-echo "Install it with: scripts/install.sh"
+echo "Install it with: bash scripts/install.sh"

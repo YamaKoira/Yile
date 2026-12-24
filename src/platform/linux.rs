@@ -13,10 +13,12 @@ use std::{
 
 /// Mount points that are part of the system, not drives of their own.
 fn system_mount(point: &str) -> bool {
+    // A drive of your own can be mounted below these ("/home/yama/Games"); only the places themselves are the system's.
+    let home = std::env::var("HOME").unwrap_or_default();
     point == "[SWAP]"
-        || ["/boot", "/efi", "/usr", "/var", "/opt", "/srv", "/tmp", "/snap", "/home", "/root", "/nix", "/gnu"]
-            .iter()
-            .any(|s| point == *s || point.starts_with(&format!("{s}/")))
+        || ["/home", "/opt", "/srv"].contains(&point)
+        || (!home.is_empty() && point == home.trim_end_matches('/'))
+        || ["/boot", "/efi", "/usr", "/var", "/tmp", "/snap", "/root", "/nix", "/gnu"].iter().any(|s| point == *s || point.starts_with(&format!("{s}/")))
 }
 
 /// Partitions that are no one's files (EFI, Windows' reserved and recovery partitions...).
@@ -148,6 +150,8 @@ pub fn take_mount_result() -> Option<Result<PathBuf, String>> {
 // ---- open with ---------------------------------------------------------------------------------------------------
 
 struct DesktopApp {
+    /// Runs in a terminal (vim, htop...).
+    terminal: bool,
     /// Not in menus (it may still open files).
     no_display: bool,
     name: String,
@@ -203,7 +207,7 @@ fn parse_desktop(path: &Path) -> Option<DesktopApp> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut in_entry = false;
     let (mut name, mut exec, mut icon, mut mimes, mut kind) = (None, None, String::new(), Vec::new(), String::new());
-    let (mut hidden, mut no_display) = (false, false);
+    let (mut hidden, mut no_display, mut terminal) = (false, false, false);
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -221,13 +225,14 @@ fn parse_desktop(path: &Path) -> Option<DesktopApp> {
             "MimeType" => mimes = v.split(';').filter(|m| !m.is_empty()).map(str::to_owned).collect(),
             "Hidden" => hidden |= v.trim() == "true",
             "NoDisplay" => no_display |= v.trim() == "true",
+            "Terminal" => terminal |= v.trim() == "true",
             "Type" => kind = v.trim().to_owned(),
             _ => {}
         }
     }
     // Hidden: deleted.
     (!hidden && kind == "Application").then_some(())?;
-    Some(DesktopApp { no_display, name: name?, exec: exec?, icon, mimes, path: path.to_path_buf() })
+    Some(DesktopApp { terminal, no_display, name: name?, exec: exec?, icon, mimes, path: path.to_path_buf() })
 }
 
 /// The MIME type for a file extension, from the shared MIME database's globs.
@@ -395,6 +400,61 @@ fn exec_args(app: &DesktopApp, file: &Path) -> Vec<String> {
     out
 }
 
+/// `mimeapps.list` with `id` as the default for `mime` (everything else in it stays as it is).
+fn with_default(list: &str, mime: &str, id: &str) -> String {
+    const SECTION: &str = "[Default Applications]";
+    let line = format!("{mime}={id};");
+    let mut out: Vec<String> = Vec::new();
+    let (mut inside, mut done) = (false, false);
+    for l in list.lines() {
+        let t = l.trim();
+        if t.starts_with('[') {
+            inside = t == SECTION;
+            out.push(l.to_owned());
+            if inside && !done {
+                out.push(line.clone());
+                done = true;
+            }
+            continue;
+        }
+        if inside && t.split_once('=').is_some_and(|(k, _)| k.trim() == mime) {
+            continue;
+        }
+        out.push(l.to_owned());
+    }
+    if !done {
+        if out.last().is_some_and(|l| !l.trim().is_empty()) {
+            out.push(String::new());
+        }
+        out.extend([SECTION.to_owned(), line]);
+    }
+    out.join("\n") + "\n"
+}
+
+pub fn set_default_app(path: &Path, app: &OpenWithApp) -> Result<(), String> {
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let mime = mime_for_ext(&ext).ok_or("This kind of file isn't in the system's list of file types, so nothing can be set for it.")?;
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    // (Through a link, for dotfiles kept elsewhere: the link stays a link.)
+    let file = config.join("mimeapps.list");
+    let file = std::fs::canonicalize(&file).unwrap_or(file);
+    let old = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Not readable: writing a new one over it would lose every other choice in there.
+        Err(e) => return Err(format!("Couldn't read {}: {e}", file.display())),
+    };
+    let new = file.with_extension(format!("list.{}.tmp", std::process::id()));
+    std::fs::create_dir_all(file.parent().unwrap_or(&config))
+        .and_then(|()| std::fs::write(&new, with_default(&old, &mime, &app.id)))
+        .and_then(|()| std::fs::rename(&new, &file))
+        .map_err(|e| format!("Couldn't write {}: {e}", file.display()))?;
+    // Plasma's own programs go by a cache of these.
+    let _ = spawn_detached(&mut Command::new("kbuildsycoca6"));
+    Ok(())
+}
+
 fn file_uri(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut out = String::from("file://");
@@ -410,13 +470,18 @@ fn file_uri(path: &Path) -> String {
 
 pub fn launch_app(id: &str, file: &Path) -> Result<(), String> {
     let app = apps().get(id).ok_or_else(|| format!("{id} isn't installed any more."))?;
-    let args = exec_args(app, file);
+    let mut args = exec_args(app, file);
+    if app.terminal {
+        // Without a terminal around it, it would start, find no screen and quit again.
+        let (terminal, run) = find_terminal().ok_or_else(|| format!("{} runs in a terminal, and none was found (install Konsole, or set $TERMINAL).", app.name))?;
+        args.splice(0..0, std::iter::once(terminal).chain(run.map(str::to_owned)));
+    }
     let (program, rest) = args.split_first().ok_or("The app's .desktop file has no command.")?;
     spawn_detached(Command::new(program).args(rest).current_dir(file.parent().unwrap_or(Path::new("/")))).map_err(|e| format!("Couldn't start {}: {e}", app.name))
 }
 
 /// Starts a program and reaps it when it ends (so it never lingers as a zombie).
-fn spawn_detached(cmd: &mut Command) -> std::io::Result<()> {
+pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<()> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -426,23 +491,30 @@ fn spawn_detached(cmd: &mut Command) -> std::io::Result<()> {
 
 // ---- terminal ----------------------------------------------------------------------------------------------------
 
-pub fn terminal_here(dir: &Path) -> Result<(), String> {
+/// $TERMINAL, else Konsole, else the first one found; and what it wants before a command to run (if anything).
+fn find_terminal() -> Option<(String, Option<&'static str>)> {
     let on_path = |name: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()));
-    let mut tries: Vec<(String, Vec<String>)> = Vec::new();
-    let d = dir.to_string_lossy().into_owned();
-    tries.push(("konsole".into(), vec!["--workdir".into(), d.clone()]));
-    if let Ok(t) = std::env::var("TERMINAL") {
-        tries.push((t, Vec::new()));
+    let yours = std::env::var("TERMINAL").ok().filter(|t| !t.is_empty());
+    let known = ["konsole", "xdg-terminal-exec", "kitty", "alacritty", "foot", "wezterm", "gnome-terminal", "xfce4-terminal", "xterm"];
+    let program = yours.into_iter().chain(known.map(str::to_owned)).find(|t| on_path(t) || Path::new(t).is_file())?;
+    let run = match Path::new(&program).file_name()?.to_str()? {
+        "xdg-terminal-exec" | "kitty" | "foot" => None,
+        "wezterm" => Some("start"),
+        "gnome-terminal" => Some("--"),
+        "xfce4-terminal" => Some("-x"),
+        _ => Some("-e"),
+    };
+    Some((program, run))
+}
+
+pub fn terminal_here(dir: &Path) -> Result<(), String> {
+    let (program, _) = find_terminal().ok_or("No terminal app was found (install Konsole, or set $TERMINAL).")?;
+    let mut cmd = Command::new(&program);
+    // Konsole hands new windows to one that's already running, which has a folder of its own.
+    if Path::new(&program).file_name().is_some_and(|n| n == "konsole") {
+        cmd.arg("--workdir").arg(dir);
     }
-    for t in ["xdg-terminal-exec", "kitty", "alacritty", "foot", "wezterm", "gnome-terminal", "xfce4-terminal", "xterm"] {
-        tries.push((t.into(), Vec::new()));
-    }
-    for (program, args) in tries {
-        if on_path(&program) || Path::new(&program).is_file() {
-            return spawn_detached(Command::new(&program).args(&args).current_dir(dir)).map_err(|e| format!("Couldn't start {program}: {e}"));
-        }
-    }
-    Err("No terminal app was found (install Konsole, or set $TERMINAL).".into())
+    spawn_detached(cmd.current_dir(dir)).map_err(|e| format!("Couldn't start {program}: {e}"))
 }
 
 // ---- fonts -------------------------------------------------------------------------------------------------------
@@ -514,8 +586,19 @@ mod tests {
     }
 
     #[test]
+    fn defaults_are_set_without_touching_the_rest() {
+        let old = "[Added Associations]\nimage/png=gimp.desktop;\n\n[Default Applications]\nimage/png=old.desktop\ninode/directory=yile.desktop;\n";
+        assert_eq!(
+            with_default(old, "image/png", "yuva.desktop"),
+            "[Added Associations]\nimage/png=gimp.desktop;\n\n[Default Applications]\nimage/png=yuva.desktop;\ninode/directory=yile.desktop;\n"
+        );
+        assert_eq!(with_default("", "a/b", "c.desktop"), "[Default Applications]\na/b=c.desktop;\n");
+        assert_eq!(with_default("[Added Associations]\nx=y;", "a/b", "c.desktop"), "[Added Associations]\nx=y;\n\n[Default Applications]\na/b=c.desktop;\n");
+    }
+
+    #[test]
     fn system_mounts() {
         assert!(system_mount("/boot/efi") && system_mount("[SWAP]") && system_mount("/home"));
-        assert!(!system_mount("/run/media/yama/Data") && !system_mount("/mnt/games"));
+        assert!(!system_mount("/run/media/yama/Data") && !system_mount("/mnt/games") && !system_mount("/home/yama/Games"));
     }
 }
