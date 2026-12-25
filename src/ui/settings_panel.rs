@@ -3,7 +3,7 @@
 //! be seen beside the panel. A click beside it, its X, the gear or Esc slides it out again.
 
 use crate::{
-    settings::{DragToggle, DropDefault, Ellipsis, LabelLen, Settings, Spacing, Startup, Theme, WindowStart},
+    settings::{CountFolders, DragToggle, DropDefault, Ellipsis, LabelLen, Settings, Spacing, Startup, Theme, WindowStart},
     ui::{
         glyphs::{self, Glyph},
         theme,
@@ -62,6 +62,8 @@ pub struct SettingsPanel {
     typing: bool,
     /// Still (partly) on screen.
     pub visible: bool,
+    /// It has been opened before (in this window).
+    slid_before: bool,
 }
 
 impl SettingsPanel {
@@ -95,7 +97,13 @@ pub struct SettingsOut {
 /// or on its way in or out.
 pub fn show(ctx: &Context, open: &mut bool, area: Rect, state: &mut SettingsPanel, s: &mut Settings, around: &Around) -> SettingsOut {
     let mut out = SettingsOut::default();
-    let slide = ctx.animate_bool_with_time_and_easing(egui::Id::new("yile_settings_slide"), *open, SLIDE_TIME, egui::emath::easing::cubic_out);
+    let slide_id = egui::Id::new("yile_settings_slide");
+    if !state.slid_before {
+        // egui takes an animation it hasn't seen yet as finished: the first time, the panel would just be there.
+        state.slid_before = true;
+        ctx.animate_bool_with_time(slide_id, false, SLIDE_TIME);
+    }
+    let slide = ctx.animate_bool_with_time_and_easing(slide_id, *open, SLIDE_TIME, egui::emath::easing::cubic_out);
     state.visible = slide > 0.0;
     if !state.visible {
         state.find.clear();
@@ -459,6 +467,11 @@ fn folders(r: &mut Rows, s: &mut Settings, out: &mut SettingsOut) {
     });
     r.row("Hidden files", "", "show them in new tabs", |ui| {
         ui.checkbox(&mut s.default_view.show_hidden, "Show them in new tabs");
+    });
+    r.row("Selected folders", "Counts what is inside them, for the size in the bottom bar", "folder size count bottom bar status ssd hard drive", |ui| {
+        ui.selectable_value(&mut s.count_folders, CountFolders::Off, "Not counted");
+        ui.selectable_value(&mut s.count_folders, CountFolders::Ssd, "On SSDs").on_hover_text("Only on drives known to be SSDs. Some (USB sticks, RAID, btrfs) don't say what they are, and aren't counted.");
+        ui.selectable_value(&mut s.count_folders, CountFolders::Always, "Always").on_hover_text("Hard drives too: a big folder keeps one busy for a while");
     });
     r.row("Filter box", "", "starts with subfolders included search", |ui| {
         ui.checkbox(&mut s.search_subfolders, "Starts with subfolders included");

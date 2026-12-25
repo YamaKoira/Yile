@@ -249,6 +249,8 @@ pub struct YileApp {
     /// The window between the toolbar and the bottom bar (the Settings panel slides in there).
     pub between_bars: Rect,
     pub ops_running: usize,
+    /// The size of selected folders, for the bottom bar.
+    pub sel_size: crate::selsize::SelSize,
     pub pane_rects: Vec<Rect>,
     pub sidebar_width: f32,
     /// Split view: the left pane's share of the width.
@@ -412,6 +414,7 @@ impl YileApp {
             settings_panel: Default::default(),
             between_bars: Rect::NOTHING,
             ops_running: 0,
+            sel_size: Default::default(),
             pane_rects: Vec::new(),
             sidebar_width,
             split_ratio,
@@ -859,6 +862,7 @@ impl YileApp {
             if done {
                 self.ops_running = self.ops_running.saturating_sub(1);
             }
+            self.sel_size.forget();
             self.toast(text, is_err);
             for p in self.ws.tab_mut().panes.iter_mut() {
                 p.mark_changed(now);
@@ -866,6 +870,7 @@ impl YileApp {
         }
         while let Ok(r) = self.op_rx.try_recv() {
             self.ops_running = self.ops_running.saturating_sub(1);
+            self.sel_size.forget();
             if let Some(i) = self.followups.iter().position(|(key, _)| *key == r.request.sources) {
                 let (_, next) = self.followups.remove(i);
                 if r.error.is_none() && !r.cancelled {
@@ -2803,7 +2808,7 @@ impl YileApp {
         }
         if let Err(e) = validate_name(&new) {
             self.toast(e, true);
-            self.ws.pane_mut().rename = Some(crate::workspace::pane::Rename { id: r.id, original: r.original, text, fresh: true, group: r.group });
+            self.ws.pane_mut().rename = Some(crate::workspace::pane::Rename { id: r.id, original: r.original, text, fresh: true, group: r.group, brackets: 0 });
             return;
         }
         if !r.group.is_empty() {

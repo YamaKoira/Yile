@@ -1,3 +1,4 @@
+pub mod brackets;
 pub mod dialogs;
 pub mod fileicon;
 pub mod foldericon_dlg;
@@ -89,7 +90,8 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             open: jobs_open,
             note: app.status_note.as_ref().map(|(text, at)| (text.as_str(), (now - at) as f32)),
         });
-        status::show(ui, app.ws.pane(), &app.drives, app.ops_running.saturating_sub(engine_jobs), &app.shreds, readout, cmds);
+        app.sel_size.update(ctx, app.ws.pane(), app.settings.count_folders);
+        status::show(ui, app.ws.pane(), app.sel_size.total(), &app.drives, app.ops_running.saturating_sub(engine_jobs), &app.shreds, readout, cmds);
     });
     app.between_bars = Rect::from_min_max(toolbar.response.rect.left_bottom(), status.response.rect.right_top());
 

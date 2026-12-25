@@ -30,6 +30,8 @@ pub struct Listing {
     pub visible_count: usize,
     pub dir_count: usize,
     pub file_count: usize,
+    /// The files among them together (not what is inside the folders).
+    pub file_bytes: u64,
 }
 
 impl Listing {
@@ -42,6 +44,7 @@ impl Listing {
         self.visible_count = 0;
         self.dir_count = 0;
         self.file_count = 0;
+        self.file_bytes = 0;
         self.gen += 1;
     }
 
@@ -56,6 +59,7 @@ impl Listing {
         self.hidden_count = 0;
         self.dir_count = 0;
         self.file_count = 0;
+        self.file_bytes = 0;
         for (i, e) in self.raw.iter().enumerate() {
             if e.hidden && !v.show_hidden {
                 self.hidden_count += 1;
@@ -68,6 +72,7 @@ impl Listing {
                 self.dir_count += 1;
             } else {
                 self.file_count += 1;
+                self.file_bytes += e.size;
             }
             idx.push(i);
         }

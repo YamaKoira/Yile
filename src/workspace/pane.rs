@@ -64,6 +64,8 @@ pub struct Rename {
     /// Several items selected: they all get the typed name, numbered "name (1)", "name (2)"... in the order shown
     /// (empty: only this one).
     pub group: Vec<crate::files::batch::Item>,
+    /// Closing brackets put in by themselves and not typed over yet (see ui::brackets).
+    pub brackets: u32,
 }
 
 pub struct Band {
@@ -113,6 +115,8 @@ pub struct Pane {
     pub sel_count: usize,
     pub sel_dirs: usize,
     pub sel_bytes: u64,
+    /// Tells one selection from another (the same items give the same number, in any order).
+    pub sel_key: u64,
     pub loading: bool,
     /// The listing generation last told to loose.rs (the folder's own loose-files answer, for the sidebar).
     pub loose_fed: u64,
@@ -278,6 +282,7 @@ impl Pane {
             sel_count: 0,
             sel_dirs: 0,
             sel_bytes: 0,
+            sel_key: 0,
             loading: false,
             loose_fed: u64::MAX,
             error: None,
@@ -672,7 +677,7 @@ impl Pane {
                         self.cursor = Some(id.clone());
                         self.reveal = true;
                         if self.pending_rename {
-                            self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true, group: Vec::new() });
+                            self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true, group: Vec::new(), brackets: 0 });
                         }
                         self.refresh_selection_summary();
                     }
@@ -729,11 +734,15 @@ impl Pane {
     // ---- selection --------------------------------------------------------------------------------------------
 
     fn refresh_selection_summary(&mut self) {
-        let (mut count, mut dirs, mut bytes) = (0, 0, 0u64);
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let (mut count, mut dirs, mut bytes, mut key) = (0, 0, 0u64, 0u64);
         if !self.selected.is_empty() {
             for e in &self.listing.raw {
                 if self.selected.contains(&e.id) {
                     count += 1;
+                    let mut h = DefaultHasher::new();
+                    (&e.id, e.size).hash(&mut h);
+                    key = key.wrapping_add(h.finish());
                     if e.is_dir {
                         dirs += 1;
                     } else {
@@ -745,6 +754,7 @@ impl Pane {
         self.sel_count = count;
         self.sel_dirs = dirs;
         self.sel_bytes = bytes;
+        self.sel_key = key;
     }
 
     fn prune_selection(&mut self) {
@@ -937,7 +947,7 @@ impl Pane {
             Vec::new()
         };
         self.cursor = Some(id.clone());
-        self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true, group });
+        self.rename = Some(Rename { id, original: name.clone(), text: name, fresh: true, group, brackets: 0 });
         self.reveal = true;
         true
     }

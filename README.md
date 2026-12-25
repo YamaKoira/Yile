@@ -35,6 +35,8 @@ What it is:
   window), and a path bar you can type into (Ctrl+L).
 - A filter box that can also search every subfolder (Ctrl+F). Search results show which folder each file was found in,
   and can open in a view of their own.
+- A bottom bar that says how many folders and files there are and how big, and what the selected folders hold (counted
+  in the background; only on SSDs unless you say otherwise in Settings > Folders).
 - A Home folder of your own choosing (mine isn't the Windows user folder).
 - The window comes back at its last size and place on screen, or centered if you prefer.
 - Settings slide in beside your files, so you see what each one does. Ctrl+F finds one by name, and resting the pointer on
@@ -49,6 +51,7 @@ What it is:
   about in the jobs window, both files side by side (Keep both / Replace / Skip); identical files are skipped by
   themselves and Replace sends the old one to Yile's trash. Shredding and dropped-link downloads show there too.
 - Undo and redo (Ctrl+Z, Ctrl+Y) for moves, copies, renames, new items and deletes.
+- Typing `{` or `[` in a name puts the closing one there too.
 - Batch rename (Shift+F2), with find and replace (regular expressions too) and a preview.
 - Yile's own trash per drive (optional, the Recycle Bin otherwise), restorable and listed together in one view.
 - Shred: overwrite and delete, folders included (Ctrl+Shift+Delete).

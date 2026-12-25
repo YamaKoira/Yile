@@ -25,6 +25,7 @@ mod places;
 mod progress;
 mod props;
 mod platform;
+mod selsize;
 mod session;
 mod settings;
 mod tile;

@@ -1148,6 +1148,7 @@ fn rename_editor(ui: &mut Ui, base: egui::Id, area: Rect, centered: bool, font: 
     } else {
         Rect::from_min_size(pos2(area.left(), area.center().y - h / 2.0), vec2(w, h))
     };
+    crate::ui::brackets::pair(ui.ctx(), id, &r.text, &mut r.brackets);
     let edit = egui::TextEdit::singleline(&mut r.text)
         .id(id)
         .font(font)
@@ -1183,6 +1184,7 @@ fn icon_rename_editor(ui: &mut Ui, id: egui::Id, area: Rect, font: FontId, r: &m
     // Enter finishes, as in the other views (in a multi-line box it would add a line break).
     let focused = ui.memory(|m| m.has_focus(id));
     let enter = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    crate::ui::brackets::pair(ui.ctx(), id, &r.text, &mut r.brackets);
     let resp = egui::Area::new(id.with("float"))
         .order(egui::Order::Foreground)
         .fixed_pos(area.min)

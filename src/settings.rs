@@ -68,6 +68,16 @@ impl LabelLen {
     }
 }
 
+/// Which selected folders get their size counted for the bottom bar.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CountFolders {
+    Off,
+    /// Only on drives known to be SSDs: it reads through everything inside, which keeps a hard drive busy.
+    #[default]
+    Ssd,
+    Always,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Ellipsis {
     /// "this is a very lo…"
@@ -151,6 +161,8 @@ pub struct Settings {
     pub special_folder_icons: bool,
     /// A folder with a name colour (its own or from the rules) has its built-in icon in that colour too.
     pub tint_folder_icons: bool,
+    /// The bottom bar shows the size of selected folders.
+    pub count_folders: CountFolders,
     /// New tabs start with "Include subfolders" on in the filter box.
     pub search_subfolders: bool,
     /// Windows: the taskbar Jump List (right-click Yile's taskbar button) lists the bookmarks of one sidebar section.
@@ -220,6 +232,7 @@ impl Default for Settings {
             loose_files: true,
             special_folder_icons: true,
             tint_folder_icons: true,
+            count_folders: CountFolders::Ssd,
             search_subfolders: false,
             jump_list: true,
             jump_list_section: "Places".into(),
