@@ -249,6 +249,9 @@ pub struct YileApp {
     /// The window between the toolbar and the bottom bar (the Settings panel slides in there).
     pub between_bars: Rect,
     pub ops_running: usize,
+    /// Files taken out of an archive, and what was to be done with them.
+    taken_tx: std::sync::mpsc::Sender<Cmd>,
+    taken_rx: std::sync::mpsc::Receiver<Cmd>,
     /// The size of selected folders, for the bottom bar.
     pub sel_size: crate::selsize::SelSize,
     pub pane_rects: Vec<Rect>,
@@ -306,11 +309,14 @@ impl YileApp {
         crate::foldericons::set_wake(wake.clone());
         crate::animated::set_wake(wake.clone());
         crate::instance::serve(wake.clone());
+        crate::archfs::set_wake(wake.clone());
+        crate::sevenzip::clean_up_opened();
         let (scanner, scan_rx) = Scanner::new(wake.clone());
         let (op_tx, op_rx) = channel();
         let (job_tx, job_rx) = channel();
         let (drives_tx, drives_rx) = channel();
         let (note_tx, note_rx) = channel();
+        let (taken_tx, taken_rx) = channel();
         let watcher = DirWatcher::new(wake.clone());
         archive::configure(&settings.sevenzip_path);
         let arg_target = start_arg.as_ref().map(|a| {
@@ -414,6 +420,8 @@ impl YileApp {
             settings_panel: Default::default(),
             between_bars: Rect::NOTHING,
             ops_running: 0,
+            taken_tx,
+            taken_rx,
             sel_size: Default::default(),
             pane_rects: Vec::new(),
             sidebar_width,
@@ -480,7 +488,7 @@ impl YileApp {
         }
         self.follow_sent = Some(entry.path.clone());
         // Folders aren't sent at all (making one selects it, and Yuva has nothing to show for it).
-        if !entry.is_dir {
+        if !entry.is_dir && !crate::archfs::is_inside(&entry.path) {
             crate::yuva_follow::selected(&entry.path);
         }
     }
@@ -519,10 +527,15 @@ impl YileApp {
         platform::set_jump_list(items);
     }
 
-    fn spawn_op(&mut self, req: OpRequest) {
+    fn spawn_op(&mut self, mut req: OpRequest) {
         self.ops_running += 1;
+        // Out of an archive: always a copy (they're read-only here). 7-Zip does the work.
+        let unpack = req.kind.is_archive_op() || (matches!(req.kind, OpKind::Copy | OpKind::Move) && req.sources.iter().any(|s| crate::archfs::is_inside(s)));
+        if unpack && req.kind == OpKind::Move {
+            req.kind = OpKind::Copy;
+        }
         // Experimental: Yile's own copy engine for copies and moves.
-        let engine = self.settings.copy_engine && matches!(req.kind, OpKind::Copy | OpKind::Move) && req.dest.is_some();
+        let engine = !unpack && self.settings.copy_engine && matches!(req.kind, OpKind::Copy | OpKind::Move) && req.dest.is_some();
         // With the engine on, shredding is a job in the jobs window too (otherwise: the status bar, as before).
         let shred_job = req.kind == OpKind::Shred && self.settings.copy_engine;
         let progress = if req.kind == OpKind::Shred {
@@ -533,15 +546,19 @@ impl YileApp {
                 self.shreds.push(p.clone());
             }
             Some(p)
+        } else if unpack {
+            Some(Arc::new(Progress::new("Extracting")))
         } else if engine {
             Some(Arc::new(Progress::new(if req.kind == OpKind::Move { "Moving" } else { "Copying" })))
         } else {
             None
         };
         let ask: Arc<crate::jobs::Ask> = Arc::default();
-        let job = match (&progress, engine || shred_job) {
+        let job = match (&progress, engine || shred_job || unpack) {
             (Some(p), true) => {
                 let kind = match req.kind {
+                    OpKind::CompressZip | OpKind::Compress7z => crate::jobs::JobKind::Compress,
+                    _ if unpack => crate::jobs::JobKind::Extract,
                     OpKind::Move => crate::jobs::JobKind::Move,
                     OpKind::Shred => crate::jobs::JobKind::Shred,
                     _ => crate::jobs::JobKind::Copy,
@@ -550,7 +567,7 @@ impl YileApp {
             }
             _ => None,
         };
-        let opts = crate::files::engine::Options { replace_to_trash: self.settings.replace_to_trash };
+        let opts = crate::files::engine::Options { replace_to_trash: self.settings.replace_to_trash, staged: false };
         let (tx, wake, hwnd) = (self.op_tx.clone(), self.wake.clone(), self.hwnd);
         let _ = std::thread::Builder::new().name("yile-op".into()).spawn(move || {
             // Thumbnails let go of what this moves, copies or deletes first (and keep away from what arrives), so
@@ -570,9 +587,10 @@ impl YileApp {
             let (error, created) = if req.kind.is_yile_trash_op() {
                 let (done, error) = crate::files::ops::run_trash_op(&req, progress.as_deref());
                 (error, done)
-            } else if let (true, Some(p)) = (engine, progress.as_deref()) {
+            } else if let (true, Some(p)) = (engine || unpack, progress.as_deref()) {
                 // Names that already exist are asked about in the jobs window (the worker waits for the answers).
-                let out = crate::files::engine::run(&req, p, opts, &mut |c| {
+                let run = if unpack { crate::sevenzip::run_op } else { crate::files::engine::run };
+                let out = run(&req, p, opts, &mut |c| {
                     // While you decide, the window shows thumbnails of both files: thumbnails may touch them now.
                     hands_off.borrow_mut().take();
                     let answers = ask.ask(c, p, &*wake);
@@ -885,7 +903,7 @@ impl YileApp {
                 let _ = std::fs::remove_dir_all(stage);
             }
             // Copies and moves you started (not Ctrl+Z putting things back), even if they stopped partway.
-            if r.request.record && matches!(r.request.kind, OpKind::Copy | OpKind::Move) {
+            if r.request.record && (matches!(r.request.kind, OpKind::Copy | OpKind::Move) || r.request.kind.is_archive_op()) {
                 if let Some(dest) = r.request.dest.clone() {
                     // A copy leaves the originals where they were: the folder they came from keeps them selected.
                     let source_dir = r.request.sources.first().and_then(|p| p.parent()).filter(|_| r.request.kind == OpKind::Copy).map(std::path::Path::to_path_buf);
@@ -896,7 +914,7 @@ impl YileApp {
                 self.ws.pane_mut().pending_select = r.request.dest.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
             }
             // The copy engine carries on past errors: what did arrive can still be undone.
-            let partly = r.moved.as_ref().is_some_and(|m| !m.is_empty()) || !r.trashed_originals.is_empty() || (matches!(r.request.kind, OpKind::Copy | OpKind::YileTrash) && !r.created.is_empty());
+            let partly = r.moved.as_ref().is_some_and(|m| !m.is_empty()) || !r.trashed_originals.is_empty() || ((matches!(r.request.kind, OpKind::Copy | OpKind::YileTrash) || r.request.kind.is_archive_op()) && !r.created.is_empty());
             if (r.error.is_some() || r.cancelled) && partly {
                 self.record_undo(&r);
             }
@@ -911,6 +929,8 @@ impl YileApp {
                     let verb = match r.request.kind {
                         OpKind::Move => "Move",
                         OpKind::Shred => "Shredding",
+                        OpKind::Extract | OpKind::ExtractToFolder => "Extracting",
+                        OpKind::CompressZip | OpKind::Compress7z => "Compressing",
                         _ => "Copy",
                     };
                     self.op_note(format!("{verb} cancelled. What was already done stays."));
@@ -935,6 +955,8 @@ impl YileApp {
                         OpKind::TrashPurge => format!("Deleted {n} item(s)"),
                         OpKind::Shred => format!("Shredded {n} item(s)"),
                         OpKind::Merge => "Folders merged".to_owned(),
+                        OpKind::Extract | OpKind::ExtractToFolder => format!("Extracted {n} archive(s)"),
+                        OpKind::CompressZip | OpKind::Compress7z => format!("Compressed {n} item(s) to {}", r.created.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                     };
                     if !shown_in_jobs {
                         let msg = match &r.note {
@@ -949,6 +971,9 @@ impl YileApp {
                 p.mark_changed(now);
             }
         }
+        while let Ok(cmd) = self.taken_rx.try_recv() {
+            self.exec(ctx, cmd);
+        }
         while let Ok((id, end)) = self.job_rx.try_recv() {
             let failed = !end.errors.is_empty();
             let text = end.text.clone();
@@ -957,7 +982,7 @@ impl YileApp {
             if (!self.jobs.finish(id, end) || failed) && !cancelled {
                 if failed {
                     self.toast(text, true);
-                } else {
+                } else if !text.is_empty() {
                     self.op_note(text);
                 }
             }
@@ -1031,6 +1056,8 @@ impl YileApp {
         ctx.request_repaint_after(Duration::from_secs(6));
         let mut wanted: HashSet<PathBuf> = self.ws.tab().panes.iter().map(|p| p.dir.clone()).collect();
         // The combined trash has no folder of its own: watch every drive's trash for it.
+        // (Inside an archive there's nothing to watch.)
+        wanted.retain(|d| !crate::archfs::is_place(d));
         if wanted.remove(&trash::all_path()) {
             wanted.extend(trash::all_dirs());
         }
@@ -1302,7 +1329,7 @@ impl YileApp {
         }
         if let Some(d) = &self.drag {
             let inside = ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| i.content_rect().contains(p)));
-            if !inside && self.settings.native_drag_out && ctx.input(|i| i.pointer.primary_down()) {
+            if !inside && self.settings.native_drag_out && !crate::archfs::is_place(&d.from_dir) && ctx.input(|i| i.pointer.primary_down()) {
                 // Windows' drag loop blocks this thread, so whatever was on screen stays frozen until the drop.
                 // Draw one frame without the label first, so it isn't left stuck at the window's edge.
                 if !self.drag_out_armed {
@@ -1376,7 +1403,8 @@ impl YileApp {
         if m.command {
             true
         } else if m.shift {
-            false
+            // (Out of an archive it's always a copy.)
+            crate::archfs::is_place(from)
         } else {
             self.cross_drive_copies(from, dest)
         }
@@ -1384,7 +1412,7 @@ impl YileApp {
 
     /// A plain drop copies: to another drive, unless Settings says always move.
     fn cross_drive_copies(&self, from: &std::path::Path, dest: &std::path::Path) -> bool {
-        self.settings.drop_default == crate::settings::DropDefault::Windows && drive_key(from) != drive_key(dest)
+        crate::archfs::is_place(from) || self.settings.drop_default == crate::settings::DropDefault::Windows && drive_key(from) != drive_key(dest)
     }
 
     /// Files dragged in from other applications (Explorer, 7-Zip, a browser...): hover feedback and the drop itself.
@@ -1580,7 +1608,14 @@ impl YileApp {
 
     fn exec(&mut self, ctx: &Context, cmd: Cmd) {
         let now = Instant::now();
+        let Some(cmd) = self.in_archive(cmd) else { return };
         match cmd {
+            Cmd::OpenArchive(p) => self.nav(p),
+            Cmd::Extract { archives, folder } => {
+                let kind = if folder { OpKind::ExtractToFolder } else { OpKind::Extract };
+                self.archive_op(kind, archives);
+            }
+            Cmd::Compress { paths, zip } => self.archive_op(if zip { OpKind::CompressZip } else { OpKind::Compress7z }, paths),
             Cmd::Mount(device) => {
                 platform::mount_drive(&device, self.wake.clone());
                 self.toast(format!("Mounting {device}…"), false);
@@ -1615,6 +1650,8 @@ impl YileApp {
                 } else if let Some(dir) = platform::shortcut_folder(&p) {
                     // A shortcut to a folder: go there, like any folder.
                     self.nav(dir);
+                } else if self.opens_as_folder(&p) {
+                    self.nav(p);
                 } else if self.settings.text_in_editor && crate::edit::is_plain_text(&p) {
                     let r = crate::edit::open(&self.settings.text_editor, std::slice::from_ref(&p));
                     self.check(r);
@@ -1670,9 +1707,12 @@ impl YileApp {
                         self.toast("That's a lot of items to open at once. Select fewer.", true);
                         return;
                     }
+                    let alone = items.len() == 1;
                     for (p, is_dir) in items {
                         if is_dir {
                             self.exec(ctx, Cmd::OpenInNewTab(p));
+                        } else if crate::archfs::is_inside(&p) || (alone && self.opens_as_folder(&p)) {
+                            self.exec(ctx, Cmd::Open(p));
                         } else {
                             let r = platform::open_path(&p);
                             self.check(r);
@@ -1683,7 +1723,7 @@ impl YileApp {
             Cmd::Navigate(p) => self.nav(p),
             Cmd::NavigateText(s) => {
                 let p = clean_path_text(&s);
-                if p.is_file() {
+                if p.is_file() && !self.opens_as_folder(&p) {
                     if let Some(parent) = p.parent().map(|x| x.to_path_buf()) {
                         self.nav(parent);
                         self.ws.pane_mut().pending_select = p.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -1843,7 +1883,7 @@ impl YileApp {
                 self.exec(ctx, Cmd::TrashPaths(new));
             }
             Cmd::DropOn { paths, dest, copy } => {
-                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).collect();
+                let paths: Vec<PathBuf> = paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_ok() || crate::archfs::is_inside(p)).collect();
                 if paths.is_empty() {
                     return;
                 }
@@ -2332,6 +2372,10 @@ impl YileApp {
                 }
             }
             (OpKind::YileTrash, _) if !r.created.is_empty() => self.undo_push(&format!("Trashing {} item(s)", r.created.len()), Undo::YileTrashed(r.created.clone())),
+            (k, _) if k.is_archive_op() && !r.created.is_empty() => {
+                let what = if matches!(k, OpKind::Extract | OpKind::ExtractToFolder) { "Extracting" } else { "Compressing" };
+                self.undo_push(&format!("{what} {} item(s)", req.sources.len()), Undo::Copied(r.created.clone(), r.replaced.clone()));
+            }
             (OpKind::Trash, _) => self.undo_push(&format!("Recycle of {} item(s)", req.sources.len()), Undo::Trashed(req.sources.clone())),
             _ => {}
         }
@@ -2589,7 +2633,7 @@ impl YileApp {
         for tab in self.ws.tabs.iter_mut() {
             for pane in tab.panes.iter_mut() {
                 // The open folder's own listing answers "does it have loose files?" for the sidebar, right away.
-                if pane.loose_fed != pane.listing.gen && !pane.loading && pane.search.is_none() && pane.error.is_none() {
+                if pane.loose_fed != pane.listing.gen && !crate::archfs::is_place(&pane.dir) && !pane.loading && pane.search.is_none() && pane.error.is_none() {
                     pane.loose_fed = pane.listing.gen;
                     let loose = pane.listing.raw.iter().any(|e| crate::loose::counts(&e.name, e.is_dir, e.hidden));
                     crate::loose::learn(&pane.dir, loose);
@@ -2644,7 +2688,7 @@ impl YileApp {
                     }
                     _ => {}
                 }
-                if auto && !pane.loading && !pane.listing.raw.is_empty() && self.auto_checked.get(&id) != Some(&pane.dir) {
+                if auto && !crate::archfs::is_place(&pane.dir) && !pane.loading && !pane.listing.raw.is_empty() && self.auto_checked.get(&id) != Some(&pane.dir) {
                     self.auto_checked.insert(id, pane.dir.clone());
                     let remembered = remember && self.view_mem.contains_key(&key);
                     if !remembered && pane.view.mode != ViewMode::Icons && media_heavy(&pane.listing) {
@@ -2672,7 +2716,7 @@ impl YileApp {
             self.toast("There's nothing to paste.", true);
             return;
         };
-        let sources: Vec<PathBuf> = clip.paths.into_iter().filter(|p| p.exists()).collect();
+        let sources: Vec<PathBuf> = clip.paths.into_iter().filter(|p| p.exists() || crate::archfs::is_inside(p)).collect();
         if sources.is_empty() {
             self.toast("The copied items no longer exist.", true);
             return;
@@ -2724,6 +2768,105 @@ impl YileApp {
             Some((_, p)) => Cmd::NewFromTemplate(p.clone()),
             None => Cmd::NewFile,
         }
+    }
+
+    /// A double-click on this file goes into it, like into a folder.
+    fn opens_as_folder(&self, p: &std::path::Path) -> bool {
+        self.settings.open_archives && crate::archfs::opens_by_default(p) && archive::cli().is_some() && p.is_file()
+    }
+
+    /// Unpacks or packs next to where things are (search results can come from several folders).
+    fn archive_op(&mut self, kind: OpKind, paths: Vec<PathBuf>) {
+        if kind == OpKind::CompressZip || kind == OpKind::Compress7z {
+            if let Some(dest) = paths.first().and_then(|p| p.parent()).map(std::path::Path::to_path_buf) {
+                self.spawn_op(OpRequest { kind, sources: paths, dest: Some(dest), record: true });
+            }
+            return;
+        }
+        let mut by_folder: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        for p in paths {
+            let Some(dir) = p.parent().map(std::path::Path::to_path_buf) else { continue };
+            match by_folder.iter_mut().find(|(d, _)| *d == dir) {
+                Some((_, v)) => v.push(p),
+                None => by_folder.push((dir, vec![p])),
+            }
+        }
+        for (dest, sources) in by_folder {
+            self.spawn_op(OpRequest { kind, sources, dest: Some(dest), record: true });
+        }
+    }
+
+    /// What a command means inside an archive. Files in there are taken out first for programs that open them, and
+    /// whatever would change the archive isn't done. None: dealt with.
+    fn in_archive(&mut self, cmd: Cmd) -> Option<Cmd> {
+        use crate::archfs::{is_inside, is_place};
+        let here = is_place(&self.ws.pane().dir);
+        let inside = |v: &[PathBuf]| v.iter().any(|p| is_inside(p));
+        let blocked = match &cmd {
+            Cmd::Open(p) if is_inside(p) && !is_dir_in_archive(p) => {
+                self.take_out(vec![p.clone()], |mut v| v.pop().map(Cmd::Open));
+                return None;
+            }
+            Cmd::OpenWith(p) if is_inside(p) => {
+                self.take_out(vec![p.clone()], |mut v| v.pop().map(Cmd::OpenWith));
+                return None;
+            }
+            Cmd::OpenWithApp(p, app) if is_inside(p) => {
+                let app = app.clone();
+                self.take_out(vec![p.clone()], move |mut v| v.pop().map(|p| Cmd::OpenWithApp(p, app)));
+                return None;
+            }
+            Cmd::Edit(v) if inside(v) => {
+                self.take_out(v.clone(), |v| Some(Cmd::Edit(v)));
+                return None;
+            }
+            Cmd::Yuva(v, queue) if inside(v) => {
+                let queue = *queue;
+                self.take_out(v.clone(), move |v| Some(Cmd::Yuva(v, queue)));
+                return None;
+            }
+            // Let go where it came from: nothing meant by it.
+            Cmd::DropOn { paths, dest, .. } if is_place(dest) && paths.iter().all(|p| p.parent() == Some(dest.as_path())) => return None,
+            Cmd::Open(p) | Cmd::Navigate(p) if is_inside(p) => return Some(Cmd::Navigate(p.clone())),
+            Cmd::DropOn { dest, .. } | Cmd::PasteInto(dest) => is_place(dest),
+            Cmd::CopyToOther | Cmd::MoveToOther => false,
+            Cmd::Cut | Cmd::Paste | Cmd::Trash | Cmd::Delete | Cmd::Shred | Cmd::Rename | Cmd::BatchRename | Cmd::NewFolder | Cmd::NewFile | Cmd::NewFromTemplate(_) => here,
+            Cmd::TrashPaths(v) => inside(v),
+            Cmd::LaunchWith { .. } | Cmd::Properties(_) | Cmd::NativeProperties(_) | Cmd::NativeMenu(_) | Cmd::TerminalHere(_) | Cmd::FolderIcon(_) | Cmd::FolderIconSet(..) | Cmd::FolderColor(..) | Cmd::SetWallpaper(..) | Cmd::OpenLinkLocation(_) if here => {
+                self.toast("That doesn't work inside an archive. Copy it out first.", true);
+                return None;
+            }
+            _ => false,
+        };
+        if blocked {
+            let msg = if matches!(cmd, Cmd::Cut) { "Archives are read-only in Yile. Use Copy instead." } else { "Archives are read-only in Yile: copy out of them, not into them." };
+            self.toast(msg, true);
+            return None;
+        }
+        Some(cmd)
+    }
+
+    /// Unpacks files to a temporary folder (a job, so a big one shows its progress), then goes on with them.
+    fn take_out(&mut self, paths: Vec<PathBuf>, then: impl FnOnce(Vec<PathBuf>) -> Option<Cmd> + Send + 'static) {
+        let p = Arc::new(Progress::new("Extracting"));
+        let id = self.jobs.add(crate::jobs::JobKind::Extract, p.clone(), Arc::default(), &paths, None);
+        let (tx, out, wake) = (self.job_tx.clone(), self.taken_tx.clone(), self.wake.clone());
+        let _ = std::thread::Builder::new().name("yile-take-out".into()).spawn(move || {
+            let r = crate::sevenzip::take_out(&paths, &p);
+            p.set_phase(crate::progress::phase::DONE);
+            let end = match r {
+                Ok((files, warning)) => {
+                    if let Some(cmd) = then(files) {
+                        let _ = out.send(cmd);
+                    }
+                    crate::jobs::JobEnd { text: warning.unwrap_or_default(), cancelled: false, errors: vec![] }
+                }
+                Err(_) if p.cancelled() => crate::jobs::JobEnd { text: "Cancelled.".into(), cancelled: true, errors: vec![] },
+                Err(e) => crate::jobs::JobEnd { text: format!("Couldn't open it: {e}"), cancelled: false, errors: vec![(paths[0].clone(), e)] },
+            };
+            let _ = tx.send((id, end));
+            wake();
+        });
     }
 
     fn create_item(&mut self, folder: bool) {
@@ -3047,9 +3190,25 @@ impl eframe::App for YileApp {
             }
             self.show_settings = open;
         }
+        // An archive's password: asked for by whatever is reading it (a listing, a job), which waits meanwhile.
+        if self.prompt.as_ref().is_some_and(|p| matches!(p.kind, PromptKind::ArchivePassword(id) if !crate::archfs::is_asking(id))) {
+            self.prompt = None;
+        }
+        if self.prompt.is_none() {
+            if let Some((id, archive, again)) = crate::archfs::question() {
+                let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let title = if again { format!("Wrong password. Try again: {name}") } else { format!("Password for {name}") };
+                self.prompt = Some(Prompt { title, text: String::new(), kind: PromptKind::ArchivePassword(id), fresh: true });
+            }
+        }
         if let Some(p) = self.prompt.as_mut() {
             if let Some(ok) = dialogs::prompt(ctx, p) {
-                if let Some(p) = self.prompt.take() {
+                if let PromptKind::ArchivePassword(id) = p.kind {
+                    // (As typed: a space can be part of it.)
+                    let word = std::mem::take(&mut p.text);
+                    crate::archfs::answer(id, (ok && !word.is_empty()).then_some(word));
+                    self.prompt = None;
+                } else if let Some(p) = self.prompt.take() {
                     let text = p.text.trim().to_owned();
                     if ok && !text.is_empty() {
                         match p.kind {
@@ -3065,6 +3224,7 @@ impl eframe::App for YileApp {
                                     item.name = text;
                                 }
                             }
+                            PromptKind::ArchivePassword(_) => {}
                         }
                         self.sidebar_changed = true;
                     }
@@ -3197,6 +3357,11 @@ impl eframe::App for YileApp {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// (Only called for places in archives; what's in them is known by then.)
+fn is_dir_in_archive(p: &std::path::Path) -> bool {
+    crate::archfs::split(p).is_some_and(|(a, inner)| crate::archfs::index(&a, &|| true).is_ok_and(|i| i.children(&inner).is_some()))
 }
 
 /// A temporary folder files dropped from 7-Zip or a browser were put in (platform: `stage`, `virtual_files`).

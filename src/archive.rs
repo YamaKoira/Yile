@@ -1,4 +1,5 @@
-//! Archives. Yile doesn't implement them itself: on Windows, if 7-Zip is installed it adds the same actions 7-Zip
+//! Archives, the parts another program shows: Yile's own way with them (opening, unpacking, packing) is in `archfs` and
+//! `sevenzip`. On Windows, if 7-Zip is installed this adds the actions 7-Zip
 //! puts in Explorer's menu (Windows 11 hides them under "Show more options"), driving `7zG.exe`, so the progress and
 //! overwrite prompts are 7-Zip's own. On Linux the same actions go to KDE's Ark, the way Dolphin's do.
 
@@ -10,6 +11,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum ArchiveAction {
     AddSevenZ,
     AddZip,
@@ -38,6 +40,25 @@ static FOUND: Mutex<Option<Option<SevenZip>>> = Mutex::new(None);
 /// Re-detects 7-Zip; `custom` is an optional folder or exe chosen in Settings.
 pub fn configure(custom: &str) {
     *FOUND.lock().unwrap() = Some(find(custom));
+    *CLI.lock().unwrap() = find_cli(custom);
+}
+
+static CLI: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// 7-Zip's command line program, which does the work behind Yile's own archive actions.
+pub fn cli() -> Option<PathBuf> {
+    CLI.lock().unwrap().clone()
+}
+
+#[cfg(windows)]
+fn find_cli(custom: &str) -> Option<PathBuf> {
+    seven_zip_dirs(custom).into_iter().map(|d| d.join("7z.exe")).find(|p| p.is_file())
+}
+
+#[cfg(not(windows))]
+fn find_cli(_custom: &str) -> Option<PathBuf> {
+    let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
+    ["7z", "7zz", "7za"].iter().find_map(|n| dirs.iter().map(|d| d.join(n)).find(|p| p.is_file()))
 }
 
 pub fn available() -> Option<SevenZip> {
@@ -58,7 +79,7 @@ fn find(custom: &str) -> Option<SevenZip> {
 }
 
 #[cfg(windows)]
-fn find(custom: &str) -> Option<SevenZip> {
+fn seven_zip_dirs(custom: &str) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let custom = custom.trim().trim_matches('"');
     if !custom.is_empty() {
@@ -70,11 +91,16 @@ fn find(custom: &str) -> Option<SevenZip> {
             dirs.push(PathBuf::from(v).join("7-Zip"));
         }
     }
-    dirs.into_iter().find(|d| d.join("7zG.exe").is_file()).map(|d| SevenZip { gui: d.join("7zG.exe"), fm: Some(d.join("7zFM.exe")).filter(|f| f.is_file()), ark: false })
+    dirs
+}
+
+#[cfg(windows)]
+fn find(custom: &str) -> Option<SevenZip> {
+    seven_zip_dirs(custom).into_iter().find(|d| d.join("7zG.exe").is_file()).map(|d| SevenZip { gui: d.join("7zG.exe"), fm: Some(d.join("7zFM.exe")).filter(|f| f.is_file()), ark: false })
 }
 
 pub fn is_archive(ext: &str) -> bool {
-    matches!(ext, "7z" | "zip" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "iso" | "cab" | "wim" | "lzh" | "arj" | "cpio" | "rpm" | "deb" | "vhd" | "vhdx" | "jar" | "apk")
+    matches!(ext, "7z" | "zip" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "tbz2" | "xz" | "txz" | "zst" | "tzst" | "iso" | "cab" | "wim" | "lzh" | "arj" | "cpio" | "rpm" | "deb" | "vhd" | "vhdx" | "jar" | "apk")
 }
 
 /// "photos.7z" for one item, otherwise the parent folder's name.

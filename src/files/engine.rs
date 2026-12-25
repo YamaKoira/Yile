@@ -150,11 +150,13 @@ fn read_full(f: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {
 pub struct Options {
     /// Replace sends the old file to Yile's trash (otherwise it's deleted).
     pub replace_to_trash: bool,
+    /// The sources are Yile's own, just unpacked: one that turns out to be there already is simply not needed.
+    pub staged: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { replace_to_trash: true }
+        Options { replace_to_trash: true, staged: false }
     }
 }
 
@@ -204,9 +206,16 @@ impl Outcome {
     /// One line for a toast, or None when everything went fine.
     pub fn error_text(&self, kind: OpKind) -> Option<String> {
         let (first_path, first_err) = self.errors.first()?;
-        let verb = if kind == OpKind::Move { "moved" } else { "copied" };
+        let verb = match kind {
+            OpKind::Move => "moved",
+            OpKind::Extract | OpKind::ExtractToFolder => "extracted",
+            OpKind::CompressZip | OpKind::Compress7z => "compressed",
+            _ => "copied",
+        };
         let name = first_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| first_path.display().to_string());
         Some(match self.errors.len() {
+            // (Archives: done, with a warning.)
+            1 if first_err.starts_with("it's unpacked") || first_err.starts_with("the archive was made") => format!("{name}: {first_err}"),
             1 => format!("{name} couldn't be {verb}: {first_err}"),
             n => format!("{n} items couldn't be {verb} (first: {name}: {first_err})"),
         })
@@ -678,7 +687,7 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
         }
         i += 1;
     }
-    if moving && !p.cancelled() {
+    if moving && !opts.staged && !p.cancelled() {
         // Into Yile's trash rather than gone: Ctrl+Z brings them back.
         for src in &identical_srcs {
             match crate::trash::move_to_trash(std::slice::from_ref(src)) {
@@ -724,11 +733,11 @@ pub fn run(req: &OpRequest, p: &Progress, opts: Options, resolve: &mut Resolver)
 static DRIVE_QUEUE: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 static NEXT_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-struct DriveTurn(u64);
+pub struct DriveTurn(u64);
 
 impl DriveTurn {
     /// Waits until this job is first in line for `drive` (phase QUEUED meanwhile). None if cancelled while waiting.
-    fn wait(drive: &str, p: &Progress) -> Option<DriveTurn> {
+    pub fn wait(drive: &str, p: &Progress) -> Option<DriveTurn> {
         let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
         DRIVE_QUEUE.lock().unwrap().push((drive.to_owned(), ticket));
         let turn = DriveTurn(ticket);
@@ -1452,7 +1461,7 @@ mod tests {
         fs::File::options().write(true).open(root.join("dst/src/same.txt")).unwrap().set_times(fs::FileTimes::new().set_modified(t)).unwrap();
         fs::write(root.join("dst/src/diff.txt"), b"old").unwrap();
         let p = Progress::default();
-        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &p, Options { replace_to_trash: false }, &mut |c: &[Conflict]| {
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &p, Options { replace_to_trash: false, staged: false }, &mut |c: &[Conflict]| {
             assert_eq!(c.len(), 1);
             assert!(c[0].dst.ends_with("diff.txt") && c[0].src_size == 3);
             Some(vec![Resolution::Replace])
@@ -1478,7 +1487,7 @@ mod tests {
         fs::write(root.join("b/f/differs.txt"), b"bbbb").unwrap();
         let t2 = fs::metadata(root.join("a/f/differs.txt")).unwrap().modified().unwrap();
         fs::File::options().write(true).open(root.join("b/f/differs.txt")).unwrap().set_times(fs::FileTimes::new().set_modified(t2)).unwrap();
-        let out = run(&req(OpKind::Move, vec![root.join("a/f")], &root.join("b")), &Progress::default(), Options { replace_to_trash: false }, &mut |c: &[Conflict]| {
+        let out = run(&req(OpKind::Move, vec![root.join("a/f")], &root.join("b")), &Progress::default(), Options { replace_to_trash: false, staged: false }, &mut |c: &[Conflict]| {
             assert_eq!(c.len(), 1);
             Some(vec![Resolution::Skip])
         });
@@ -1534,7 +1543,7 @@ mod tests {
             fs::write(root.join("f.txt"), b"new").unwrap();
             fs::write(root.join("d/f.txt"), b"old").unwrap();
             let gone = root.join("f.txt");
-            let out = run(&req(OpKind::Copy, vec![gone.clone()], &root.join("d")), &Progress::default(), Options { replace_to_trash: to_trash }, &mut |_: &[Conflict]| {
+            let out = run(&req(OpKind::Copy, vec![gone.clone()], &root.join("d")), &Progress::default(), Options { replace_to_trash: to_trash, staged: false }, &mut |_: &[Conflict]| {
                 fs::remove_file(&gone).unwrap(); // the source vanishes between the question and the copy
                 Some(vec![Resolution::Replace])
             });
@@ -1544,7 +1553,7 @@ mod tests {
             assert_eq!(fs::read_dir(root.join("d")).unwrap().count(), 1);
             // And one that works.
             fs::write(root.join("f.txt"), b"new").unwrap();
-            let out = run(&req(OpKind::Move, vec![gone.clone()], &root.join("d")), &Progress::default(), Options { replace_to_trash: to_trash }, &mut |_: &[Conflict]| Some(vec![Resolution::Replace]));
+            let out = run(&req(OpKind::Move, vec![gone.clone()], &root.join("d")), &Progress::default(), Options { replace_to_trash: to_trash, staged: false }, &mut |_: &[Conflict]| Some(vec![Resolution::Replace]));
             assert!(out.errors.is_empty(), "{out:?}");
             assert_eq!(fs::read(root.join("d/f.txt")).unwrap(), b"new");
             assert_eq!((out.replaced.len(), out.arrived.len()), (usize::from(to_trash), 1));
@@ -1559,7 +1568,7 @@ mod tests {
         fs::create_dir_all(root.join("yile")).unwrap();
         fs::write(root.join("yile/yile"), b"the program").unwrap();
         fs::write(root.join("yile/readme"), b"r").unwrap();
-        let out = run(&req(OpKind::Move, vec![root.join("yile/yile")], &root), &Progress::default(), Options { replace_to_trash: false }, &mut |c: &[Conflict]| {
+        let out = run(&req(OpKind::Move, vec![root.join("yile/yile")], &root), &Progress::default(), Options { replace_to_trash: false, staged: false }, &mut |c: &[Conflict]| {
             assert!(c[0].dst_dir);
             Some(vec![Resolution::Replace])
         });
@@ -1594,7 +1603,7 @@ mod tests {
         fs::write(root.join("src/Sub/A.txt"), b"new").unwrap();
         fs::write(root.join("dst/src/sub/a.TXT"), b"older").unwrap();
         let mut asked = 0;
-        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &Progress::default(), Options { replace_to_trash: false }, &mut |c: &[Conflict]| {
+        let out = run(&req(OpKind::Copy, vec![root.join("src")], &root.join("dst")), &Progress::default(), Options { replace_to_trash: false, staged: false }, &mut |c: &[Conflict]| {
             asked = c.len();
             Some(vec![Resolution::Replace; c.len()])
         });

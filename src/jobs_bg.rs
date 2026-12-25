@@ -95,6 +95,8 @@ pub fn end_of(r: &OpResult) -> JobEnd {
     let verb = match r.request.kind {
         crate::files::ops::OpKind::Move => "Moved",
         crate::files::ops::OpKind::Shred => "Shredded",
+        crate::files::ops::OpKind::Extract | crate::files::ops::OpKind::ExtractToFolder => "Extracted",
+        crate::files::ops::OpKind::CompressZip | crate::files::ops::OpKind::Compress7z => "Compressed",
         _ => "Copied",
     };
     let n = r.request.sources.len();

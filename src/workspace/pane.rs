@@ -161,8 +161,13 @@ pub struct Pane {
     scan_took: Duration,
 }
 
+/// Somewhere a pane can go: a folder, all trashes together, or a place in an archive.
+fn is_folder(p: &Path) -> bool {
+    p.is_dir() || crate::trash::is_all(p) || crate::archfs::is_place(p)
+}
+
 pub fn nearest_existing(p: &Path) -> PathBuf {
-    if crate::trash::is_all(p) {
+    if crate::trash::is_all(p) || crate::archfs::is_place(p) {
         return p.to_path_buf();
     }
     let mut cur = p.to_path_buf();
@@ -327,7 +332,7 @@ impl Pane {
         if platform::is_network_path(&dir) {
             return Err("Network locations aren't supported in Yile.".into());
         }
-        if !dir.is_dir() && !crate::trash::is_all(&dir) {
+        if !is_folder(&dir) {
             return Err(format!("Can't find the folder {}", dir.display()));
         }
         if dir == self.dir {
@@ -399,7 +404,7 @@ impl Pane {
 
     pub fn go_back(&mut self, sc: &Scanner) -> Result<(), String> {
         while let Some(target) = self.history.back(self.dir.clone()) {
-            if target.is_dir() || crate::trash::is_all(&target) {
+            if is_folder(&target) {
                 return self.go_restoring(target, sc);
             }
         }
@@ -408,7 +413,7 @@ impl Pane {
 
     pub fn go_forward(&mut self, sc: &Scanner) -> Result<(), String> {
         while let Some(target) = self.history.forward(self.dir.clone()) {
-            if target.is_dir() || crate::trash::is_all(&target) {
+            if is_folder(&target) {
                 return self.go_restoring(target, sc);
             }
         }
@@ -577,7 +582,7 @@ impl Pane {
 
     fn prune_gone(&mut self) {
         // Checking every result costs a disk call each; past this many, wait for F5 instead.
-        if self.listing.raw.len() > 20_000 {
+        if self.listing.raw.len() > 20_000 || crate::archfs::is_place(&self.dir) {
             return;
         }
         let before = self.listing.raw.len();
@@ -616,7 +621,11 @@ impl Pane {
                     }
                     Some((ErrorKind::NotFound, _)) if self.scan_silent => {
                         // The folder we were looking at is gone: fall back to the closest parent that still exists.
-                        self.dir = nearest_existing(&self.dir);
+                        self.dir = match crate::archfs::split(&self.dir) {
+                            // (The archive was changed, and this folder isn't in it any more.)
+                            Some((archive, inner)) if !inner.is_empty() => archive,
+                            _ => nearest_existing(&self.dir),
+                        };
                         self.listing.clear();
                         self.start_scan(sc, false);
                         return;

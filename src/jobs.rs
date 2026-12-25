@@ -30,6 +30,10 @@ pub enum JobKind {
     Shred,
     /// A link dropped from a browser.
     Download,
+    /// Out of an archive.
+    Extract,
+    /// Into a new archive.
+    Compress,
 }
 
 impl JobKind {
@@ -52,6 +56,10 @@ static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 pub fn set_background() {
     BACKGROUND.store(true, Ordering::Relaxed);
+}
+
+pub fn in_background() -> bool {
+    BACKGROUND.load(Ordering::Relaxed)
 }
 
 /// Conflicts waiting for an answer: the worker puts them here and waits; the jobs window answers them one by one.
@@ -168,6 +176,10 @@ impl Job {
             (JobKind::Shred, false) => "Shredded",
             (JobKind::Download, true) => "Downloading",
             (JobKind::Download, false) => "Downloaded",
+            (JobKind::Extract, true) => "Extracting",
+            (JobKind::Extract, false) => "Extracted",
+            (JobKind::Compress, true) => "Compressing",
+            (JobKind::Compress, false) => "Compressed",
         };
         let (open, name, close) = match self.what.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
             Some(n) => ("\"", n.to_owned(), "\""),

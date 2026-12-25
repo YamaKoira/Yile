@@ -12,11 +12,12 @@ pub struct ItemMenu {
     pub clip_has_files: bool,
     pub split: bool,
     pub open_with: Vec<crate::platform::OpenWithApp>,
-    pub sevenzip: bool,
     pub archive: bool,
     /// Titles of the sidebar groups a bookmark can go into.
     pub sections: Vec<String>,
     pub in_trash: bool,
+    /// Inside an archive: only what doesn't change it.
+    pub in_archive: bool,
     /// A search result: offer "Open file location" (go to its folder and select it).
     pub location: Option<PathBuf>,
     /// One shortcut (.lnk) or symbolic link is selected.
@@ -111,6 +112,109 @@ fn item_enabled(ui: &mut Ui, enabled: bool, text: &str, shortcut: &str) -> bool 
     ui.add_enabled_ui(enabled, |ui| item(ui, text, shortcut)).inner
 }
 
+/// Something inside an archive: look at it, or get it out.
+fn archived_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu, first: &Path) {
+    if item(ui, "Open", "Enter") {
+        cmds.push(Cmd::OpenSelection { new_tab: false });
+    }
+    if m.single_dir {
+        if item(ui, "Open in new tab", "Ctrl+Enter") {
+            cmds.push(Cmd::OpenInNewTab(first.to_path_buf()));
+        }
+        if m.split && item(ui, "Open in other pane", "") {
+            cmds.push(Cmd::OpenInOtherPane(first.to_path_buf()));
+        }
+    } else if m.targets.len() == 1 && !m.open_with.is_empty() {
+        crate::ui::widgets::menu_button(ui, "Open with", |ui| {
+            for app in &m.open_with {
+                if ui.button(&app.name).clicked() {
+                    cmds.push(Cmd::OpenWithApp(first.to_path_buf(), app.clone()));
+                    ui.close();
+                }
+            }
+        });
+    }
+    if let Some(p) = &m.location {
+        if item(ui, "Open file location", "") {
+            cmds.push(Cmd::OpenLocation(p.clone()));
+        }
+    }
+    ui.separator();
+    if item(ui, "Copy", "Ctrl+C") {
+        cmds.push(Cmd::Copy);
+    }
+    if m.split && item(ui, "Copy to other pane", "") {
+        cmds.push(Cmd::CopyToOther);
+    }
+    if let Some(dir) = crate::archfs::split(first).and_then(|(a, _)| a.parent().map(Path::to_path_buf)) {
+        if item(ui, "Extract next to the archive", "") {
+            cmds.push(Cmd::DropOn { paths: m.targets.clone(), dest: dir, copy: true });
+        }
+    }
+    ui.separator();
+    if item(ui, "Copy name", "") {
+        cmds.push(Cmd::CopyName(m.targets.clone()));
+    }
+}
+
+/// Unpacking and packing: Yile's own actions, then what 7-Zip's (or Ark's) own windows are for.
+fn archive_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu, first: &Path) {
+    let own = crate::archive::cli().is_some();
+    let other = crate::archive::available();
+    if !own && other.is_none() {
+        return;
+    }
+    if own && m.archive && item(ui, "Extract here", "") {
+        cmds.push(Cmd::Extract { archives: m.targets.clone(), folder: false });
+    }
+    // Long names (a URL saved as a file name, say) are shortened in the middle so the menu stays narrow.
+    let stem = short_name(&crate::archive::default_stem(&m.targets));
+    let title = match &other {
+        Some(z) if !own => crate::archive::menu_title(z),
+        _ => "Archive",
+    };
+    crate::ui::widgets::menu_button(ui, title, |ui| {
+        if m.archive {
+            let into = if m.targets.len() == 1 { format!("Extract to \"{}{}\"", short_name(&crate::archive::extract_folder_name(first)), std::path::MAIN_SEPARATOR) } else { "Extract each to its own folder".into() };
+            if own {
+                if m.targets.len() == 1 && item(ui, "Open in Yile", "") {
+                    cmds.push(Cmd::OpenArchive(first.to_path_buf()));
+                }
+                if item(ui, &into, "") {
+                    cmds.push(Cmd::Extract { archives: m.targets.clone(), folder: true });
+                }
+            } else {
+                if item(ui, "Extract here", "") {
+                    cmds.push(Cmd::SevenZip(ArchiveAction::ExtractHere, m.targets.clone()));
+                }
+                if item(ui, &into, "") {
+                    cmds.push(Cmd::SevenZip(ArchiveAction::ExtractToFolder, m.targets.clone()));
+                }
+            }
+            ui.separator();
+        }
+        for (ext, zip) in [("zip", true), ("7z", false)] {
+            if item(ui, &format!("Compress to \"{stem}.{ext}\""), "") {
+                cmds.push(if own { Cmd::Compress { paths: m.targets.clone(), zip } } else { Cmd::SevenZip(if zip { ArchiveAction::AddZip } else { ArchiveAction::AddSevenZ }, m.targets.clone()) });
+            }
+        }
+        if let Some(z) = &other {
+            let app = if z.ark { "Ark" } else { "7-Zip" };
+            ui.separator();
+            if m.archive && m.targets.len() == 1 && item(ui, &format!("Open in {app}"), "") {
+                cmds.push(Cmd::SevenZip(ArchiveAction::Open, m.targets.clone()));
+            }
+            if m.archive && item(ui, &format!("Extract with {app}…"), "") {
+                cmds.push(Cmd::SevenZip(ArchiveAction::ExtractDialog, m.targets.clone()));
+            }
+            if item(ui, &format!("Compress with {app}…"), "") {
+                cmds.push(Cmd::SevenZip(ArchiveAction::AddDialog, m.targets.clone()));
+            }
+        }
+    });
+    ui.separator();
+}
+
 pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
     ui.set_min_width(230.0);
     let count = m.targets.len();
@@ -132,6 +236,10 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         return;
     }
     let first = m.targets.first().cloned().unwrap_or_default();
+    if m.in_archive {
+        archived_menu(ui, cmds, m, &first);
+        return;
+    }
     if item(ui, "Open", "Enter") {
         cmds.push(Cmd::OpenSelection { new_tab: false });
     }
@@ -282,38 +390,7 @@ pub fn item_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, m: &ItemMenu) {
         }
     }
     ui.separator();
-    if let Some(z) = crate::archive::available().filter(|_| m.sevenzip) {
-        crate::ui::widgets::menu_button(ui, crate::archive::menu_title(&z), |ui| {
-            // Long names (a URL saved as a file name, say) are shortened in the middle so the menu stays narrow.
-            let stem = short_name(&crate::archive::default_stem(&m.targets));
-            if m.archive {
-                let folder = short_name(&crate::archive::extract_folder_name(&first));
-                if item(ui, "Extract here", "") {
-                    cmds.push(Cmd::SevenZip(ArchiveAction::ExtractHere, m.targets.clone()));
-                }
-                if item(ui, &format!("Extract to \"{folder}{}\"", std::path::MAIN_SEPARATOR), "") {
-                    cmds.push(Cmd::SevenZip(ArchiveAction::ExtractToFolder, m.targets.clone()));
-                }
-                if item(ui, "Extract files…", "") {
-                    cmds.push(Cmd::SevenZip(ArchiveAction::ExtractDialog, m.targets.clone()));
-                }
-                if item(ui, "Open archive", "") {
-                    cmds.push(Cmd::SevenZip(ArchiveAction::Open, m.targets.clone()));
-                }
-                ui.separator();
-            }
-            if item(ui, "Add to archive…", "") {
-                cmds.push(Cmd::SevenZip(ArchiveAction::AddDialog, m.targets.clone()));
-            }
-            if item(ui, &format!("Add to \"{stem}.7z\""), "") {
-                cmds.push(Cmd::SevenZip(ArchiveAction::AddSevenZ, m.targets.clone()));
-            }
-            if item(ui, &format!("Add to \"{stem}.zip\""), "") {
-                cmds.push(Cmd::SevenZip(ArchiveAction::AddZip, m.targets.clone()));
-            }
-        });
-        ui.separator();
-    }
+    archive_items(ui, cmds, m, &first);
     if item(ui, "Properties", "Alt+Enter") {
         cmds.push(Cmd::Properties(m.targets.clone()));
     }
@@ -436,6 +513,23 @@ pub fn new_items(ui: &mut Ui, cmds: &mut Vec<Cmd>, templates: &[(String, PathBuf
 
 pub fn background_menu(ui: &mut Ui, cmds: &mut Vec<Cmd>, v: &ViewSettings, clip_has_files: bool, dir: &Path, templates: &[(String, PathBuf)], in_trash: bool) {
     ui.set_min_width(200.0);
+    if let Some((archive, _)) = crate::archfs::split(dir) {
+        if item(ui, "Extract all next to the archive", "") {
+            cmds.push(Cmd::Extract { archives: vec![archive], folder: false });
+        }
+        ui.separator();
+        crate::ui::widgets::menu_button(ui, "View", |ui| mode_items(ui, cmds, v));
+        crate::ui::widgets::menu_button(ui, "Sort by", |ui| sort_items(ui, cmds, v));
+        crate::ui::widgets::menu_button(ui, "Group by", |ui| group_items(ui, cmds, v));
+        if ui.selectable_label(v.show_hidden, "Show hidden files").clicked() {
+            cmds.push(Cmd::ToggleHidden);
+            ui.close();
+        }
+        if item(ui, "Refresh", "F5") {
+            cmds.push(Cmd::Refresh);
+        }
+        return;
+    }
     if in_trash {
         if item(ui, "Empty trash", "") {
             cmds.push(Cmd::EmptyTrash);

@@ -206,6 +206,8 @@ pub enum PromptKind {
     NewSubGroup(usize, usize, u8),
     RenameSection(usize),
     RenameItem(usize, usize),
+    /// The password a job or a listing waits for (archfs: which question).
+    ArchivePassword(u64),
 }
 
 pub struct Prompt {
@@ -220,7 +222,7 @@ pub fn prompt(ctx: &Context, p: &mut Prompt) -> Option<bool> {
     let mut result = None;
     let title = p.title.clone();
     let closed = detached(ctx, "yile_prompt", &title, [380.0, 130.0], |ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut p.text).desired_width(340.0));
+        let r = ui.add(egui::TextEdit::singleline(&mut p.text).password(matches!(p.kind, PromptKind::ArchivePassword(_))).desired_width(340.0));
         if p.fresh {
             r.request_focus();
             p.fresh = false;

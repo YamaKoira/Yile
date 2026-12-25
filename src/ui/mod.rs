@@ -66,6 +66,7 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
     let toolbar = egui::Panel::top("toolbar").exact_size(46.0).show(root, |ui| {
         let split = app.ws.tab().panes.len() > 1;
         let in_trash = crate::trash::is_trash_dir(&app.ws.pane().dir);
+        let in_archive = crate::archfs::is_place(&app.ws.pane().dir);
         let divider_x = (app.pane_rects.len() == 2).then(|| (app.pane_rects[0].right() + app.pane_rects[1].left()) / 2.0);
         let tab = app.ws.tab_mut();
         let active_index = tab.active.min(tab.panes.len() - 1);
@@ -75,7 +76,7 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             (true, _) => (&mut right[0], left.first()),
             _ => (&mut left[0], None),
         };
-        let st = toolbar::BarState { drives: &drive_points, path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, settings_open: app.show_settings, other, active_index, divider_x, jobs: jobs_state, jobs_open, jobs_t: toolbar_jobs_t, jobs_done_for };
+        let st = toolbar::BarState { drives: &drive_points, path_edit: &mut app.path_edit, path_focus: &mut app.path_focus, filter_focus: &mut app.filter_focus, crumb_menu: &mut app.crumb_menu, split, templates: &app.templates, in_trash, in_archive, settings_open: app.show_settings, other, active_index, divider_x, jobs: jobs_state, jobs_open, jobs_t: toolbar_jobs_t, jobs_done_for };
         toolbar::show(ui, pane, st, cmds, &mut app.drag);
     });
 
@@ -171,9 +172,14 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
             // Each pane is clipped to its own half. Without this both panes' clip rects covered the whole area, so in
             // split view the right pane claimed every drop (files from 7-Zip landed there wherever they were aimed).
             child.set_clip_rect(rect.intersect(full).intersect(ui.clip_rect()));
-            let mut env = pane_view::PaneEnv { mounts: &drive_points, cmds: &mut *cmds, drag: &mut app.drag, cut: &app.cut, clip_has_files: app.clip_has_files, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, loose: app.settings.loose_files, launch_drops: app.settings.drop_on_programs, search_view: (!app.settings.search_view_default).then_some(app.settings.search_view), thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: i == active, split: n > 1 };
+            let mut env = pane_view::PaneEnv { mounts: &drive_points, cmds: &mut *cmds, drag: &mut app.drag, cut: &app.cut, clip_has_files: app.clip_has_files, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, in_archive: false, loose: app.settings.loose_files, launch_drops: app.settings.drop_on_programs, search_view: (!app.settings.search_view_default).then_some(app.settings.search_view), thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: i == active, split: n > 1 };
             let pane = &mut app.ws.tab_mut().panes[i];
             env.in_trash = crate::trash::is_trash_dir(&pane.dir);
+            env.in_archive = crate::archfs::is_place(&pane.dir);
+            if env.in_archive {
+                // What's in there isn't on the disk: nothing to look into for thumbnails, marks and icons.
+                (env.thumbs, env.loose, env.launch_drops) = (None, false, false);
+            }
             let out = pane_view::show(&mut child, pane, &mut env);
             if out.activate {
                 new_active = Some(i);
@@ -187,7 +193,7 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
                 child.set_clip_rect(clip);
                 child.disable();
                 let (mut no_cmds, mut no_drag) = (Vec::new(), None);
-                let mut env = pane_view::PaneEnv { mounts: &drive_points, cmds: &mut no_cmds, drag: &mut no_drag, cut: &app.cut, clip_has_files: false, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, loose: app.settings.loose_files, launch_drops: false, search_view: (!app.settings.search_view_default).then_some(app.settings.search_view), thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: false, split: true };
+                let mut env = pane_view::PaneEnv { mounts: &drive_points, cmds: &mut no_cmds, drag: &mut no_drag, cut: &app.cut, clip_has_files: false, metrics: pane_view::Metrics { row_size: app.settings.row_size, icon_size: app.settings.icon_size, step: app.settings.spacing.step(), minimal: app.settings.spacing == crate::settings::Spacing::Minimal, label_chars: app.settings.label_len.chars() }, list_thumbs: app.settings.list_thumbnails && app.settings.thumbnails, sections: &section_titles, in_trash: false, in_archive: false, loose: app.settings.loose_files, launch_drops: false, search_view: (!app.settings.search_view_default).then_some(app.settings.search_view), thumbs: if app.settings.thumbnails { Some(&mut app.thumbs) } else { None }, templates: &app.templates, active: false, split: true };
                 let _ = pane_view::show(&mut child, &mut c.pane, &mut env);
             }
             let x = if c.left { keep.left() - GAP / 2.0 } else { keep.right() + GAP / 2.0 };

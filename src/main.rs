@@ -2,6 +2,7 @@
 
 mod animated;
 mod app;
+mod archfs;
 mod archive;
 mod cmd;
 mod colorrules;
@@ -27,6 +28,7 @@ mod props;
 mod platform;
 mod selsize;
 mod session;
+mod sevenzip;
 mod settings;
 mod tile;
 mod shred;

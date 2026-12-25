@@ -69,6 +69,19 @@ impl Scanner {
                 wake();
                 return;
             }
+            if let Some((archive, inner)) = crate::archfs::split(&dir) {
+                let error = match crate::archfs::read_dir(&archive, &inner) {
+                    Ok(Some(entries)) => {
+                        let _ = tx.send(ScanEvent::Chunk { pane, gen, entries });
+                        None
+                    }
+                    Ok(None) => Some((ErrorKind::NotFound, String::new())),
+                    Err(e) => Some((ErrorKind::Other, format!("Can't open this archive: {e}."))),
+                };
+                let _ = tx.send(ScanEvent::Done { pane, gen, error });
+                wake();
+                return;
+            }
             let rd = match std::fs::read_dir(&dir) {
                 Ok(rd) => rd,
                 Err(e) => {
@@ -109,6 +122,21 @@ impl Scanner {
         let _ = std::thread::Builder::new().name("yile-search".into()).spawn(move || {
             let filter = Filter::new(&job.needle);
             let prog = &job.progress;
+            if let Some((archive, inner)) = crate::archfs::split(&job.root) {
+                let error = match crate::archfs::search(&archive, &inner, &filter, job.show_hidden) {
+                    Ok((mut entries, folders)) => {
+                        prog.folders.store(folders, Ordering::Relaxed);
+                        prog.capped.store(entries.len() > SEARCH_CAP, Ordering::Relaxed);
+                        entries.truncate(SEARCH_CAP);
+                        let _ = tx.send(ScanEvent::Chunk { pane, gen, entries });
+                        None
+                    }
+                    Err(e) => Some((ErrorKind::Other, format!("Can't open this archive: {e}."))),
+                };
+                let _ = tx.send(ScanEvent::Done { pane, gen, error });
+                wake();
+                return;
+            }
             let mut queue: VecDeque<(PathBuf, String)> = VecDeque::from([(job.root.clone(), String::new())]);
             let mut chunk: Vec<FileEntry> = Vec::new();
             let mut found = 0usize;

@@ -24,9 +24,19 @@ pub enum OpKind {
     Shred,
     /// Merge a folder into one with the same name (rename onto an existing folder).
     Merge,
+    /// Unpack whole archives. A lone item in one comes out as it is, several get a folder.
+    Extract,
+    /// The same, always into a folder of its own.
+    ExtractToFolder,
+    CompressZip,
+    Compress7z,
 }
 
 impl OpKind {
+    pub fn is_archive_op(self) -> bool {
+        matches!(self, OpKind::Extract | OpKind::ExtractToFolder | OpKind::CompressZip | OpKind::Compress7z)
+    }
+
     pub fn is_yile_trash_op(self) -> bool {
         matches!(self, OpKind::YileTrash | OpKind::TrashRestore | OpKind::TrashPurge | OpKind::Shred | OpKind::Merge)
     }

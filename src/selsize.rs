@@ -97,6 +97,11 @@ fn device(p: &Path) -> Option<u64> {
 /// mounted inside. None when it was stopped.
 fn count(root: &Path, job: &Job) -> Option<Count> {
     let mut sum = Count::default();
+    if let Some((bytes, files)) = crate::archfs::count(root) {
+        job.bytes.fetch_add(bytes, Relaxed);
+        job.files.fetch_add(files, Relaxed);
+        return Some(Count { bytes, files, unread: 0 });
+    }
     #[cfg(unix)]
     let dev = device(root);
     let mut todo = vec![root.to_path_buf()];
@@ -138,7 +143,8 @@ fn count(root: &Path, job: &Job) -> Option<Count> {
 fn run(roots: Vec<PathBuf>, ssd_only: bool, job: &Job, known: &Known) {
     if ssd_only {
         let mut asked: HashMap<String, bool> = HashMap::new();
-        for r in &roots {
+        // (What's in an archive is known already: that costs no reading, whatever the drive.)
+        for r in roots.iter().filter(|r| !crate::archfs::is_place(r)) {
             // Linux: a folder can be another drive's mount point, so each is asked about by itself.
             let key = if cfg!(windows) { drive_key(r) } else { r.to_string_lossy().into_owned() };
             if !*asked.entry(key).or_insert_with(|| crate::platform::is_ssd(r) == Some(true)) {

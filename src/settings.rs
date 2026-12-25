@@ -179,6 +179,8 @@ pub struct Settings {
     pub confirm_trash: bool,
     pub native_drag_out: bool,
     pub sevenzip_path: String,
+    /// Double-click goes into archives like into folders (off: the program they belong to opens).
+    pub open_archives: bool,
     /// yuva.exe for "Play in Yuva" / "Add to queue" (blank: C:\Program Files\Yuva, then PATH).
     pub yuva_path: String,
     /// Program for "Edit" on text and script files (blank: Notepad; Linux: $VISUAL or the default app).
@@ -243,6 +245,7 @@ impl Default for Settings {
             confirm_trash: false,
             native_drag_out: true,
             sevenzip_path: String::new(),
+            open_archives: true,
             yuva_path: String::new(),
             text_editor: String::new(),
             text_in_editor: false,

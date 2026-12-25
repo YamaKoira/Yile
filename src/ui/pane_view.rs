@@ -332,6 +332,8 @@ pub struct PaneEnv<'a> {
     pub templates: &'a [(String, PathBuf)],
     pub sections: &'a [String],
     pub in_trash: bool,
+    /// Inside an archive (read-only).
+    pub in_archive: bool,
     /// Mark folders that have loose files (see loose.rs).
     pub loose: bool,
     /// Files dropped onto a program or script start it with them.
@@ -655,7 +657,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
             let dimmed = e.hidden || (!env.cut.is_empty() && env.cut.contains(&e.path));
             let plain_text = if selected { visuals.strong_text_color() } else { visuals.text_color() };
             // A folder's name colour (Folder color), everywhere its name shows.
-            let folder_color = (e.is_dir && !env.in_trash).then(|| crate::foldericons::color(&e.path, e.modified)).flatten();
+            let folder_color = (e.is_dir && !env.in_trash && !env.in_archive).then(|| crate::foldericons::color(&e.path, e.modified)).flatten();
             let base_text = folder_color.unwrap_or(plain_text);
             let text_color = if dimmed { base_text.gamma_multiply(0.55) } else { base_text };
             // Colour rules' parts, turns and strikes (folder-colors.txt).
@@ -850,8 +852,8 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                 let single_dir = targets.len() == 1 && e.is_dir;
                 let open_with = if targets.len() == 1 && !e.is_dir && !env.in_trash { platform::open_with_apps(&e.ext) } else { Vec::new() };
                 // One shortcut / link: "Open file location" goes to what it points to.
-                let targets_link = targets.len() == 1 && !env.in_trash && (e.ext == "lnk" || std::fs::symlink_metadata(&e.path).is_ok_and(|m| m.file_type().is_symlink()));
-                let archive_ext = targets.len() == 1 && crate::archive::is_archive(&e.ext);
+                let targets_link = targets.len() == 1 && !env.in_trash && !env.in_archive && (e.ext == "lnk" || std::fs::symlink_metadata(&e.path).is_ok_and(|m| m.file_type().is_symlink()));
+                let archive_ext = !env.in_archive && !targets.is_empty() && targets.iter().all(|t| crate::archive::is_archive(&crate::model::entry::ext_of(&t.to_string_lossy()))) && if selected { pane.sel_dirs == 0 } else { !e.is_dir };
                 let location = (e.folder.is_some() && targets.len() == 1).then(|| targets[0].clone());
                 let all_dirs = if selected { pane.listing.raw.iter().filter(|x| pane.selected.contains(&x.id)).all(|x| x.is_dir) } else { e.is_dir };
                 // Sound files, or folders with songs somewhere inside (looked for in the background; the entries
@@ -869,7 +871,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         !e.is_dir && crate::edit::is_text(&e.path)
                     };
                 let all_audio = all_audio
-                    || (!env.in_trash && all_dirs && {
+                    || (!env.in_trash && !env.in_archive && all_dirs && {
                         let ctx = ui.ctx().clone();
                         let mut any = false;
                         for t in &targets {
@@ -888,10 +890,10 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, env: &mut PaneEnv) -> PaneOut {
                         clip_has_files: env.clip_has_files,
                         split: env.split,
                         open_with,
-                        sevenzip: crate::archive::available().is_some(),
                         archive: archive_ext,
                         sections: env.sections.to_vec(),
                         in_trash: env.in_trash,
+                        in_archive: env.in_archive,
                         location,
                         link: targets_link,
                         all_dirs,
@@ -1099,10 +1101,10 @@ fn paint_icon_or_thumb(ui: &Ui, env: &mut PaneEnv, e: &crate::model::FileEntry, 
 /// The type icon; a folder with a custom icon gets that picture.
 fn paint_entry_icon(ui: &Ui, env: &PaneEnv, e: &crate::model::FileEntry, rect: Rect, kind: fileicon::Kind, dimmed: bool) {
     let loose = folder_is_loose(env, e);
-    let custom = (e.is_dir && !env.in_trash).then(|| crate::foldericons::look(&e.path, e.modified, loose)).flatten();
+    let custom = (e.is_dir && !env.in_trash && !env.in_archive).then(|| crate::foldericons::look(&e.path, e.modified, loose)).flatten();
     if let Some(look) = custom {
         fileicon::paint_custom_folder(ui.painter(), rect, &look, dimmed);
-    } else if e.is_dir && !env.in_trash {
+    } else if e.is_dir && !env.in_trash && !env.in_archive {
         let tint = fileicon::folder_tint(crate::foldericons::color(&e.path, e.modified), &e.path, &e.name);
         fileicon::paint_folder(ui.painter(), rect, dimmed, loose, tint, crate::specialfolders::of(&e.path));
     } else {

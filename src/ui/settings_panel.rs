@@ -617,6 +617,12 @@ fn programs(r: &mut Rows, s: &mut Settings) {
         path_field_beside(ui, &mut s.sevenzip_path, "C:\\Program Files\\7-Zip");
         found(ui, crate::archive::available().as_ref().map(|z| z.gui.as_path()), "Its menu entries are hidden");
     });
+    r.row("Archives", "Yile lists, unpacks and packs them itself, with 7-Zip's command line behind it", "zip 7z rar tar open double-click folder extract", |ui| {
+        ui.checkbox(&mut s.open_archives, "Double-click opens them in Yile").on_hover_text("Like a folder you can copy out of. Off: the program they belong to. (.iso, .jar and the like always open in theirs; right-click > Archive opens them here.)");
+        if crate::archive::cli().is_none() {
+            ui.label(RichText::new(if cfg!(windows) { "needs 7-Zip" } else { "needs 7z or 7zz" }).small().color(crate::ui::jobs_view::attention_color()));
+        }
+    });
     r.row("Yuva", "yuva.exe. Empty = found by itself. Sound files get \"Play in Yuva\" and \"Add to queue\" in their right-click menu.", "path music", |ui| {
         path_field_beside(ui, &mut s.yuva_path, "C:\\Program Files\\Yuva\\yuva.exe");
         found(ui, crate::yuva::find(&s.yuva_path).as_deref(), "\"Play in Yuva\" will say so");

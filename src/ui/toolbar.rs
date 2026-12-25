@@ -23,6 +23,8 @@ pub struct BarState<'a> {
     pub split: bool,
     pub templates: &'a [(String, std::path::PathBuf)],
     pub in_trash: bool,
+    /// Inside an archive: nothing new can be made there.
+    pub in_archive: bool,
     pub settings_open: bool,
     /// Split view: the other pane (its path gets its own bar) and which pane is active (0 = left).
     pub other: Option<&'a Pane>,
@@ -71,7 +73,7 @@ pub fn show(ui: &mut Ui, pane: &mut Pane, st: BarState, cmds: &mut Vec<Cmd>, dra
         if icon_button(ui, Glyph::Refresh, "Refresh (F5)", true, false).clicked() {
             cmds.push(Cmd::Refresh);
         }
-        let plus = icon_button(ui, Glyph::Plus, "New folder or file", !st.in_trash, false);
+        let plus = icon_button(ui, Glyph::Plus, "New folder or file", !st.in_trash && !st.in_archive, false);
         egui::Popup::menu(&plus).show(|ui| {
             ui.set_min_width(200.0);
             menus::new_items(ui, cmds, st.templates);

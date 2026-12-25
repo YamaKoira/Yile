@@ -51,6 +51,9 @@ What it is:
   about in the jobs window, both files side by side (Keep both / Replace / Skip); identical files are skipped by
   themselves and Replace sends the old one to Yile's trash. Shredding and dropped-link downloads show there too.
 - Undo and redo (Ctrl+Z, Ctrl+Y) for moves, copies, renames, new items and deletes.
+- Archives open like folders (zip, 7z, rar, tar.gz…, with [7-Zip](https://www.7-zip.org) installed): look around, search, and copy
+  or drag things out. Extract and compress run in the background with progress, and a folder is only made when an
+  archive needs one. Read-only: Yile doesn't change what's in them.
 - Typing `{` or `[` in a name puts the closing one there too.
 - Batch rename (Shift+F2), with find and replace (regular expressions too) and a preview.
 - Yile's own trash per drive (optional, the Recycle Bin otherwise), restorable and listed together in one view.
@@ -58,7 +61,7 @@ What it is:
 - Folder icons: your own pictures, an icon library (an `Icons` folder next to `yile.exe`, with a set of Yile's own in `Icons\Yile`;
   subfolders become submenus; Yile's own icons take on the folder's colour, and an `Art.red.png` next to `Art.png` is used instead when the folder is red), symbols on the usual
   folders (Home, Documents, Downloads…), and icons in the folder's color.
-- New files from templates (a `Templates` folder next to `yile.exe`), Open with, 7-Zip menu entries, Set as
+- New files from templates (a `Templates` folder next to `yile.exe`), Open with, Set as
   wallpaper (every monitor or one, with fit options), and Properties (Yile's own or Windows').
 
 **Drag and drop**

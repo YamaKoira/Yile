@@ -110,6 +110,12 @@ pub enum Cmd {
     /// Text and script files to the text editor (Settings > Text editor).
     Edit(Vec<PathBuf>),
     SevenZip(crate::archive::ArchiveAction, Vec<PathBuf>),
+    /// Go into an archive, like into a folder.
+    OpenArchive(PathBuf),
+    /// Unpack these archives next to themselves: always into a folder of their own, or only when they need one.
+    Extract { archives: Vec<PathBuf>, folder: bool },
+    /// Pack these into a new archive next to them (.zip, or .7z).
+    Compress { paths: Vec<PathBuf>, zip: bool },
     NewFromTemplate(PathBuf),
     OpenTemplatesFolder,
     Undo,
