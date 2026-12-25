@@ -53,7 +53,8 @@ What it is:
 - Undo and redo (Ctrl+Z, Ctrl+Y) for moves, copies, renames, new items and deletes.
 - Archives open like folders (zip, 7z, rar, tar.gz…, with [7-Zip](https://www.7-zip.org) installed): look around, search, and copy
   or drag things out. Extract and compress run in the background with progress, and a folder is only made when an
-  archive needs one. Read-only: Yile doesn't change what's in them.
+  archive needs one. Read-only: Yile doesn't change what's in them, and a coloured frame says you're in one.
+- Accent colour and archive colour of your choice, from a few ready ones or as a hex code.
 - Typing `{` or `[` in a name puts the closing one there too.
 - Batch rename (Shift+F2), with find and replace (regular expressions too) and a preview.
 - Yile's own trash per drive (optional, the Recycle Bin otherwise), restorable and listed together in one view.

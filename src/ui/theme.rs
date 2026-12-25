@@ -2,6 +2,11 @@ use crate::settings::Theme;
 use eframe::egui::{self, vec2, Color32, Context, FontId, Margin, CornerRadius, Stroke, TextStyle, Visuals};
 
 pub fn accent(dark: bool) -> Color32 {
+    crate::ui::tint::accent(dark).unwrap_or_else(|| usual_accent(dark))
+}
+
+/// The blue, unless you chose another.
+pub fn usual_accent(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(92, 154, 255)
     } else {
@@ -14,8 +19,13 @@ pub fn select_fill(v: &Visuals) -> Color32 {
     Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), if v.dark_mode { 70 } else { 50 })
 }
 
-/// The selection while a menu that isn't about it is open: a greyer blue.
+/// The selection while a menu that isn't about it is open: a greyer accent.
 pub fn select_fill_inactive(v: &Visuals) -> Color32 {
+    if let Some(c) = crate::ui::tint::accent(v.dark_mode) {
+        // Halfway to grey, as the blue one is.
+        let one = |x: u8| (x as u16 + if v.dark_mode { 140 } else { 125 }) as f32 / 2.0;
+        return Color32::from_rgba_unmultiplied(one(c.r()) as u8, one(c.g()) as u8, one(c.b()) as u8, if v.dark_mode { 60 } else { 45 });
+    }
     if v.dark_mode { Color32::from_rgba_unmultiplied(120, 135, 160, 60) } else { Color32::from_rgba_unmultiplied(110, 125, 150, 45) }
 }
 

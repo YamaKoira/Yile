@@ -14,6 +14,7 @@ pub mod sidebar;
 pub mod status;
 pub mod tabs;
 pub mod theme;
+pub mod tint;
 pub mod toolbar;
 pub mod util;
 pub mod widgets;
@@ -180,7 +181,13 @@ pub fn draw(app: &mut YileApp, root: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
                 // What's in there isn't on the disk: nothing to look into for thumbnails, marks and icons.
                 (env.thumbs, env.loose, env.launch_drops) = (None, false, false);
             }
+            let in_archive = env.in_archive;
             let out = pane_view::show(&mut child, pane, &mut env);
+            if in_archive {
+                // Under the line that says which side is active, in split view.
+                let top = if n > 1 { 2.0 } else { 0.0 };
+                tint::frame(&child, rect.with_min_y(rect.top() + top), i == active);
+            }
             if out.activate {
                 new_active = Some(i);
             }

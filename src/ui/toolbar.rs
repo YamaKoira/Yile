@@ -414,6 +414,13 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], 
         return rect;
     }
 
+    // While you type a path it's out of the way, above.
+    let badge = if crate::archfs::is_place(&pane.dir) {
+        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, crate::ui::tint::archive(v.dark_mode).gamma_multiply(0.7)), eframe::egui::StrokeKind::Middle);
+        crate::ui::tint::badge(ui, rect)
+    } else {
+        0.0
+    };
     let list = crumbs(&pane.dir);
     let font = FontId::proportional(14.0);
     // A folder some drive is mounted on (Linux: /mnt/data, /run/media/...) gets a small drive mark before its name.
@@ -425,7 +432,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], 
         .map(|(c, &m)| ui.painter().layout_no_wrap(c.label.clone(), font.clone(), Color32::WHITE).size().x + 14.0 + if m { MARK } else { 0.0 })
         .collect();
     let chev = 18.0;
-    let avail = rect.width() - 16.0;
+    let avail = rect.width() - 16.0 - badge;
     let mut start = list.len();
     let mut used = 0.0;
     while start > 0 {
@@ -467,7 +474,7 @@ fn pathbar(ui: &mut Ui, width: f32, pane: &Pane, drives: &[std::path::PathBuf], 
     // Everything stays inside the bar: a name too long for it (a single huge folder name, say) is cut with "…"
     // instead of running over the filter and view buttons.
     let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
-    let right_edge = rect.right() - 6.0;
+    let right_edge = rect.right() - 6.0 - badge;
     for i in start..n {
         let c = &list[i];
         let w = widths[i].min((right_edge - chev - x).max(36.0));

@@ -302,6 +302,7 @@ impl YileApp {
         crate::specialfolders::refresh(settings.special_folder_icons);
         ui::fileicon::set_tint(settings.tint_folder_icons);
         platform::install_fonts(&cc.egui_ctx);
+        ui::tint::set(settings.accent, settings.archive_color);
         ui::theme::apply(&cc.egui_ctx, settings.theme);
         let ctx = cc.egui_ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
@@ -715,6 +716,7 @@ impl YileApp {
     /// Puts the current settings into effect (theme, fonts, paths...): after a change in the Settings panel, or when another
     /// window changed them.
     fn apply_settings(&mut self, ctx: &Context) {
+        ui::tint::set(self.settings.accent, self.settings.archive_color);
         ui::theme::apply(ctx, self.settings.theme);
         ui::util::set_ellipsis(self.settings.ellipsis);
         ui::menus::set_new_default(&self.settings.new_file_template);

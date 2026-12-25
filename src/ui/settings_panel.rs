@@ -404,6 +404,14 @@ fn looks(r: &mut Rows, s: &mut Settings) {
         ui.selectable_value(&mut s.theme, Theme::Dark, "Dark");
         ui.selectable_value(&mut s.theme, Theme::Light, "Light");
     });
+    r.row("Accent colour", "Selection, links and highlights. One that hardly shows on the background is made a little lighter (or darker). Folder name colours are separate.", "color blue purple pink red orange yellow green teal gray hex", |ui| {
+        let usual = ("Blue", theme::usual_accent(ui.visuals().dark_mode));
+        crate::ui::tint::choose(ui, "accent", &mut s.accent, usual, crate::ui::tint::ACCENTS);
+    });
+    r.row("Archives", "The frame around what's in an archive, its tab, and the mark in the path bar", "color colour border amber yellow orange purple zip 7z read-only hex", |ui| {
+        let [r, g, b] = crate::ui::tint::AMBER;
+        crate::ui::tint::choose(ui, "archive", &mut s.archive_color, ("Amber", Color32::from_rgb(r, g, b)), crate::ui::tint::ARCHIVES);
+    });
     r.row("Spacing", "The room between files", "minimal small medium large", |ui| {
         ui.selectable_value(&mut s.spacing, Spacing::Minimal, "Minimal").on_hover_text("Icons view: tiles as tight as they get. Names sit on a strip over pictures (it unfolds when you point at one), and right under other files' icons");
         ui.selectable_value(&mut s.spacing, Spacing::Small, "Small");

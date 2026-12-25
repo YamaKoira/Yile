@@ -144,6 +144,10 @@ pub struct Settings {
     /// Right-click while dragging switches Move <-> Copy.
     pub drag_toggle: DragToggle,
     pub theme: Theme,
+    /// Yile's own colour (selection, links, highlights): red, green, blue. None = the usual blue.
+    pub accent: Option<[u8; 3]>,
+    /// The frame around an archive's contents, its tab and the mark in the path bar. None = amber.
+    pub archive_color: Option<[u8; 3]>,
     pub startup: Startup,
     pub window_start: WindowStart,
     /// Tile-aware windows: a new window from one snapped to half the screen takes the other half
@@ -210,6 +214,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
+            accent: None,
+            archive_color: None,
             startup: Startup::Restore,
             window_start: WindowStart::Remember,
             tile_spawn: false,

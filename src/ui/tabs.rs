@@ -43,8 +43,10 @@ pub fn show(ui: &mut Ui, ws: &Workspace, cmds: &mut Vec<Cmd>, drag: &mut Option<
         let fill = if active { joined } else if over_tab { theme::hover_fill(&v) } else { Color32::TRANSPARENT };
         let shape = Rect::from_min_max(r.min, pos2(r.right() - 1.0, r.bottom()));
         ui.painter().rect_filled(shape, eframe::egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, fill);
-        if active {
-            ui.painter().rect_filled(Rect::from_min_size(shape.min + vec2(4.0, 0.0), vec2(shape.width() - 8.0, 2.0)), 1.0, accent);
+        // An archive's tab has the line in its own colour, fainter while it isn't the open one.
+        let line = if crate::archfs::is_place(&tab.pane().dir) { Some(crate::ui::tint::archive(v.dark_mode).gamma_multiply(if active { 1.0 } else { 0.6 })) } else { active.then_some(accent) };
+        if let Some(line) = line {
+            ui.painter().rect_filled(Rect::from_min_size(shape.min + vec2(4.0, 0.0), vec2(shape.width() - 8.0, 2.0)), 1.0, line);
         }
         // A thin divider after a tab, unless the active or hovered tab is on either side of it (as in browsers).
         let next = i + 1;
